@@ -50,7 +50,14 @@ SLSA build provenance and an SBOM attestation signed with Sigstore; verify a
 download with the GitHub CLI:
 
     sha256sum -c SHA256SUMS --ignore-missing
-    gh attestation verify ssca_1.1.0_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
+    gh attestation verify ssca_1.2.1_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
+
+Since 1.2.1 the provenance bundle is also attached to the release as
+`ssca.intoto.jsonl`, so the check works without access to the GitHub
+attestation API:
+
+    gh attestation verify ssca_1.2.1_linux_amd64 --bundle ssca.intoto.jsonl \
+      --repo Vlad-Mirzoian/supply-chain-audit
 
 ## Quick start
 
@@ -201,6 +208,16 @@ SHA-256 manifest; a changed file then stops an offline run with exit code 4.
 
 Tests run offline: data sources are replaced by local test servers, and inside
 a test binary the network client refuses any non-loopback host.
+
+The parsers of lockfiles, manifests, version ranges and environment markers
+have native Go fuzz targets; `go test` runs their seed inputs, and a target is
+fuzzed with, for example:
+
+    go test -run '^$' -fuzz '^FuzzYarnV1$' -fuzztime 60s ./internal/eco/npm
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 

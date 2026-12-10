@@ -64,6 +64,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
       - name: Build provenance attestation
+        id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/ssca_*
@@ -72,6 +73,14 @@ jobs:
         with:
           subject-path: dist/ssca_*
           sbom-path: dist/ssca.spdx.json
+      - name: Provenance bundle as a release asset
+        # The same Sigstore bundle that GitHub stores as the attestation, one
+        # JSON line, so the release can be verified offline with
+        # "gh attestation verify --bundle". Written after both attestations so
+        # that it is not one of their subjects.
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: jq -c . "$BUNDLE" > dist/ssca.intoto.jsonl
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
