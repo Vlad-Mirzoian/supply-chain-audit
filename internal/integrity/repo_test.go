@@ -1,8 +1,11 @@
 package integrity
 
 import (
+	"os"
 	"regexp"
 	"testing"
+
+	"github.com/sigstore/sigstore-go/pkg/root"
 )
 
 // The expected repository of require_provenance and verify-artifact --repo
@@ -76,5 +79,51 @@ func TestRepoIdentityGitLab(t *testing.T) {
 		if got := SigningRepo(repo); got != want {
 			t.Errorf("SigningRepo(%q) = %v, want %v", repo, got, want)
 		}
+	}
+}
+
+// A real keyless signature of a GitLab.com pipeline (cosign sign-blob, a
+// plain signature without SLSA statement) verifies for the project that
+// signed it, and not for another project, the same path on GitHub or a
+// changed file. It names no builder; the certificate states the runner, and
+// a self-hosted one is not trusted by default.
+func TestGitLabKeylessSignature(t *testing.T) {
+	tr, err := root.NewTrustedRootFromPath("../../testdata/sigstore/trusted_root-2026-11-06.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	art, err := os.ReadFile("../../testdata/sigstore/acme-orders-api-gitlab.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../testdata/sigstore/acme-orders-api-gitlab.tgz.sigstore.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const project = "gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo"
+	id := RepoIdentity(project)
+	res := VerifyBundle(tr, raw, "", nil, art, &id)
+	if !res.Verified || res.Issuer != GitLabCom || res.SignerSAN != "https://"+project+"//.gitlab-ci.yml@refs/heads/main" ||
+		res.SourceRepo != "https://"+project || res.RunnerEnvironment != "gitlab-hosted" || res.BuilderID != "" {
+		t.Fatalf("result %+v", res)
+	}
+	if !Trusted(res, nil) || !FromRepo(res, project) {
+		t.Errorf("trusted %v, from the project %v; want both", Trusted(res, nil), FromRepo(res, project))
+	}
+	self := res
+	self.RunnerEnvironment = "self-hosted"
+	if Trusted(self, nil) {
+		t.Error("self-hosted runner trusted by default")
+	}
+	for _, other := range []string{"gitlab.com/Vlad-Mirzoian/other", "Vlad-Mirzoian/supply-chain-audit-demo"} {
+		x := RepoIdentity(other)
+		if r := VerifyBundle(tr, raw, "", nil, art, &x); r.Verified {
+			t.Errorf("verified against %s", other)
+		}
+	}
+	changed := append([]byte(nil), art...)
+	changed[len(changed)/2] ^= 1
+	if r := VerifyBundle(tr, raw, "", nil, changed, &id); r.Verified {
+		t.Error("a changed file verified")
 	}
 }

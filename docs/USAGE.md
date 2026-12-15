@@ -487,7 +487,12 @@ cannot be read or parsed make the analysis incomplete.
 The templates in [`docs/ci`](ci) (GitHub Actions and GitLab CI) follow these
 rules: every action and image is pinned, the ssca binary is checked against its
 hash and the data snapshot is kept in the CI cache; `ssca ci-audit` finds
-nothing in them.
+nothing in them. A complete GitLab pipeline with audit, keyless signing
+(`cosign sign-blob` with the GitLab ID token) and `ssca verify-artifact` as
+release gate is the
+[`.gitlab-ci.yml` of the case study](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/blob/main/.gitlab-ci.yml).
+The bundle of `cosign sign-blob` is a signature without build provenance: the
+gate checks the signer, the project and that the runner is not self-hosted.
 
 ## Policy
 

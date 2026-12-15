@@ -16,3 +16,9 @@ GitLab-hosted runner on 2026-11-19, as the npm registry served it on
 2026-11-25 (`/-/npm/v1/attestations/libphonenumber-js@1.13.17`); it verifies
 against `trusted_root-2026-11-06.json`. The SHA-512 of the package is in the
 tests.
+
+`acme-orders-api-gitlab.tgz` and its bundle: the package of the GitLab.com
+copy of the case study, signed keyless in its pipeline 3202466102 on a
+GitLab-hosted runner on 2026-12-15 (`cosign sign-blob` 3.1.6 with the GitLab
+ID token). The bundle holds a plain signature, not a SLSA statement, so it
+names no builder; it verifies against `trusted_root-2026-11-06.json`.
