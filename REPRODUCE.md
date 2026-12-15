@@ -4,7 +4,7 @@ The evaluation of ssca in the master's thesis *A Study of Security and Transpare
 Chains* (Section 4) is based on 84 stored ssca runs. All data they use (advisories, registry metadata, POMs, EPSS,
 KEV, the Sigstore trusted root) was collected on one day, 25 November 2026, into one *data snapshot*, which was
 then sealed. Each run can be repeated **offline** on that snapshot and gives the same result as in the thesis.
-The thesis used ssca 1.0.5 to 1.2.1; a later version may change a run on purpose, and `expected.json` then
+The thesis used ssca 1.0.5 to 1.2.0; a later version may change a run on purpose, and `expected.json` then
 lists the change under `known_differences` of that run (since ssca 1.2.2: in `fresh/npm` a release built on a
 GitLab.com runner is no longer reported as built by an untrusted builder).
 
