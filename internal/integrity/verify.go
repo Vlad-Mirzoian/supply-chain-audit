@@ -539,8 +539,10 @@ func (v *Verifier) npmProvenance(ctx context.Context, c *model.Component) Result
 	if digest == nil {
 		return Result{Error: "no sha512 integrity value to bind the provenance to"}
 	}
+	// the repository of the package metadata is the expected signer: a
+	// GitHub repository or a GitLab.com project
 	var id *Identity
-	if c.Meta != nil && strings.HasPrefix(c.Meta.Repository, "github.com/") {
+	if c.Meta != nil && (strings.HasPrefix(c.Meta.Repository, "github.com/") || strings.HasPrefix(c.Meta.Repository, "gitlab.com/")) {
 		x := RepoIdentity(c.Meta.Repository)
 		id = &x
 	}
@@ -693,9 +695,19 @@ func (v *Verifier) pep740(ctx context.Context, f pypi.SimpleFile) Result {
 		return Result{Error: "file digest: " + err.Error()}
 	}
 	for _, b := range prov.Bundles {
+		// the trusted publisher of PyPI names the repository: GitHub
+		// (owner/name) or GitLab.com (group/project)
 		var id *Identity
-		if b.Publisher.Kind == "GitHub" && b.Publisher.Repository != "" {
-			x := RepoIdentity(b.Publisher.Repository)
+		repo := ""
+		switch {
+		case b.Publisher.Repository == "":
+		case b.Publisher.Kind == "GitHub":
+			repo = "github.com/" + b.Publisher.Repository
+		case b.Publisher.Kind == "GitLab":
+			repo = "gitlab.com/" + b.Publisher.Repository
+		}
+		if repo != "" {
+			x := RepoIdentity(repo)
 			id = &x
 		}
 		for _, a := range b.Attestations {
@@ -712,8 +724,8 @@ func (v *Verifier) pep740(ctx context.Context, f pypi.SimpleFile) Result {
 				},
 			})
 			r := VerifyBundle(tr, bundleJSON, "sha256", digest, nil, id)
-			if r.Verified && r.SourceRepo == "" {
-				r.SourceRepo = "https://github.com/" + b.Publisher.Repository
+			if r.Verified && r.SourceRepo == "" && repo != "" {
+				r.SourceRepo = "https://" + repo
 			}
 			return r
 		}

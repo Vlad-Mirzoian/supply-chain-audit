@@ -104,8 +104,10 @@ func TestExitCodes(t *testing.T) {
 		{[]string{"diff", "--mode", "bogus", "a.json", "b.json"}, exitUsage},
 		{[]string{"verify-artifact", "--sha512", "zz", "x"}, exitUsage},
 		{[]string{"verify-artifact", filepath.Join(empty, "missing.tgz")}, exitUsage},
-		// --repo must be a GitHub repository; typosquat knows npm and pypi only
-		{[]string{"verify-artifact", "--repo", "gitlab.com/group/project", vex}, exitUsage},
+		// --repo must be a GitHub repository or a GitLab.com project; typosquat
+		// knows npm and pypi only
+		{[]string{"verify-artifact", "--repo", "gitlab.com/group", vex}, exitUsage},
+		{[]string{"verify-artifact", "--repo", "bitbucket.org/owner/name", vex}, exitUsage},
 		{[]string{"verify-artifact", "--repo", "axios", vex}, exitUsage},
 		{[]string{"typosquat", "--ecosystem", "cargo", "serde"}, exitUsage},
 	}

@@ -46,6 +46,13 @@ var (
 	// that triggered the workflow)
 	ghRunDownload = regexp.MustCompile(`\bgh\s+run\s+download\b`)
 	chained       = regexp.MustCompile(`(&&|;|\|\|)\s*\S`)
+	// GitLab CI variables whose values the author of a commit, a branch or a
+	// merge request chooses, and the commands that run a string as shell
+	// code: GitLab passes variables to the shell as data, so they are
+	// injected only when a command evaluates them again
+	glUntrusted = regexp.MustCompile(`\$\{?(CI_COMMIT_(MESSAGE|TITLE|DESCRIPTION|REF_NAME|BRANCH|TAG_MESSAGE)|` +
+		`CI_MERGE_REQUEST_(TITLE|DESCRIPTION|SOURCE_BRANCH_NAME))\b`)
+	evalCmd = regexp.MustCompile(`\beval\b|\b(ba|z|da)?sh\s+-c\b`)
 )
 
 // laterCommand returns the line of the first command after position pos of
@@ -626,6 +633,11 @@ func (c *ctx) checkRun(run string, first int, fl flags) {
 	}
 }
 
+// auditGitLab checks a GitLab CI file: images and service images not pinned
+// to a digest, included configuration that can change (a remote URL, a file
+// of another project or a CI/CD component without a pinned commit) and the
+// shell commands of the scripts. A finding about a reference carries
+// ci.action_ref_type, so that policy rules on it apply as on GitHub.
 func auditGitLab(dir, file string) ([]*model.Finding, error) {
 	c := &ctx{file: rel(dir, file)}
 	root, err := load(file)
@@ -645,24 +657,24 @@ func auditGitLab(dir, file string) ([]*model.Finding, error) {
 		if n.Kind == yaml.MappingNode {
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				k, v := n.Content[i].Value, deref(n.Content[i+1])
-				switch {
-				case k == "image":
-					img := v
-					if v.Kind == yaml.MappingNode { // image: {name: ..., entrypoint: ...}
-						img = mapGet(v, "name")
-					}
-					if img != nil && img.Kind == yaml.ScalarNode && !strings.Contains(img.Value, "@sha256:") {
-						c.add("unpinned-image", model.SevLow, img.Line, "CI image not pinned to a digest", img.Value)
-					}
-				case k == "remote" && v.Kind == yaml.ScalarNode:
-					c.add("remote-include", model.SevMedium, v.Line, "Remote CI configuration included", v.Value)
-				case k == "script" || k == "before_script" || k == "after_script":
-					if v.Kind == yaml.ScalarNode {
-						c.checkRun(v.Value, scriptLine(v), flags{})
-					}
+				switch k {
+				case "image":
+					c.gitLabImage(v, "CI image")
+				case "services":
 					for _, s := range items(v) {
-						if s.Kind == yaml.ScalarNode {
+						c.gitLabImage(s, "Service image")
+					}
+				case "include":
+					c.gitLabInclude(v)
+				case "script", "before_script", "after_script":
+					scripts := items(v)
+					if v != nil && v.Kind == yaml.ScalarNode {
+						scripts = []*yaml.Node{v}
+					}
+					for _, s := range scripts {
+						if s != nil && s.Kind == yaml.ScalarNode {
 							c.checkRun(s.Value, scriptLine(s), flags{})
+							c.checkGitLabInjection(s.Value, scriptLine(s))
 						}
 					}
 				}
@@ -676,4 +688,97 @@ func auditGitLab(dir, file string) ([]*model.Finding, error) {
 	}
 	walk(root)
 	return c.out, nil
+}
+
+// gitLabImage reports an image (a name or a mapping with name) that is not
+// pinned to a digest; an image named through a variable cannot be judged.
+func (c *ctx) gitLabImage(n *yaml.Node, what string) {
+	if n != nil && n.Kind == yaml.MappingNode {
+		n = mapGet(n, "name")
+	}
+	if n == nil || n.Kind != yaml.ScalarNode || n.Value == "" || strings.Contains(n.Value, "$") || strings.Contains(n.Value, "@sha256:") {
+		return
+	}
+	f := c.add("unpinned-image", model.SevMedium, n.Line, what+" not pinned to a digest",
+		n.Value+": pin to a digest (image@sha256:...); a tag can be moved to another image")
+	f.Evidence = map[string]any{"action_ref_type": "image"}
+}
+
+// gitLabInclude checks the entries of include (a string, a mapping or a
+// list of them). Included configuration runs with the variables and the job
+// token of this project: a remote URL can change at any time, and a file of
+// another project or a CI/CD component is pinned only by a full commit SHA.
+func (c *ctx) gitLabInclude(v *yaml.Node) {
+	entries := items(v)
+	if v != nil && v.Kind != yaml.SequenceNode {
+		entries = []*yaml.Node{v}
+	}
+	for _, e := range entries {
+		switch {
+		case e == nil:
+		case e.Kind == yaml.ScalarNode: // a local file, or a URL
+			if strings.HasPrefix(e.Value, "https://") || strings.HasPrefix(e.Value, "http://") {
+				c.add("remote-include", model.SevMedium, e.Line, "Remote CI configuration included", e.Value)
+			}
+		case e.Kind == yaml.MappingNode:
+			if r := mapGet(e, "remote"); r != nil && r.Kind == yaml.ScalarNode {
+				c.add("remote-include", model.SevMedium, r.Line, "Remote CI configuration included", r.Value)
+			}
+			if p := mapGet(e, "project"); p != nil && p.Kind == yaml.ScalarNode {
+				ref := mapGet(e, "ref")
+				switch {
+				case ref == nil || ref.Kind != yaml.ScalarNode || ref.Value == "":
+					f := c.add("unpinned-include", model.SevHigh, p.Line, "CI configuration of another project included without a ref",
+						p.Value+": the default branch of that project is used, which can change at any time; set ref to a full commit SHA")
+					f.Evidence = map[string]any{"action_ref_type": "none"}
+				case !strings.Contains(ref.Value, "$") && !shaRef.MatchString(ref.Value):
+					f := c.add("unpinned-include", model.SevHigh, ref.Line, "CI configuration of another project included by a mutable ref",
+						fmt.Sprintf("%s: pin ref to a full commit SHA (ref %q can be moved)", p.Value, ref.Value))
+					f.Evidence = map[string]any{"action_ref_type": "tag"}
+				}
+			}
+			if cp := mapGet(e, "component"); cp != nil && cp.Kind == yaml.ScalarNode {
+				c.gitLabComponent(cp)
+			}
+		}
+	}
+}
+
+// gitLabComponent reports a CI/CD component that is not pinned to a full
+// commit SHA (path@version); the components of GitLab itself
+// (gitlab.com/components) are lower risk, as first-party actions on GitHub.
+func (c *ctx) gitLabComponent(n *yaml.Node) {
+	path, ver := n.Value, ""
+	if at := strings.LastIndex(n.Value, "@"); at >= 0 {
+		path, ver = n.Value[:at], n.Value[at+1:]
+	}
+	sev := model.SevHigh
+	if strings.HasPrefix(path, "gitlab.com/components/") {
+		sev = model.SevMedium
+	}
+	switch {
+	case ver == "":
+		f := c.add("unpinned-include", model.SevHigh, n.Line, "CI/CD component used without any version", n.Value)
+		f.Evidence = map[string]any{"action_ref_type": "none"}
+	case !strings.Contains(ver, "$") && !shaRef.MatchString(ver):
+		f := c.add("unpinned-include", sev, n.Line, "CI/CD component referenced by a mutable version",
+			fmt.Sprintf("%s: pin to a full commit SHA (version %q can be moved or resolve to a newer release)", n.Value, ver))
+		f.Evidence = map[string]any{"action_ref_type": "tag"}
+	}
+}
+
+// checkGitLabInjection reports a shell command that evaluates a GitLab CI
+// variable chosen by the author of a commit or a merge request (eval, sh -c):
+// the value then runs as shell code.
+func (c *ctx) checkGitLabInjection(run string, first int) {
+	for i, l := range strings.Split(run, "\n") {
+		t := strings.TrimSpace(l)
+		if !evalCmd.MatchString(t) {
+			continue
+		}
+		if m := glUntrusted.FindString(t); m != "" {
+			c.add("script-injection", model.SevHigh, first+i, "Untrusted CI variable evaluated as shell code",
+				t+" — "+m+" is chosen by the author of the commit or merge request; pass it to the command as data instead of evaluating it")
+		}
+	}
 }

@@ -24,7 +24,7 @@ func cmdVerifyArtifact(args []string) int {
 	fset := flag.NewFlagSet("verify-artifact", flag.ContinueOnError)
 	g := addNet(fset)
 	bundlePath := fset.String("bundle", "", "Sigstore bundle (default: <artifact>.sigstore.json)")
-	repo := fset.String("repo", "", "expected GitHub repository owner/name of the signing workflow")
+	repo := fset.String("repo", "", "expected repository of the signing CI job: GitHub owner/name or gitlab.com/group/project")
 	digest := fset.String("sha512", "", "verify against this hex SHA-512 digest instead of the file")
 	asJSON := fset.Bool("json", false, "print the verification result as JSON")
 	builders := fset.String("builder", "", "comma-separated trusted SLSA builder IDs (a trailing / makes a prefix); default: GitHub-hosted and GitLab.com runners")
@@ -32,19 +32,19 @@ func cmdVerifyArtifact(args []string) int {
 		return code
 	}
 	if fset.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: ssca verify-artifact [--bundle B] [--repo owner/name] [--builder IDS] [--sha512 HEX] [--json] ARTIFACT")
+		fmt.Fprintln(os.Stderr, "usage: ssca verify-artifact [--bundle B] [--repo REPO] [--builder IDS] [--sha512 HEX] [--json] ARTIFACT")
 		return exitUsage
 	}
 	art := fset.Arg(0)
-	// --repo is a GitHub repository: owner/name, github.com/owner/name or its
-	// URL (as the output prints it); anything else could never match
+	// --repo is a GitHub repository (owner/name, github.com/owner/name or its
+	// URL, as the output prints it) or a GitLab.com project (gitlab.com/group/
+	// project, also in subgroups, or its URL); anything else could never match
 	if *repo != "" {
-		r := integrity.NormalizeRepo(*repo)
-		if p := strings.Split(r, "/"); len(p) != 3 || p[0] != "github.com" || p[1] == "" || p[2] == "" {
-			fmt.Fprintf(os.Stderr, "error: --repo %q is not a GitHub repository (owner/name)\n", *repo)
+		if !integrity.SigningRepo(*repo) {
+			fmt.Fprintf(os.Stderr, "error: --repo %q is not a GitHub repository (owner/name) or a GitLab.com project (gitlab.com/group/project)\n", *repo)
 			return exitUsage
 		}
-		*repo = strings.TrimPrefix(r, "github.com/")
+		*repo = strings.TrimPrefix(integrity.NormalizeRepo(*repo), "github.com/")
 	}
 	var want []byte
 	if *digest != "" {
@@ -194,7 +194,7 @@ func printVerify(w io.Writer, art, repo string, res, actual integrity.Result) {
 			row("rekor", fmt.Sprintf("log index %d", res.LogIndex))
 		}
 		if repo == "" {
-			row("note", "the signer was not checked; --repo owner/name requires a workflow of that repository")
+			row("note", "the signer was not checked; --repo owner/name (or gitlab.com/group/project) requires a CI job of that repository")
 		}
 		return
 	}
@@ -207,7 +207,11 @@ func printVerify(w io.Writer, art, repo string, res, actual integrity.Result) {
 		row("signer", res.SignerSAN)
 	case actual.Verified:
 		row("reason", "signed by another identity than expected")
-		row("expected", "a workflow of github.com/"+strings.TrimPrefix(repo, "github.com/"))
+		if strings.HasPrefix(repo, "gitlab.com/") {
+			row("expected", "a pipeline of "+repo)
+		} else {
+			row("expected", "a workflow of github.com/"+repo)
+		}
 		row("signer", actual.SignerSAN)
 	case strings.Contains(res.Error, "digests do not match"):
 		row("reason", "the file is not the one that was signed (its digest differs)")

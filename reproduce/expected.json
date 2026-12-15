@@ -1,5 +1,5 @@
 {
- "description": "Expected results of every stored ssca run of the thesis, Section 4. Run each command in cwd with SSCA_CACHE pointing at the extracted snapshot; reproduce/check.py compares a report.json with the entry.",
+ "description": "Expected results of every stored ssca run of the thesis, Section 4. Run each command in cwd with SSCA_CACHE pointing at the extracted snapshot; reproduce/check.py compares a report.json with the entry. known_differences lists the changes that a later version of ssca makes on purpose.",
  "snapshots_sha256": {
   "ssca-snapshot-2026-11-25.tar.gz": "cb643ef42ed3ca03407ab7aa86060342a6243a1548ab2ff968aa1ac5f25978e9"
  },
@@ -1924,7 +1924,16 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:288fd7fbd8b49c8bd37a0b61fcd83cb7"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.2.2",
+     "expected": {
+      "findings": 2
+     },
+     "reason": "a release built on a GitLab.com runner (libphonenumber-js 1.13.17) is no longer reported as built by an untrusted builder (SSCA-PROV-BUILDER)"
+    }
+   ]
   },
   {
    "run": "fresh/pypi",

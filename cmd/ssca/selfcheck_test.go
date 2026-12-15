@@ -70,6 +70,41 @@ func TestVerifyArtifactSealedRoot(t *testing.T) {
 	}
 }
 
+// verify-artifact --repo accepts a GitLab.com project: the npm provenance of
+// libphonenumber-js 1.13.17, built on a GitLab-hosted runner, verifies for its
+// project, with the GitLab runner trusted by default, and fails for another
+// project of the same group or with a builder list that does not name it.
+func TestVerifyArtifactGitLab(t *testing.T) {
+	root, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sigstore", "trusted_root-2026-11-06.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	os.WriteFile(filepath.Join(cache, "sigstore-trusted_root.json"), root, 0o644)
+	bundle := filepath.Join("..", "..", "testdata", "sigstore", "libphonenumber-js@1.13.17-provenance.sigstore.json")
+	const sha512 = "57dd9dc511e1613b0717907a22347caed296eaa2fbc4ab8444f145a99b7b5d097c03e36291bc04ce38711a933e47a2675a368beffc2891649d4c6fdec9802c71"
+	args := func(extra ...string) []string {
+		return append([]string{"verify-artifact", "--offline", "--cache", cache, "--bundle", bundle, "--sha512", sha512}, append(extra, "libphonenumber-js-1.13.17.tgz")...)
+	}
+	for _, c := range []struct {
+		extra []string
+		want  int
+		out   string
+	}{
+		{[]string{"--repo", "gitlab.com/catamphetamine/libphonenumber-js"}, exitOK, "issuer       https://gitlab.com\n"},
+		{[]string{"--repo", "https://gitlab.com/catamphetamine/libphonenumber-js"}, exitOK, "builder      https://gitlab.com/catamphetamine/libphonenumber-js/-/runners/54907241\n"},
+		{nil, exitOK, "the signer was not checked"},
+		{[]string{"--repo", "gitlab.com/catamphetamine/other"}, exitViolation, "expected     a pipeline of gitlab.com/catamphetamine/other\n"},
+		{[]string{"--repo", "catamphetamine/libphonenumber-js"}, exitViolation, "expected     a workflow of github.com/catamphetamine/libphonenumber-js\n"},
+		{[]string{"--builder", "https://builder.example/"}, exitViolation, "built by a builder that is not trusted"},
+	} {
+		code, out := stdout(t, args(c.extra...)...)
+		if code != c.want || !strings.Contains(out, c.out) {
+			t.Errorf("verify-artifact %v: exit %d, want %d with %q:\n%s", c.extra, code, c.want, c.out, out)
+		}
+	}
+}
+
 // ssca help COMMAND prints the help of the command; flags that only one
 // mode reads are usage errors in the other modes instead of being ignored.
 func TestHelpCommandAndIgnoredFlags(t *testing.T) {

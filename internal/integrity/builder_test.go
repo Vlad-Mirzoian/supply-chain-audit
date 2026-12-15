@@ -45,7 +45,9 @@ func TestTrustedBuilder(t *testing.T) {
 	}{
 		{"https://github.com/actions/runner/self-hosted", nil, false},
 		{"https://github.com/actions/runner", nil, true}, // SLSA v0.2 statements of npm
-		{"https://gitlab.com/gitlab-org/gitlab-runner/-/glob/v17.0.0/abc", nil, true},
+		// a GitLab.com runner is trusted only through its certificate (TestTrustedGitLabRunner)
+		{"https://gitlab.com/gitlab-org/gitlab-runner/-/glob/v17.0.0/abc", nil, false},
+		{"https://gitlab.com/group/project/-/runners/1", nil, false},
 		{"https://github.com/actions/runner/github-hosted", []string{"https://builder.example/"}, false},
 		{"https://builder.example/ci/1", []string{"https://builder.example/"}, true},
 		{"", nil, true}, // PEP 740 publish attestations name no builder
@@ -102,5 +104,62 @@ func TestTrustedGitHubArtifactAttestation(t *testing.T) {
 	evil := RepoIdentity("evil/fork")
 	if r := VerifyBundle(tr, raw, "", nil, art, &evil); r.Verified {
 		t.Errorf("verified against another repository")
+	}
+}
+
+// A real npm provenance statement built on GitLab.com (libphonenumber-js
+// 1.13.17, 2026-11-19) names the runner of the project as builder
+// (https://gitlab.com/GROUP/PROJECT/-/runners/ID). It is trusted by default
+// because the Fulcio certificate of GitLab.com states a GitLab-hosted runner;
+// a self-hosted runner, another issuer or a builder outside GitLab.com are
+// not trusted, and a policy list replaces the default.
+func TestTrustedGitLabRunner(t *testing.T) {
+	tr, err := root.NewTrustedRootFromPath("../../testdata/sigstore/trusted_root-2026-11-06.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../testdata/sigstore/libphonenumber-js@1.13.17-provenance.sigstore.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := hex.DecodeString("57dd9dc511e1613b0717907a22347caed296eaa2fbc4ab8444f145a99b7b5d097c03e36291bc04ce38711a933e47a2675a368beffc2891649d4c6fdec9802c71")
+	id := RepoIdentity("gitlab.com/catamphetamine/libphonenumber-js")
+	res := VerifyBundle(tr, raw, "sha512", d, nil, &id)
+	const builder = "https://gitlab.com/catamphetamine/libphonenumber-js/-/runners/54907241"
+	if !res.Verified || res.Issuer != GitLabCom || res.RunnerEnvironment != "gitlab-hosted" || res.BuilderID != builder ||
+		res.SourceRepo != "https://gitlab.com/catamphetamine/libphonenumber-js" ||
+		res.SignerSAN != "https://gitlab.com/catamphetamine/libphonenumber-js//.gitlab-ci.yml@refs/heads/master" {
+		t.Fatalf("verified %v issuer %q runner %q builder %q source %q signer %q error %q",
+			res.Verified, res.Issuer, res.RunnerEnvironment, res.BuilderID, res.SourceRepo, res.SignerSAN, res.Error)
+	}
+	if !Trusted(res, nil) {
+		t.Errorf("GitLab-hosted runner not trusted by default")
+	}
+	self := res
+	self.RunnerEnvironment = "self-hosted"
+	github := res
+	github.Issuer = GitHubActions
+	elsewhere := res
+	elsewhere.BuilderID = "https://builder.example/group/project/-/runners/1"
+	noRunner := res
+	noRunner.BuilderID = "https://gitlab.com/catamphetamine/libphonenumber-js"
+	for name, r := range map[string]Result{"self-hosted": self, "other issuer": github, "builder outside GitLab.com": elsewhere, "not a runner": noRunner} {
+		if Trusted(r, nil) {
+			t.Errorf("%s: trusted by default", name)
+		}
+	}
+	if Trusted(res, []string{"https://builder.example/"}) || !Trusted(res, []string{"https://gitlab.com/catamphetamine/"}) {
+		t.Errorf("explicit builder list not applied")
+	}
+	// the project is the signer: another project, or the group alone, is a
+	// different identity and the signature check fails
+	for _, other := range []string{"gitlab.com/catamphetamine/other", "gitlab.com/catamphetamine", "catamphetamine/libphonenumber-js"} {
+		x := RepoIdentity(other)
+		if r := VerifyBundle(tr, raw, "sha512", d, nil, &x); r.Verified {
+			t.Errorf("verified against %s", other)
+		}
+	}
+	if !FromRepo(res, "https://gitlab.com/catamphetamine/libphonenumber-js") || FromRepo(res, "gitlab.com/catamphetamine") {
+		t.Errorf("FromRepo: project not accepted, or group accepted")
 	}
 }

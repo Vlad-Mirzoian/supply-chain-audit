@@ -6,6 +6,9 @@
 
 Compared: verdict and exit code, number of components and findings, vulnerability findings
 per severity, violated rules, number of reasons of incompleteness and the data snapshot ID.
+A later version of ssca may differ from the thesis in a few runs on purpose: the run then
+lists the difference under known_differences (since which version, the changed fields, why),
+and the report of such a version is compared with the changed expectation.
 """
 import json, os, sys
 
@@ -24,6 +27,24 @@ def summary(rep):
             'incomplete': len(rep.get('incomplete') or []), 'data_snapshot': rep.get('data_snapshot')}
 
 
+def version_key(v):
+    try:
+        return tuple(int(x) for x in v.split('.'))
+    except (AttributeError, ValueError):
+        return ()
+
+
+def expectation(run, version):
+    """The expected summary of a run for the ssca version that wrote the report, and the
+    known differences that apply to that version."""
+    want, notes = dict(run['expected']), []
+    for k in run.get('known_differences', []):
+        if version_key(version) >= version_key(k['since']):
+            want.update(k['expected'])
+            notes.append(f"since ssca {k['since']}: {k['reason']}")
+    return want, notes
+
+
 def main():
     runs = {r['run']: r for r in json.load(open(os.path.join(HERE, 'expected.json')))['runs']}
     if len(sys.argv) == 2 and sys.argv[1] == '--list':
@@ -32,11 +53,13 @@ def main():
         return
     if len(sys.argv) != 3 or sys.argv[1] not in runs:
         sys.exit(__doc__)
-    want = runs[sys.argv[1]]['expected']
-    got = summary(json.load(open(sys.argv[2])))
+    rep = json.load(open(sys.argv[2]))
+    want, notes = expectation(runs[sys.argv[1]], rep.get('version'))
+    got = summary(rep)
     diff = {k: (want[k], got.get(k)) for k in want if want[k] is not None and want[k] != got.get(k)}
     if not diff:
-        print(f'{sys.argv[1]}: same as in the thesis ({got["verdict"]}, {got["components"]} components, {got["findings"]} findings)')
+        what = 'as expected, with a known difference ' + '; '.join(notes) if notes else 'same as in the thesis'
+        print(f'{sys.argv[1]}: {what} ({got["verdict"]}, {got["components"]} components, {got["findings"]} findings)')
         return
     for k, (w, g) in diff.items():
         print(f'{sys.argv[1]}: {k}: expected {w}, got {g}')

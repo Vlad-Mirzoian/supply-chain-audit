@@ -213,6 +213,75 @@ test:
 	}
 }
 
+// GitLab: images and service images without a digest, remote includes in
+// both forms, files of other projects and CI/CD components without a pinned
+// commit, and CI variables chosen by the author of a commit or merge request
+// that a command evaluates; local files, templates, pinned references,
+// digests, variables and a variable passed as data are not reported. The
+// reference findings carry ci.action_ref_type.
+func TestGitLabRules(t *testing.T) {
+	dir := writeTree(t, map[string]string{".gitlab-ci.yml": `include:
+  - 'https://example.com/ci/shared.yml'
+  - 'ci/local.yml'
+  - project: 'acme/ci-templates'
+    file: '/build.yml'
+  - project: 'acme/ci-templates'
+    ref: v1.2
+    file: '/test.yml'
+  - project: 'acme/ci-templates'
+    ref: 0123456789abcdef0123456789abcdef01234567
+    file: '/pinned.yml'
+  - component: 'gitlab.com/acme/components/scan@~latest'
+  - component: 'gitlab.com/components/sast/sast@2.1.0'
+  - component: '$CI_SERVER_FQDN/acme/components/lint@0123456789abcdef0123456789abcdef01234567'
+  - template: 'Jobs/SAST.gitlab-ci.yml'
+  - local: 'ci/more.yml'
+  - remote: 'https://example.com/ci/remote.yml'
+
+build:
+  image: node:20
+  services:
+    - postgres:16
+    - name: redis:7
+      alias: cache
+    - name: mysql@sha256:abababababababababababababababababababababababababababababababab
+    - $CI_REGISTRY_IMAGE/db:latest
+  script:
+    - npm ci --ignore-scripts
+    - eval "echo $CI_COMMIT_MESSAGE"
+    - echo "$CI_MERGE_REQUEST_TITLE" > title.txt
+    - sh -c "deploy ${CI_COMMIT_REF_NAME}"
+
+deploy:
+  image:
+    name: alpine@sha256:abababababababababababababababababababababababababababababababab
+  script: ./deploy.sh
+`})
+	fs, _, problems := Audit(dir)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	const f = ".gitlab-ci.yml:"
+	want := []string{f + "remote-include:2", f + "remote-include:17", f + "unpinned-include:4", f + "unpinned-include:7",
+		f + "unpinned-include:12", f + "unpinned-include:13", f + "unpinned-image:20", f + "unpinned-image:22",
+		f + "unpinned-image:23", f + "script-injection:29", f + "script-injection:31"}
+	got := ruleSet(fs)
+	expect(t, got, want, nil)
+	if len(got) != len(want) {
+		t.Errorf("findings %v, want only %v", got, want)
+	}
+	ref := map[int]string{4: "none", 7: "tag", 12: "tag", 13: "tag", 20: "image", 22: "image", 23: "image"}
+	sev := map[int]string{4: model.SevHigh, 7: model.SevHigh, 12: model.SevHigh, 13: model.SevMedium}
+	for _, x := range fs {
+		if r, _ := x.Evidence["action_ref_type"].(string); r != ref[x.Line] {
+			t.Errorf("line %d %s: action_ref_type %q, want %q", x.Line, x.Rule, r, ref[x.Line])
+		}
+		if s, ok := sev[x.Line]; ok && x.Severity != s {
+			t.Errorf("line %d %s: severity %s, want %s", x.Line, x.Rule, x.Severity, s)
+		}
+	}
+}
+
 // writeTree writes files relative to a new directory.
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()

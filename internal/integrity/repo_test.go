@@ -47,3 +47,34 @@ func TestRepoIdentity(t *testing.T) {
 		t.Error("a repository name prefix matched")
 	}
 }
+
+// A GitLab.com project is signed by GitLab.com, with the project path and
+// the CI configuration file separated by "//": a group or another project
+// of a subgroup does not match.
+func TestRepoIdentityGitLab(t *testing.T) {
+	san := "https://gitlab.com/acme/platform/orders-api//.gitlab-ci.yml@refs/heads/main"
+	for _, repo := range []string{"gitlab.com/acme/platform/orders-api", "https://gitlab.com/Acme/Platform/orders-api.git", "gitlab.com/acme/platform/orders-api/"} {
+		id := RepoIdentity(repo)
+		if id.Issuer != GitLabCom || !regexp.MustCompile(id.SANRegexp).MatchString(san) {
+			t.Errorf("%q: issuer %q, does not match the signer %s", repo, id.Issuer, san)
+		}
+	}
+	for _, repo := range []string{"gitlab.com/acme/platform", "gitlab.com/acme/platform/orders", "acme/platform/orders-api"} {
+		if regexp.MustCompile(RepoIdentity(repo).SANRegexp).MatchString(san) {
+			t.Errorf("%q matched the signer %s", repo, san)
+		}
+	}
+	if !FromRepo(Result{SignerSAN: san}, "gitlab.com/acme/platform/orders-api") || FromRepo(Result{SignerSAN: san}, "gitlab.com/acme/platform") {
+		t.Error("FromRepo: project not accepted, or its group accepted")
+	}
+	for repo, want := range map[string]bool{
+		"owner/name": true, "github.com/owner/name": true, "https://github.com/owner/name.git": true,
+		"gitlab.com/group/project": true, "gitlab.com/group/sub/project": true, "https://gitlab.com/group/project": true,
+		"axios": false, "github.com/owner/name/extra": false, "gitlab.com/group": false, "gitlab.com//project": false,
+		"bitbucket.org/owner/name": false, "gitlab.example.com/group/project": false,
+	} {
+		if got := SigningRepo(repo); got != want {
+			t.Errorf("SigningRepo(%q) = %v, want %v", repo, got, want)
+		}
+	}
+}

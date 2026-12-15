@@ -24,7 +24,7 @@ a live demo of the CI gate is
 | Vulnerabilities (M2) | OSV.dev advisories re-checked locally, aliases merged, CVSS, EPSS and CISA KEV; OpenVEX / CycloneDX VEX; optional package-level reachability |
 | Integrity and provenance (M3) | Lockfile hashes compared with the registry, unexpected package sources and repositories, npm provenance and PEP 740 attestations verified with Sigstore, trusted SLSA builders |
 | Package risk (M4) | Malicious-package indicators (publisher change, new install script, provenance regression, young new dependency, dependency confusion, …), typosquatting, a composite risk score with bands |
-| CI audit (M5) | GitHub Actions and GitLab CI: unpinned actions and images, privileged triggers with untrusted checkout or artifacts, token permissions, script injection, `curl \| sh` |
+| CI audit (M5) | GitHub Actions: unpinned actions and images, privileged triggers with untrusted checkout or artifacts, token permissions, script injection, `curl \| sh`; GitLab CI: unpinned images, remote includes, files and components of other projects without a pinned commit, evaluated untrusted variables, `curl \| sh` |
 | Policy and reports (M6) | YAML policy with type-checked rules, exceptions with expiry and non-removable baseline rules; JSON, SARIF, Markdown and HTML reports and an evidence manifest |
 
 **Supported inputs**
@@ -178,8 +178,10 @@ apply and cannot be removed by a policy file. See
 
 Ready templates for GitHub Actions and GitLab CI are in [docs/ci](docs/ci).
 They pin every action and image, verify the ssca binary against its checksum,
-keep the data snapshot in the CI cache and upload the SARIF report to code
-scanning; `ssca ci-audit` finds nothing in them.
+keep the data snapshot in the CI cache and keep the reports (on GitHub the
+SARIF report goes to code scanning); `ssca ci-audit` finds nothing in them.
+`ssca verify-artifact --repo` checks a release signed by a GitHub workflow or
+by a GitLab.com pipeline (keyless signing with Sigstore).
 
 ## Offline and reproducible runs
 
@@ -197,6 +199,10 @@ SHA-256 manifest; a changed file then stops an offline run with exit code 4.
 - The malicious-package signals and typosquatting rely on registry metadata
   and deps.dev; they flag suspicious releases for review and are not a proof
   of malice.
+- GitLab: GitLab.com only. On self-managed instances signer identities and
+  runners are not recognised by default (`trusted_builders` can name them);
+  GitLab's own SLSA provenance attestations (an experiment of GitLab Ultimate)
+  were not tested; files that `.gitlab-ci.yml` includes are not audited.
 - Online runs depend on public services (OSV.dev, deps.dev, the registries).
   When one of them cannot be reached the result is incomplete (exit code 2),
   not a pass.

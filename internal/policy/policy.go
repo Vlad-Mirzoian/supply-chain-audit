@@ -162,8 +162,9 @@ rules:
 
 var (
 	rootRe = regexp.MustCompile(`\b(vuln|component|signals|signal_values|ci|finding)\b`)
-	// refRe marks rules about action references: they apply only to the CI
-	// findings that concern an action reference (unpinned-action)
+	// refRe marks rules about references: they apply only to the CI findings
+	// that concern an action, image, included file or component reference
+	// (unpinned-action; unpinned-image and unpinned-include on GitLab)
 	refRe = regexp.MustCompile(`\bci\.action_ref_type\b`)
 	// string literals of a condition; a root name inside one ("... contains
 	// 'vuln'") does not make the rule depend on that context

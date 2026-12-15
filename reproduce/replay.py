@@ -9,13 +9,15 @@
              reachability runs); default: the current directory
 --only       run only the runs whose name contains TEXT (e.g. a/, b/l4s, casestudy)
 The case-study runs check out the branches of github.com/Vlad-Mirzoian/supply-chain-audit-demo (git).
-Prints one line per run and a total; the exit code is 1 if any run differs.
+Prints one line per run and a total; the exit code is 1 if any run differs. A run that a later
+version of ssca changes on purpose (known_differences in expected.json) is compared with the
+changed expectation and printed as "known".
 """
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from check import summary  # noqa: E402
+from check import expectation, summary  # noqa: E402
 
 DEMO = 'https://github.com/Vlad-Mirzoian/supply-chain-audit-demo.git'
 
@@ -61,7 +63,7 @@ def main():
     doc = json.load(open(os.path.join(HERE, 'expected.json')))
     work = os.path.abspath(a.work)
     outroot = os.path.join(work, 'replay-out') if a.keep else tempfile.mkdtemp(prefix='ssca-replay-')
-    same = diff = 0
+    same = known = diff = 0
     for r in doc['runs']:
         if a.only and a.only not in r['run']:
             continue
@@ -76,20 +78,26 @@ def main():
         p = subprocess.run([os.path.abspath(a.ssca), 'scan', '--quiet', '--out', out] + args, cwd=cwd,
                            env=dict(os.environ, SSCA_CACHE=cache), capture_output=True, text=True)
         try:
-            got = summary(json.load(open(os.path.join(out, 'report.json'))))
+            rep = json.load(open(os.path.join(out, 'report.json')))
+            got = summary(rep)
         except (OSError, ValueError):
-            got = {'error': p.stderr.strip()[-200:]}
-        want = r['expected']
+            rep, got = {}, {'error': p.stderr.strip()[-200:]}
+        want, notes = expectation(r, rep.get('version'))
         bad = [k for k in want if want[k] is not None and want[k] != got.get(k)]  # None: not compared
         if bad:
             diff += 1
             print(f"DIFF  {r['run']}: " + '; '.join(f'{k}: expected {want[k]}, got {got.get(k)}' for k in bad), flush=True)
+        elif notes:
+            known += 1
+            print(f"known {r['run']}  ({got['verdict']}, {got['components']} components, {got['findings']} findings; "
+                  + '; '.join(notes) + ')', flush=True)
         else:
             same += 1
             print(f"same  {r['run']}  ({got['verdict']}, {got['components']} components, {got['findings']} findings)", flush=True)
     if not a.keep:
         shutil.rmtree(outroot, ignore_errors=True)
-    print(f'TOTAL {same + diff} runs: {same} as in the thesis, {diff} different')
+    later = f', {known} with a known difference of a later ssca version' if known else ''
+    print(f'TOTAL {same + known + diff} runs: {same} as in the thesis{later}, {diff} different')
     sys.exit(1 if diff else 0)
 
 

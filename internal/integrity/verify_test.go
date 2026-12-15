@@ -411,3 +411,64 @@ func TestRequiredPyPIProvenanceIndexUnavailable(t *testing.T) {
 		t.Errorf("provenance result without requirement: %+v", r)
 	}
 }
+
+// scan checks npm provenance built on GitLab.com as it checks GitHub: the
+// project of the package metadata is the expected signer (a moved project is
+// verified without identity), the GitLab-hosted runner is trusted by
+// default, and require_provenance compares the GitLab project. The bundle is
+// the real SLSA v0.2 statement of libphonenumber-js 1.13.17.
+func TestNPMProvenanceGitLab(t *testing.T) {
+	cache := t.TempDir()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sigstore", "trusted_root-2026-11-06.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "sigstore-trusted_root.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sigstore", "libphonenumber-js@1.13.17-provenance.sigstore.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/-/npm/v1/attestations/libphonenumber-js@1.13.17" {
+			http.Error(w, "unexpected request "+r.URL.Path, http.StatusTeapot)
+			return
+		}
+		w.Write([]byte(`{"attestations":[{"predicateType":"https://slsa.dev/provenance/v0.2","bundle":` + string(bundle) + `}]}`))
+	}))
+	defer srv.Close()
+	old := npm.Registry
+	npm.Registry = srv.URL
+	defer func() { npm.Registry = old }()
+
+	const sri = "sha512-V92dxRHhYTsHF5B6IjR8rtKW6qL7xKuERPFFqZt7XQl8A+NikbwEzjhxGpM+R6JnWjaL7/wokWSdTG/eyYAscQ=="
+	check := func(repo string, expect map[string]string, builders []string) ([]string, *Result) {
+		v := &Verifier{Net: netx.New(t.TempDir(), false), Trust: &Trust{CacheDir: cache, Offline: true}, Provenance: true,
+			Expect: expect, TrustedBuilders: builders}
+		c := model.NewComponent(model.NPM, "", "libphonenumber-js", "1.13.17")
+		c.Integrity, c.Meta = []string{sri}, &model.PackageMeta{HasProvenance: true, Repository: repo}
+		fs, r, _ := v.checkOne(context.Background(), c)
+		var rules []string
+		for _, f := range fs {
+			if f.Kind == model.KindProvenance {
+				rules = append(rules, f.Rule)
+			}
+		}
+		return rules, r
+	}
+	const project = "gitlab.com/catamphetamine/libphonenumber-js"
+	rules, r := check(project, map[string]string{"libphonenumber-js": project}, nil)
+	if len(rules) != 0 || r == nil || !r.Verified || r.Issuer != GitLabCom {
+		t.Fatalf("GitLab project: rules %v, result %+v; want verified without findings", rules, r)
+	}
+	if rules, r := check("gitlab.com/catamphetamine/moved", nil, nil); len(rules) != 0 || r == nil || !r.Verified {
+		t.Errorf("moved project: rules %v, result %+v; want verified without identity", rules, r)
+	}
+	if rules, _ := check(project, map[string]string{"libphonenumber-js": "gitlab.com/catamphetamine/other"}, nil); strings.Join(rules, ",") != "unexpected-source" {
+		t.Errorf("required from another project: rules %v; want unexpected-source", rules)
+	}
+	if rules, _ := check(project, nil, []string{"https://builder.example/"}); strings.Join(rules, ",") != "untrusted-builder" {
+		t.Errorf("builder list without GitLab: rules %v; want untrusted-builder", rules)
+	}
+}

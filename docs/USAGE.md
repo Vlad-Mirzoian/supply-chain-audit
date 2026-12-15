@@ -214,11 +214,15 @@ output.
 
 ### verify-artifact
 
-    ssca verify-artifact [--bundle FILE] [--repo owner/name] [--builder IDS] [--sha512 HEX] [--json] ARTIFACT
+    ssca verify-artifact [--bundle FILE] [--repo REPO] [--builder IDS] [--sha512 HEX] [--json] ARTIFACT
 
 Verifies a file against a Sigstore bundle (default `<artifact>.sigstore.json`).
-`--repo` names the expected GitHub repository of the signing workflow
-(`owner/name`, `github.com/owner/name` or its URL; case does not matter);
+`--repo` names the expected repository of the signing CI job: a GitHub
+repository (`owner/name`, `github.com/owner/name` or its URL), whose workflows
+GitHub Actions signs for, or a GitLab.com project (`gitlab.com/group/project`,
+also in subgroups, or its URL), whose pipelines GitLab.com signs for (the
+certificate names `https://gitlab.com/group/project//.gitlab-ci.yml@REF`); case
+does not matter;
 `--builder` replaces the list of trusted builders, separated by commas (see
 [Integrity and provenance](#integrity-and-provenance)).
 
@@ -355,6 +359,12 @@ explicit `--offline` uses the copy; `scan` reports then state its date and age
 (`trusted_root_copy` in report.json, `summary.md`, the HTML report), and so
 does `verify-artifact`.
 
+**Signer.** The certificate must belong to a CI job of the expected repository:
+for npm the repository of the package metadata when it is on GitHub or
+GitLab.com (a release whose certificate names another repository, as after a
+move, is verified without this check), for PyPI the trusted publisher (GitHub
+or GitLab). Releases of other hosts are verified without identity.
+
 **Announced but not served.** When the registry metadata announces an
 attestation but the registry does not serve it (the attestation URL answers
 404, or with a response that is not an attestation document, or with a
@@ -374,7 +384,10 @@ the GitLab.com runners, never a runner that the Fulcio certificate calls
 self-hosted. GitHub artifact attestations (`actions/attest-build-provenance`)
 name the building workflow as builder; by default they are trusted when the
 certificate states a GitHub-hosted runner and the builder is the workflow that
-signed the statement. Otherwise `scan` warns (`untrusted-builder`) and
+signed the statement. A build on GitLab.com names the runner of its project
+(`https://gitlab.com/GROUP/PROJECT/-/runners/ID`, as npm writes it); by
+default it is trusted when the certificate of GitLab.com states a
+GitLab-hosted runner. Otherwise `scan` warns (`untrusted-builder`) and
 `verify-artifact` fails (`--builder` replaces the list, e.g.
 `--builder https://github.com/OWNER/REPO/.github/workflows/release.yml@` to
 trust only one workflow).
@@ -428,11 +441,11 @@ npm the downloads and maintainer checks follow). The dismissal is counted
 actions they use (`uses: ./path`, also through another local action; composite
 steps get the same checks as workflow steps, in the context of the workflows
 that use them; container actions get the image check), the other `action.yml`
-files of `.github` and of the repository root, and GitLab CI files. Every
+files of `.github` and of the repository root, and `.gitlab-ci.yml`. Every
 finding carries a line number for SARIF. Steps shared through YAML anchors are
 reported once, at their definition.
 
-Checks:
+Checks of GitHub Actions:
 
 - actions and container images referenced by a tag or branch instead of a full
   commit hash or digest, including job `container:` and `services:` images
@@ -450,6 +463,23 @@ Checks:
 - untrusted input interpolated into shell commands or into the JavaScript of
   `actions/github-script` (recognised anywhere inside an expression);
 - remote scripts piped into a shell.
+
+Checks of GitLab CI (`.gitlab-ci.yml`; files that it includes are not read):
+
+- `image` and `services` images without a digest (`unpinned-image`,
+  `ci.action_ref_type` = `image`; an image named through a variable is not
+  judged);
+- remote configuration (`include: remote:` or an `include` URL);
+- files of another project without `ref` or with a `ref` that is not a full
+  commit hash, and CI/CD components whose version is not a full commit hash
+  (`unpinned-include`, `ci.action_ref_type` = `none` or `tag`; components of
+  `gitlab.com/components` are medium, others high);
+- package installation without `--ignore-scripts`, remote scripts piped into a
+  shell, `pip install` without a lockfile or hashes;
+- `eval`, `sh -c` or `bash -c` of a CI variable that the author of a commit or
+  merge request chooses (`CI_COMMIT_MESSAGE`, `CI_COMMIT_REF_NAME`,
+  `CI_MERGE_REQUEST_TITLE` and similar): GitLab passes variables to the shell
+  as data, so only a command that evaluates them again runs their value.
 
 A local action without `action.yml` in the repository and a workflow file that
 cannot be read or parsed make the analysis incomplete.
@@ -504,8 +534,9 @@ report. An expired exception no longer applies and is listed as the warning
 
 **Type checking.** Policy conditions are type-checked: a misspelt field or key
 stops the scan with exit code 3 (`policy.Schema` lists the fields rules can
-use). A CI rule on `ci.action_ref_type` applies only to unpinned-action
-findings. A condition that fails at run time makes the decision incomplete.
+use). A CI rule on `ci.action_ref_type` applies only to the findings about a
+reference (`unpinned-action` on GitHub, `unpinned-image` and `unpinned-include`
+on GitLab). A condition that fails at run time makes the decision incomplete.
 
 `require_provenance` maps package names to the repository their releases must
 be built from (`axios: github.com/axios/axios`): a release without a valid

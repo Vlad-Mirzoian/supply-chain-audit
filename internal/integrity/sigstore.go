@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -149,12 +150,41 @@ type Identity struct {
 // GitHubActions is the issuer of GitHub Actions workload identities.
 const GitHubActions = "https://token.actions.githubusercontent.com"
 
-// RepoIdentity returns an identity for any workflow of a GitHub repository,
-// given as owner/name, github.com/owner/name or its URL. GitHub names are
-// not case-sensitive, so neither is the match.
+// GitLabCom is the issuer of the workload identities of GitLab.com CI/CD
+// jobs.
+const GitLabCom = "https://gitlab.com"
+
+// RepoIdentity returns an identity for any workflow of a GitHub repository
+// or any pipeline of a GitLab.com project, given as owner/name,
+// github.com/owner/name, gitlab.com/group[/subgroup]/project or its URL.
+// The names are not case-sensitive, so neither is the match. A GitLab.com
+// certificate names the project and the CI configuration file separated by
+// "//" (https://gitlab.com/group/project//.gitlab-ci.yml@refs/heads/main), so
+// a group never matches the projects inside it.
 func RepoIdentity(repo string) Identity {
-	repo = strings.TrimPrefix(NormalizeRepo(repo), "github.com/")
-	return Identity{Issuer: GitHubActions, SANRegexp: "(?i)^https://github\\.com/" + regexp.QuoteMeta(repo) + "/"}
+	r := NormalizeRepo(repo)
+	if p, ok := strings.CutPrefix(r, "gitlab.com/"); ok {
+		return Identity{Issuer: GitLabCom, SANRegexp: "(?i)^https://gitlab\\.com/" + regexp.QuoteMeta(p) + "//"}
+	}
+	r = strings.TrimPrefix(r, "github.com/")
+	return Identity{Issuer: GitHubActions, SANRegexp: "(?i)^https://github\\.com/" + regexp.QuoteMeta(r) + "/"}
+}
+
+// SigningRepo reports whether a repository reference names a repository
+// whose CI signing identity RepoIdentity can express: a GitHub repository
+// (owner/name) or a GitLab.com project (group/project, also in subgroups).
+func SigningRepo(repo string) bool {
+	p := strings.Split(NormalizeRepo(repo), "/")
+	if slices.Contains(p[1:], "") {
+		return false
+	}
+	switch p[0] {
+	case "github.com":
+		return len(p) == 3
+	case "gitlab.com":
+		return len(p) >= 3
+	}
+	return false
 }
 
 // NormalizeRepo turns a repository reference (owner/name, github.com/owner/
@@ -175,7 +205,9 @@ func NormalizeRepo(repo string) string {
 // FromRepo reports whether a verified result was built from the repository
 // exp: the source repository of the certificate is exp, or the signing
 // workflow belongs to exp. The comparison is by whole path segments, so that
-// "evil-axios/axios" or "axios/axios-fork" is not taken for "axios/axios".
+// "evil-axios/axios" or "axios/axios-fork" is not taken for "axios/axios";
+// on GitLab.com the project path ends at "//", so that a group is not taken
+// for the projects inside it.
 func FromRepo(r Result, exp string) bool {
 	want := NormalizeRepo(exp)
 	if r.SourceRepo != "" && NormalizeRepo(r.SourceRepo) == want {
@@ -185,7 +217,11 @@ func FromRepo(r Result, exp string) bool {
 	for _, p := range []string{"https://", "http://"} {
 		san = strings.TrimPrefix(san, p)
 	}
-	return strings.HasPrefix(san, want+"/")
+	sep := "/"
+	if strings.HasPrefix(want, "gitlab.com/") {
+		sep = "//"
+	}
+	return strings.HasPrefix(san, want+sep)
 }
 
 // Result summarises one verification.
@@ -284,14 +320,16 @@ func VerifyBundle(tr *root.TrustedRoot, raw []byte, alg string, digest []byte, a
 // when the policy names none (trusted_builders): the GitHub-hosted runners
 // (SLSA v1), the GitHub runner as npm wrote it into later SLSA v0.2
 // statements, the npm CLI as npm 9.5-9.6 wrote it into the first SLSA v0.2
-// statements (2023, builds on GitHub Actions), and the runners of GitLab.com.
-// An entry that ends with "/" or "@" is a prefix, any other entry must match
-// exactly, so ".../runner/self-hosted" is not trusted by default.
+// statements (2023, builds on GitHub Actions). An entry that ends with "/"
+// or "@" is a prefix, any other entry must match exactly, so
+// ".../runner/self-hosted" is not trusted by default. The runners of
+// GitLab.com are trusted by default through the certificate (see Trusted):
+// their builder IDs name the runner of one project or group, so no list
+// entry can cover them.
 var DefaultTrustedBuilders = []string{
 	"https://github.com/actions/runner/github-hosted",
 	"https://github.com/actions/runner",
 	"https://github.com/npm/cli@",
-	"https://gitlab.com/gitlab-org/gitlab-runner/",
 }
 
 // TrustedBuilder reports whether a builder ID is on the list. An
@@ -326,6 +364,10 @@ const GitHubWorkflowBuildType = "https://actions.github.io/buildtypes/workflow/v
 // Fulcio certificate of GitHub Actions states a GitHub-hosted runner and the
 // builder is the workflow that signed the statement: the build then ran on a
 // GitHub-hosted runner, as with the runner builder IDs of the list.
+// Likewise a statement built on GitLab.com is trusted when the Fulcio
+// certificate of GitLab.com states a GitLab-hosted runner and the builder is
+// a runner of GitLab.com (https://gitlab.com/GROUP/PROJECT/-/runners/ID, as
+// npm writes it).
 func Trusted(r Result, list []string) bool {
 	if len(list) == 0 {
 		if r.RunnerEnvironment == "self-hosted" {
@@ -333,6 +375,10 @@ func Trusted(r Result, list []string) bool {
 		}
 		if r.BuildType == GitHubWorkflowBuildType && r.Issuer == GitHubActions &&
 			r.RunnerEnvironment == "github-hosted" && r.BuilderID != "" && r.BuilderID == r.SignerSAN {
+			return true
+		}
+		if r.Issuer == GitLabCom && r.RunnerEnvironment == "gitlab-hosted" &&
+			strings.HasPrefix(r.BuilderID, GitLabCom+"/") && strings.Contains(r.BuilderID, "/-/runners/") {
 			return true
 		}
 	}
