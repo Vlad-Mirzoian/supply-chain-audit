@@ -47,8 +47,9 @@ Compared are the decision and exit code, the number of components and findings, 
 severity, the violated rules, the reasons of an incomplete analysis and the data snapshot ID. The stored results
 are those of ssca 1.0.5, except the five case-study runs, which were repeated with ssca 1.2.0 in December 2026 (same
 snapshot and `--now`): the policy of the demo now extends the built-in policy (`extends: builtin`, ssca 1.1.0 or
-newer), and scenario s6 (a tampered lockfile) replaced s1 (a release without provenance). The release 1.2.2 still
-lists s1; its branch is kept with the former policy.
+newer), and scenario s6 (a tampered lockfile) replaced s1 (a release without provenance). Use the
+`reproduce/` directory of the branch `main`: the one in the releases up to 1.2.2 still lists s1, whose branch no
+longer exists.
 
 ## Steps
 
