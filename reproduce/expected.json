@@ -2472,39 +2472,6 @@
    }
   },
   {
-   "run": "casestudy/s1-unsigned-dependency",
-   "used_in": "case study (4.5)",
-   "what": "acme-orders-api pipeline",
-   "cwd": "supply-chain-audit-demo (branch s1-unsigned-dependency)",
-   "command": [
-    "ssca",
-    "scan",
-    "--offline",
-    "--now=2026-11-25T00:00:00Z",
-    "--policy",
-    ".ssca/policy.yaml",
-    "."
-   ],
-   "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
-   "expected": {
-    "verdict": "FAIL",
-    "exit_code": 1,
-    "components": 99,
-    "findings": 44,
-    "vulnerabilities_by_severity": {
-     "high": 15,
-     "low": 3,
-     "medium": 25
-    },
-    "violations": [
-     "band-critical",
-     "provenance-regression"
-    ],
-    "incomplete": 0,
-    "data_snapshot": "sha256:b8f93f64988933221da60320bce9f086"
-   }
-  },
-  {
    "run": "casestudy/s2-critical-reachable-cve",
    "used_in": "case study (4.5)",
    "what": "acme-orders-api pipeline",
@@ -2601,6 +2568,38 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:c108db8300b9fcc2cc55e8221352dbef"
+   }
+  },
+  {
+   "run": "casestudy/s6-tampered-lockfile",
+   "used_in": "case study (4.5)",
+   "what": "acme-orders-api pipeline",
+   "cwd": "supply-chain-audit-demo (branch s6-tampered-lockfile)",
+   "command": [
+    "ssca",
+    "scan",
+    "--offline",
+    "--now=2026-11-25T00:00:00Z",
+    "--policy",
+    ".ssca/policy.yaml",
+    "."
+   ],
+   "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
+   "expected": {
+    "verdict": "FAIL",
+    "exit_code": 1,
+    "components": 102,
+    "findings": 9,
+    "vulnerabilities_by_severity": {
+     "high": 2,
+     "low": 2,
+     "medium": 4
+    },
+    "violations": [
+     "integrity-failure"
+    ],
+    "incomplete": 0,
+    "data_snapshot": "sha256:5766ad7252b8fbbda5a4723a34b39b42"
    }
   }
  ]

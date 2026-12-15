@@ -183,18 +183,21 @@ SARIF report goes to code scanning); `ssca ci-audit` finds nothing in them.
 `ssca verify-artifact --repo` checks a release signed by a GitHub workflow or
 by a GitLab.com pipeline (keyless signing with Sigstore).
 
-The case study runs on both platforms. Its
+The case study runs on both platforms, on GitHub with one
+[pull request](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo/pulls)
+per attack scenario. Its
 [GitLab.com copy](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo)
 was run on 15 December 2026 with ssca 1.2.2:
-[`main`](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/pipelines/3202466102)
+[`main`](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/pipelines/3204027300)
 passed the audit, was signed and accepted by the release gate; the merge
-requests [!1](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/1),
-[!2](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/2),
-[!3](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/3) and
-[!4](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/4)
-with the four attack scenarios were stopped by the audit. There the package
-carries a plain signature (signer, project and runner are checked), on GitHub
-a SLSA build provenance.
+requests [!2](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/2),
+[!3](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/3),
+[!4](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/4),
+[!5](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/5) and
+[!6](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/6)
+with the five attack scenarios (s2 to s6) were stopped by the audit. There the
+package carries a plain signature (signer, project and runner are checked), on
+GitHub a SLSA build provenance.
 
 ## Offline and reproducible runs
 

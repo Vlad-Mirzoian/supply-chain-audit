@@ -39,13 +39,16 @@ All runs use `--now=2026-11-25T00:00:00Z`.
 
 The case study is also published as a live demo:
 [supply-chain-audit-demo](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo), where every attack
-scenario is a pull request that ssca blocks.
+scenario is a pull request that ssca blocks. The stored runs are the scans of `main`, s2, s3, s4 and s6. Scenario
+s5 (an unsafe workflow) is stopped before the scan, by the CI audit, which needs no data snapshot: in a checkout of
+the branch `s5-unsafe-ci-workflow`, `ssca ci-audit .` reports one critical finding and exits with code 1.
 
 Compared are the decision and exit code, the number of components and findings, the vulnerability findings per
 severity, the violated rules, the reasons of an incomplete analysis and the data snapshot ID. The stored results
-are those of ssca 1.0.5, except the five case-study runs, which were repeated with ssca 1.0.6 after the policy of
-the demo was reduced to its project-specific rules (26 November 2026, same snapshot and `--now`); ssca 1.0.6 to 1.1.0
-reproduce all 84 runs.
+are those of ssca 1.0.5, except the five case-study runs, which were repeated with ssca 1.2.0 in December 2026 (same
+snapshot and `--now`): the policy of the demo now extends the built-in policy (`extends: builtin`, ssca 1.1.0 or
+newer), and scenario s6 (a tampered lockfile) replaced s1 (a release without provenance). The release 1.2.2 still
+lists s1; its branch is kept with the former policy.
 
 ## Steps
 
