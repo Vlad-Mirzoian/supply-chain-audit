@@ -487,3 +487,25 @@ func TestOverrideTarget(t *testing.T) {
 		}
 	}
 }
+
+// Copies of one version are one component. It is extraneous only if nothing
+// requires any of the copies, whatever the order of the entries.
+func TestExtraneousCopies(t *testing.T) {
+	const pkg = `{"name":"app","version":"1.0.0","dependencies":{"b":"^1","x":"^1"}}`
+	for name, lock := range map[string]string{
+		"version 3": `{"name":"app","lockfileVersion":3,"packages":{"":{"name":"app","version":"1.0.0","dependencies":{"b":"^1","x":"^1"}},
+"node_modules/b":{"version":"1.0.0"},"node_modules/b/node_modules/x":{"version":"1.0.0"},"node_modules/x":{"version":"1.0.0"}}}`,
+		"version 1": `{"name":"app","lockfileVersion":1,"dependencies":{"b":{"version":"1.0.0","dependencies":{"x":{"version":"1.0.0"}}},"x":{"version":"1.0.0"}}}`,
+	} {
+		for range 50 {
+			g, err := project(t, map[string]string{"package.json": pkg, "package-lock.json": lock}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if x := g.Nodes["pkg:npm/x@1.0.0"]; x == nil || x.Extraneous || len(g.Notes) != 0 {
+				t.Errorf("%s: %+v, notes %q", name, x, g.Notes)
+				break
+			}
+		}
+	}
+}

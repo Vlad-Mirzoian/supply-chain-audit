@@ -93,8 +93,9 @@ func npmComponent(name, version string) *model.Component {
 // appear at several paths of a lockfile (nested copies, bundled copies
 // without hash or URL); the copies are merged independently of the order in
 // which the lockfile is read: all hashes are kept, a download location
-// outside the registry wins over the registry, so that M3 checks it, and the
-// license is chosen by text order.
+// outside the registry wins over the registry, so that M3 checks it, the
+// license is chosen by text order, and one required copy makes the component
+// a required one.
 func addNode(g *model.Graph, c *model.Component) *model.Component {
 	n := g.AddNode(c)
 	if n == c {
@@ -109,6 +110,7 @@ func addNode(g *model.Graph, c *model.Component) *model.Component {
 	if betterSource(c.Resolved, n.Resolved) {
 		n.Resolved = c.Resolved
 	}
+	n.Extraneous = n.Extraneous && c.Extraneous
 	// a copy with a wrong lockfile scope marks the merged node
 	if c.LockScope != "" && (n.LockScope == "" || c.ScopeVia < n.ScopeVia) {
 		n.LockScope, n.ScopeVia = c.LockScope, c.ScopeVia
