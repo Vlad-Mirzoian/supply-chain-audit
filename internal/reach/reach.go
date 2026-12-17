@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -341,11 +342,15 @@ func (a *Analyzer) npmPackage(ctx context.Context, c *model.Component) imports {
 	if err != nil {
 		return im
 	}
+	// a damaged archive hides imports: nothing can be said about its children
 	tr := tar.NewReader(gz)
 	for {
 		h, err := tr.Next()
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			break
+		}
+		if err != nil {
+			return im
 		}
 		name := h.Name
 		ext := filepath.Ext(name)
@@ -354,7 +359,7 @@ func (a *Analyzer) npmPackage(ctx context.Context, c *model.Component) imports {
 		}
 		src, err := io.ReadAll(io.LimitReader(tr, 4<<20))
 		if err != nil {
-			continue
+			return im
 		}
 		scanJS(src, &im)
 	}
@@ -389,6 +394,7 @@ func (a *Analyzer) pyPackage(ctx context.Context, c *model.Component) (imports, 
 		return im, nil
 	}
 	top := map[string]bool{}
+	damaged := false // a file that cannot be read hides imports
 	for _, f := range zr.File {
 		parts := strings.Split(f.Name, "/")
 		if strings.HasSuffix(parts[0], ".dist-info") || strings.HasSuffix(parts[0], ".data") {
@@ -402,18 +408,26 @@ func (a *Analyzer) pyPackage(ctx context.Context, c *model.Component) (imports, 
 		if !strings.HasSuffix(f.Name, ".py") || isTestPath(f.Name) || f.UncompressedSize64 > 4<<20 {
 			continue
 		}
-		rc, err := f.Open()
+		src, err := readZip(f)
 		if err != nil {
+			damaged = true
 			continue
 		}
-		src, _ := io.ReadAll(io.LimitReader(rc, 4<<20))
-		rc.Close()
 		scanPy(src, &im)
 	}
 	var mods []string
 	for m := range top {
 		mods = append(mods, m)
 	}
-	im.ok = true
+	im.ok = !damaged
 	return im, mods
+}
+
+func readZip(f *zip.File) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(io.LimitReader(rc, 4<<20))
 }
