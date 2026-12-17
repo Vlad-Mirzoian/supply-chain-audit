@@ -305,6 +305,33 @@ func TestReactor(t *testing.T) {
 	}
 }
 
+// A module whose POM is missing or damaged is named as a gap of the analysis:
+// Maven stops there, and a graph without its dependencies is not complete.
+func TestUnreadableModule(t *testing.T) {
+	central(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "pom.xml"), pom("com.acme", "root", "1.0", `<packaging>pom</packaging>
+<modules><module>core</module><module>gone</module><module>broken/pom.xml</module></modules>`))
+	writeFile(t, filepath.Join(dir, "core", "pom.xml"), pom("com.acme", "core", "1.0", deps(dep("org.example", "profile-dep", "1.0", ""))))
+	writeFile(t, filepath.Join(dir, "broken", "pom.xml"), "<project><artifactId>")
+	g := load(t, dir, false)
+	if got := versions(g); len(got) != 1 || got["org.example:profile-dep"] != "1.0" {
+		t.Errorf("components of the readable module: %v", got)
+	}
+	want := []string{
+		"module gone: its POM could not be read, so its dependencies are not analysed: open " + filepath.Join("gone", "pom.xml") + ": ",
+		"module broken/pom.xml: its POM could not be read, so its dependencies are not analysed: " + filepath.Join("broken", "pom.xml") + ": ",
+	}
+	if len(g.Incomplete) != len(want) {
+		t.Fatalf("incomplete %q", g.Incomplete)
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(g.Incomplete[i], w) {
+			t.Errorf("incomplete %d: %q, want %q", i, g.Incomplete[i], w)
+		}
+	}
+}
+
 // A sibling module takes part in the nearest-wins mediation of the module
 // that depends on it, as in Maven's reactor: web reaches common 1.0 through
 // core (depth 2) and common 2.0 through wrapper -> starter (depth 3), so

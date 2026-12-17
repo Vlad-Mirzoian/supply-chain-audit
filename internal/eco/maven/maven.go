@@ -118,8 +118,10 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 	if err != nil {
 		return nil, err
 	}
-	// collect reactor modules
+	// collect reactor modules; one that cannot be read leaves its dependencies
+	// out of the graph, so the analysis is incomplete
 	var modules []*POM
+	var unread []string
 	var walk func(p *POM, depth int)
 	walk = func(p *POM, depth int) {
 		modules = append(modules, p)
@@ -137,9 +139,17 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 			if !strings.HasSuffix(path, ".xml") {
 				path = filepath.Join(path, "pom.xml")
 			}
-			if mp, err := ReadLocal(path); err == nil {
-				walk(mp, depth+1)
+			mp, err := ReadLocal(path)
+			if err != nil {
+				// the report names the file relative to the project
+				why := err.Error()
+				if rel, e := filepath.Rel(dir, path); e == nil {
+					why = strings.ReplaceAll(why, path, rel)
+				}
+				unread = append(unread, fmt.Sprintf("module %s: its POM could not be read, so its dependencies are not analysed: %s", m, why))
+				continue
 			}
+			walk(mp, depth+1)
 		}
 	}
 	walk(rootPOM, 0)
@@ -176,6 +186,7 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		}
 	}
 	merged.Inputs = []string{"pom.xml"}
+	merged.Incomplete = append(merged.Incomplete, unread...)
 	for i, e := range effs {
 		if e.Packaging == "pom" && len(e.Deps) == 0 {
 			continue
