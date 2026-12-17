@@ -1,9 +1,12 @@
 package risk
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"hash/fnv"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -333,83 +336,90 @@ func (ix *Index) Candidates(name string) []Squat {
 			}
 		}
 	}
-	// affix check
-	sc := scopeOf(n)
-	for _, pre := range prefixes {
-		if strings.HasPrefix(b, pre) && sc == "" {
-			if t := strings.TrimPrefix(b, pre); t != b && len(t) >= 3 && ix.exact[t] {
-				put(Squat{Target: t, Similarity: 0.85, Class: "affix"})
+	if scopeOf(n) == "" {
+		ix.affixes(b, put)
+	} else {
+		ix.lookalikeScopes(n, put)
+	}
+	ix.tokenOrder(n, put)
+	out := slices.AppendSeq(make([]Squat, 0, len(best)), maps.Values(best)) // [] in JSON, not null
+	slices.SortFunc(out, func(a, b Squat) int {
+		return cmp.Or(cmp.Compare(b.Similarity, a.Similarity),
+			cmp.Compare(ix.downloads[b.Target], ix.downloads[a.Target]),
+			strings.Compare(a.Target, b.Target))
+	})
+	return out
+}
+
+// affixes checks an unscoped name without its known prefixes and suffixes: a
+// popular name remains (lodash-cli), or, for npm, a mistyped one
+// (typecript-cli, lodsh-cli). The second case takes the edit-distance matches
+// of the rest, at most as similar as an exact affix match; the rest keeps 4+
+// characters. The exact matches come first: they win a tie.
+func (ix *Index) affixes(b string, put func(Squat)) {
+	rests := withoutAffix(b)
+	for _, t := range rests {
+		if len(t) >= 3 && ix.exact[t] {
+			put(Squat{Target: t, Similarity: 0.85, Class: "affix"})
+		}
+	}
+	if ix.Eco != "npm" {
+		return
+	}
+	for _, t := range rests {
+		if len(t) < 4 {
+			continue
+		}
+		for _, s := range ix.Candidates(t) {
+			if s.Class == "edit-distance" {
+				put(Squat{Target: s.Target, Similarity: min(0.85, s.Similarity), Class: "affix+edit", Distance: s.Distance})
 			}
+		}
+	}
+}
+
+// withoutAffix returns the name without each known prefix and suffix it has.
+func withoutAffix(b string) []string {
+	var out []string
+	for _, pre := range prefixes {
+		if t, ok := strings.CutPrefix(b, pre); ok {
+			out = append(out, t)
 		}
 	}
 	for _, suf := range suffixes {
-		if strings.HasSuffix(b, suf) && sc == "" {
-			if t := strings.TrimSuffix(b, suf); t != b && len(t) >= 3 && ix.exact[t] {
-				put(Squat{Target: t, Similarity: 0.85, Class: "affix"})
-			}
+		if t, ok := strings.CutSuffix(b, suf); ok {
+			out = append(out, t)
 		}
 	}
-	// npm: a known affix around a mistyped popular name (typecript-cli,
-	// lodsh-cli): the edit-distance matches of the name without the affix,
-	// at most as similar as an exact affix match; the rest keeps 4+ characters
-	if ix.Eco == "npm" && sc == "" {
-		strip := func(t string) {
-			if len(t) < 4 || t == b {
-				return
-			}
-			for _, s := range ix.Candidates(t) {
-				if s.Class == "edit-distance" {
-					put(Squat{Target: s.Target, Similarity: min(0.85, s.Similarity), Class: "affix+edit", Distance: s.Distance})
-				}
-			}
-		}
-		for _, pre := range prefixes {
-			if strings.HasPrefix(b, pre) {
-				strip(strings.TrimPrefix(b, pre))
-			}
-		}
-		for _, suf := range suffixes {
-			if strings.HasSuffix(b, suf) {
-				strip(strings.TrimSuffix(b, suf))
-			}
-		}
-	}
-	// reordered tokens
-	if strings.ContainsAny(b, "-_.") {
-		for _, id := range ix.tokens[tokenKey(b)] {
-			if p := ix.names[id]; bare(p) != b && scopeOf(p) == sc {
-				put(Squat{Target: p, Similarity: 0.90, Class: "token-order"})
-			}
-		}
-	}
-	// npm scopes: same package name under a look-alike scope
-	if sc != "" {
-		for _, id := range ix.scoped[b] {
-			p := ix.names[id]
-			ps := scopeOf(p)
-			if ps == sc {
-				continue
-			}
-			d := WeightedDL(sc, ps, limit)
-			if d <= limit && Similarity(sc, ps, d) >= ix.Tau {
-				put(Squat{Target: p, Similarity: 0.85, Class: "scope"})
-			}
-		}
-	}
-	out := make([]Squat, 0, len(best))
-	for _, s := range best {
-		out = append(out, s)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Similarity != out[j].Similarity {
-			return out[i].Similarity > out[j].Similarity
-		}
-		if di, dj := ix.downloads[out[i].Target], ix.downloads[out[j].Target]; di != dj {
-			return di > dj
-		}
-		return out[i].Target < out[j].Target
-	})
 	return out
+}
+
+// tokenOrder finds the popular names with the same tokens in another order.
+func (ix *Index) tokenOrder(n string, put func(Squat)) {
+	b := bare(n)
+	if !strings.ContainsAny(b, "-_.") {
+		return
+	}
+	for _, id := range ix.tokens[tokenKey(b)] {
+		if p := ix.names[id]; bare(p) != b && scopeOf(p) == scopeOf(n) {
+			put(Squat{Target: p, Similarity: 0.90, Class: "token-order"})
+		}
+	}
+}
+
+// lookalikeScopes finds the same npm package name under a look-alike scope.
+func (ix *Index) lookalikeScopes(n string, put func(Squat)) {
+	sc, limit := scopeOf(n), float64(ix.K)
+	for _, id := range ix.scoped[bare(n)] {
+		p := ix.names[id]
+		ps := scopeOf(p)
+		if ps == sc {
+			continue
+		}
+		if d := WeightedDL(sc, ps, limit); d <= limit && Similarity(sc, ps, d) >= ix.Tau {
+			put(Squat{Target: p, Similarity: 0.85, Class: "scope"})
+		}
+	}
 }
 
 // Check is the name check including the popularity-gap filter. downloads is

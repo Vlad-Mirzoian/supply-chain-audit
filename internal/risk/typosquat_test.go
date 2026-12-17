@@ -158,4 +158,7 @@ func TestCandidatesOrder(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", name, g, want)
 		}
 	}
+	if got := ix.Candidates("nothing-like-it"); got == nil || len(got) != 0 {
+		t.Errorf("no candidate: %#v, want an empty list ([] in JSON)", got)
+	}
 }
