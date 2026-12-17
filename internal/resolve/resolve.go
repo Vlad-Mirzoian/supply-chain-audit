@@ -4,6 +4,7 @@
 package resolve
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sort"
@@ -81,7 +82,7 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 		// stronger scope (a test dependency that a runtime dependency also
 		// needs) is expanded again, so that its subtree takes that scope too
 		expanded := map[string]model.Scope{}
-		evicted := map[string]map[string]bool{}
+		evicted := map[string][]string{} // name -> versions that lost mediation
 		var q []item
 		for _, d := range deps {
 			q = append(q, item{parent: root.PURL, dep: d, depth: 1, scope: d.Scope})
@@ -92,50 +93,20 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 			}
 			it := q[0]
 			q = q[1:]
-			d := it.dep
-			name := src.Normalise(d.Name)
-			if !src.MarkerApplies(d) || excluded(it.excl, name) {
+			name := src.Normalise(it.dep.Name)
+			if !src.MarkerApplies(it.dep) || excluded(it.excl, name) {
 				continue
 			}
-			scope := it.scope
-			if mv, ms, ok := src.Managed(name); ok && it.depth > 1 {
-				if mv != "" {
-					d.Range = mv
-				}
-				if ms != "" {
-					scope = ms
-				}
-			}
+			d, scope := applyManaged(src, it, name)
 			v, err := selectVersion(ctx, src, pf, name, d.Range, selected, constraints)
 			if err != nil || v == "" {
-				note := "no version satisfies range"
-				if err != nil {
-					note = err.Error()
-				} else {
-					// a conflict: the versions are known and none satisfies
-					// the range; missing data (offline, registry unreachable,
-					// unknown package) is not a conflict, only a hole
-					g.Conflicts = append(g.Conflicts, model.Conflict{Name: name, Range: d.Range, Parent: it.parent, Note: note})
-				}
-				// the dependency and its subtree are missing from the graph;
-				// only an npm optional dependency may be left out (npm skips
-				// it; a Maven <optional> dependency is still installed for the
-				// project that declares it)
-				msg := fmt.Sprintf("%s %q (required by %s) not resolved: %s", name, d.Range, it.parent, note)
-				if d.Scope != model.ScopeOptional {
-					g.Incomplete = append(g.Incomplete, msg)
-				} else if err != nil {
-					g.Notes = append(g.Notes, "optional dependency "+msg)
-				}
+				recordUnresolved(g, it, name, d.Range, err)
 				continue
 			}
 			if src.Rule() == MavenNearest {
 				if prev := selected[name]; len(prev) > 0 && prev[0] != v {
 					// a farther declaration lost mediation
-					if evicted[name] == nil {
-						evicted[name] = map[string]bool{}
-					}
-					evicted[name][v] = true
+					evicted[name] = appendUnique(evicted[name], v)
 					v = prev[0]
 				}
 			}
@@ -146,16 +117,8 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 					v = prev[0] // keep this round consistent; re-select next round
 				}
 			}
-			if !contains(selected[name], v) {
-				selected[name] = append(selected[name], v)
-			}
-			c := src.Component(name, v)
-			c.Scope = scope
-			c.Source = "resolver"
-			node := g.AddNode(c)
-			if scopeRank(scope) < scopeRank(node.Scope) {
-				node.Scope = scope
-			}
+			selected[name] = appendUnique(selected[name], v)
+			node := addResolved(g, src.Component(name, v), scope)
 			g.AddEdge(model.Edge{From: it.parent, To: node.PURL, Range: d.Range, Scope: scope})
 			key := node.PURL + "[" + strings.Join(d.Extras, ",") + "]"
 			if es, ok := expanded[key]; ok && scopeRank(scope) >= scopeRank(es) {
@@ -177,16 +140,7 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 				pf.hint(src.Normalise(ch.Name), ch.Range)
 			}
 		}
-		for name, vs := range evicted {
-			for _, c := range g.Nodes {
-				if src.Normalise(c.FullName()) == name {
-					for v := range vs {
-						c.Evicted = appendUnique(c.Evicted, v)
-					}
-					sort.Strings(c.Evicted)
-				}
-			}
-		}
+		markEvicted(g, src, evicted)
 		if !changed {
 			break
 		}
@@ -197,6 +151,61 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 	}
 	g.ComputeDepths()
 	return g, nil
+}
+
+// applyManaged returns a dependency with the version and the scope that the
+// root sets for it (Maven dependencyManagement). They replace the declared
+// ones below the direct dependencies.
+func applyManaged(src Source, it item, name string) (Dep, model.Scope) {
+	d, scope := it.dep, it.scope
+	if v, s, ok := src.Managed(name); ok && it.depth > 1 {
+		d.Range, scope = cmp.Or(v, d.Range), cmp.Or(s, scope)
+	}
+	return d, scope
+}
+
+// recordUnresolved records a dependency without a selected version. Known
+// versions of which none satisfies the range are a conflict; missing data
+// (err: offline, registry unreachable, unknown package) is only a hole. The
+// dependency and its subtree are missing from the graph; only an npm optional
+// dependency may be left out (npm skips it; a Maven <optional> dependency is
+// still installed for the project that declares it).
+func recordUnresolved(g *model.Graph, it item, name, rng string, err error) {
+	note := "no version satisfies range"
+	if err != nil {
+		note = err.Error()
+	} else {
+		g.Conflicts = append(g.Conflicts, model.Conflict{Name: name, Range: rng, Parent: it.parent, Note: note})
+	}
+	msg := fmt.Sprintf("%s %q (required by %s) not resolved: %s", name, rng, it.parent, note)
+	if it.dep.Scope != model.ScopeOptional {
+		g.Incomplete = append(g.Incomplete, msg)
+	} else if err != nil {
+		g.Notes = append(g.Notes, "optional dependency "+msg)
+	}
+}
+
+// addResolved adds a selected version; a node that is already there takes the
+// stronger scope.
+func addResolved(g *model.Graph, c *model.Component, scope model.Scope) *model.Component {
+	c.Scope = scope
+	c.Source = "resolver"
+	node := g.AddNode(c)
+	if scopeRank(scope) < scopeRank(node.Scope) {
+		node.Scope = scope
+	}
+	return node
+}
+
+// markEvicted records the versions that lost the Maven mediation on the
+// component of the selected version.
+func markEvicted(g *model.Graph, src Source, evicted map[string][]string) {
+	for _, c := range g.Nodes {
+		for _, v := range evicted[src.Normalise(c.FullName())] {
+			c.Evicted = appendUnique(c.Evicted, v)
+		}
+		sort.Strings(c.Evicted)
+	}
 }
 
 func selectVersion(ctx context.Context, src Source, pf *prefetcher, name, rng string, selected, constraints map[string][]string) (string, error) {
