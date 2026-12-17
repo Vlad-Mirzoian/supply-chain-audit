@@ -175,3 +175,34 @@ func TestDiffAllChanges(t *testing.T) {
 		t.Errorf("observed second version: %v", r.Changes)
 	}
 }
+
+// The same two SBOMs give the same list of changes in every run, also when
+// several hash algorithms differ.
+func TestDiffOrder(t *testing.T) {
+	a, b := doc(), doc()
+	for _, n := range []string{"e", "d", "c", "b", "a"} {
+		for d, v := range map[*Doc]string{a: "1", b: "2"} {
+			d.Components = append(d.Components, Comp{PURL: "pkg:npm/" + n + "@1.0.0", Version: "1.0.0",
+				Hashes: map[string][]string{"SHA-512": {v}, "SHA-256": {v}, "SHA-1": {v}}})
+		}
+		a.Edges = append(a.Edges, [2]string{"pkg:npm/" + n + "@1.0.0", "pkg:npm/a@1.0.0"})
+		b.Edges = append(b.Edges, [2]string{"pkg:npm/a@1.0.0", "pkg:npm/" + n + "@1.0.0"})
+	}
+	var got []string
+	for _, c := range Diff(a, b, ReleaseVsRelease, nil, nil).Changes {
+		got = append(got, c.Class+" "+c.From+" "+c.To+" "+c.Key+" "+c.Detail)
+	}
+	var want []string
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		want = append(want, "HASH_MISMATCH 1.0.0 1.0.0 npm/"+n+" SHA-1")
+	}
+	for _, n := range []string{"b", "c", "d", "e"} {
+		want = append(want, "EDGE_ADDED npm/a npm/"+n+" npm/"+n+" ")
+	}
+	for _, n := range []string{"b", "c", "d", "e"} {
+		want = append(want, "EDGE_REMOVED npm/"+n+" npm/a npm/a ")
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}

@@ -1,6 +1,7 @@
 package sbom
 
 import (
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -86,11 +87,7 @@ func Diff(a, b *Doc, mode Mode, cmp func(eco, x, y string) int, young func(key s
 	for k := range mb {
 		keys[k] = true
 	}
-	sorted := make([]string, 0, len(keys))
-	for k := range keys {
-		sorted = append(sorted, k)
-	}
-	sort.Strings(sorted)
+	sorted := sortedKeys(keys)
 	res := DiffResult{Mode: mode}
 	add := func(c Change) {
 		c.Severity = severity(c, mode)
@@ -130,7 +127,8 @@ func Diff(a, b *Doc, mode Mode, cmp func(eco, x, y string) int, young func(key s
 					continue
 				}
 				matched[y.Version] = true
-				for alg, h := range x.Hashes {
+				for _, alg := range sortedKeys(x.Hashes) {
+					h := x.Hashes[alg]
 					// sets of files: one common value is the same release
 					if h2, ok := y.Hashes[alg]; ok && !slices.ContainsFunc(h, func(v string) bool { return slices.Contains(h2, v) }) {
 						add(Change{Class: "HASH_MISMATCH", Key: k, From: x.Version, To: y.Version, Detail: alg})
@@ -189,7 +187,7 @@ func Diff(a, b *Doc, mode Mode, cmp func(eco, x, y string) int, young func(key s
 	}
 	// edge comparison on version-less keys
 	ea, eb := edgeSet(a), edgeSet(b)
-	for e := range eb {
+	for _, e := range sortedKeys(eb) {
 		if !ea[e] {
 			from, to, _ := strings.Cut(e, " -> ")
 			if len(ma[from]) > 0 && len(ma[to]) > 0 || mode == ReleaseVsRelease {
@@ -197,7 +195,7 @@ func Diff(a, b *Doc, mode Mode, cmp func(eco, x, y string) int, young func(key s
 			}
 		}
 	}
-	for e := range ea {
+	for _, e := range sortedKeys(ea) {
 		if !eb[e] {
 			from, to, _ := strings.Cut(e, " -> ")
 			if len(mb[from]) > 0 && len(mb[to]) > 0 {
@@ -210,6 +208,11 @@ func Diff(a, b *Doc, mode Mode, cmp func(eco, x, y string) int, young func(key s
 		res.Jaccard = float64(res.Both) / float64(union)
 	}
 	return res
+}
+
+// sortedKeys gives the changes the same order in every run.
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
 }
 
 func index(d *Doc) map[string][]Comp {
