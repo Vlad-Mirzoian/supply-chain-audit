@@ -95,130 +95,182 @@ func Scan(ctx context.Context, o Options) (*report.Report, *sbom.Doc, error) {
 		o.Now = time.Now().UTC()
 	}
 	start := time.Now()
-	stages := map[string]float64{}
-	var stagesMu sync.Mutex // M2, M4 and M5 finish concurrently
-	lap := func(name string, t0 time.Time) {
-		d := time.Since(t0).Seconds()
-		stagesMu.Lock()
-		stages[name] = d
-		stagesMu.Unlock()
-	}
-	r := &report.Report{Tool: "ssca", Version: o.Version, Started: start.UTC(), EvaluatedAt: o.Now.UTC(), Stages: stages, Counters: map[string]int{}}
-
-	// M0
-	t0 := time.Now()
-	g, ecos, err := BuildGraph(ctx, o.Dir, o.Ecosystem, common.Options{Net: o.Net, IncludeDev: !o.RuntimeOnly, MaxRounds: 3, ForceResolve: o.ForceResolve})
-	if err != nil {
+	s := &scan{Options: o, r: &report.Report{Tool: "ssca", Version: o.Version, Started: start.UTC(), EvaluatedAt: o.Now.UTC(),
+		Stages: map[string]float64{}, Counters: map[string]int{}}}
+	if err := s.buildGraph(ctx); err != nil {
 		return nil, nil, fmt.Errorf("graph construction: %w", err)
 	}
-	lap("m0_graph", t0)
-	comps := g.Components()
-	devHeuristics := o.Policy.DevHeuristics == nil || *o.Policy.DevHeuristics
-	r.Scope = report.ScopeInfo{Graph: "all", Vulnerabilities: "runtime", DevHeuristics: devHeuristics}
-	if o.RuntimeOnly {
-		r.Scope.Graph = "runtime"
+	s.describeInput()
+	vulnFs, ciFs := s.collect(ctx)
+	intFs := s.checkIntegrity(ctx)
+	sigFs := s.checkSignals(ctx)
+	s.findings = append(append(append(append([]*model.Finding{}, vulnFs...), intFs...), ciFs...), sigFs...)
+	if o.Reachability {
+		s.analyseReachability(ctx)
 	}
-	if o.IncludeDev {
-		r.Scope.Vulnerabilities = "all"
+	if err := s.applyVEX(); err != nil {
+		return nil, nil, fmt.Errorf("VEX: %w", err)
 	}
-	// components that get registry metadata and malicious-package signals
-	heurComps := comps
-	if !devHeuristics {
-		heurComps = nil
-		for _, c := range comps {
-			if c.Scope.Production() {
-				heurComps = append(heurComps, c)
-			}
+	s.decide()
+	if err := o.Net.SealError(); err != nil {
+		return nil, nil, SelfCheckError{err}
+	}
+	s.r.Snapshot = o.Net.SnapshotID()
+	if o.Net.Offline && o.Net.Seal != nil {
+		s.r.SnapshotSeal = o.Net.Seal.ID
+	}
+	s.r.Network = map[string]int64{"requests": o.Net.Requests.Load(), "cache_hits": o.Net.CacheHits.Load()}
+	s.r.DurationSec = time.Since(start).Seconds()
+	return s.r, sbom.FromGraph(s.g, o.Version, o.Now), nil
+}
+
+// scan is the state of one run. The methods are the steps of the pipeline in
+// the order in which Scan calls them.
+type scan struct {
+	Options
+	r     *report.Report
+	lapMu sync.Mutex // guards r.Stages: M2, M4 and M5 finish concurrently
+
+	g         *model.Graph
+	ecos      []string
+	comps     []*model.Component
+	heurComps []*model.Component // components that get registry metadata and malicious-package signals
+
+	findings   []*model.Finding
+	signals    map[string][]model.Signal // by purl
+	incomplete []string                  // reasons, in the order of the steps
+	dismissed  []string                  // typosquat matches dismissed for established packages
+	reachNotes []string
+}
+
+// lap starts the clock of a stage and returns the function that stops it.
+func (s *scan) lap(stage string) (stop func()) {
+	t := time.Now()
+	return func() {
+		d := time.Since(t).Seconds()
+		s.lapMu.Lock()
+		defer s.lapMu.Unlock()
+		s.r.Stages[stage] = d
+	}
+}
+
+// buildGraph is M0.
+func (s *scan) buildGraph(ctx context.Context) (err error) {
+	defer s.lap("m0_graph")()
+	s.g, s.ecos, err = BuildGraph(ctx, s.Dir, s.Ecosystem, common.Options{Net: s.Net, IncludeDev: !s.RuntimeOnly, MaxRounds: 3, ForceResolve: s.ForceResolve})
+	return err
+}
+
+// describeInput records the scope and the inputs of the run and the gaps of
+// the graph.
+func (s *scan) describeInput() {
+	s.comps = s.g.Components()
+	devHeuristics := s.Policy.DevHeuristics == nil || *s.Policy.DevHeuristics
+	s.r.Scope = report.ScopeInfo{Graph: "all", Vulnerabilities: "runtime", DevHeuristics: devHeuristics}
+	if s.RuntimeOnly {
+		s.r.Scope.Graph = "runtime"
+	}
+	if s.IncludeDev {
+		s.r.Scope.Vulnerabilities = "all"
+	}
+	for _, c := range s.comps {
+		if devHeuristics || c.Scope.Production() {
+			s.heurComps = append(s.heurComps, c)
 		}
 	}
-	r.Project = report.Project{Dir: o.Dir, Root: g.Root, Ecosystem: strings.Join(ecos, "+"), Inputs: g.Inputs, InputHashes: map[string]string{}}
-	for _, in := range g.Inputs {
-		r.Project.InputHashes[in] = report.HashFile(filepath.Join(o.Dir, in))
+	s.r.Project = report.Project{Dir: s.Dir, Root: s.g.Root, Ecosystem: strings.Join(s.ecos, "+"), Inputs: s.g.Inputs, InputHashes: map[string]string{}}
+	for _, in := range s.g.Inputs {
+		s.r.Project.InputHashes[in] = report.HashFile(filepath.Join(s.Dir, in))
 	}
-	incomplete := append([]string{}, g.Incomplete...)
+	s.incomplete = append(s.incomplete, s.g.Incomplete...)
 	// PyPI dependencies without a lockfile are a valid input, but their
 	// versions are resolved at this run and their hashes are not pinned; the
 	// policy can make that an incomplete analysis (npm without a lockfile
 	// always is one)
-	if o.Policy.Thresholds.UnpinnedDependencies == "fail" {
-		if n := Unlocked(g.Inputs, comps)[model.PyPI]; n > 0 {
-			verb := "versions are"
-			if n == 1 {
-				verb = "version is"
-			}
-			incomplete = append(incomplete, fmt.Sprintf("no lockfile for the PyPI dependencies: %d package %s not pinned with a hash "+
-				"and resolved at this run (thresholds.unpinned_dependencies: fail)", n, verb))
-		}
+	if s.Policy.Thresholds.UnpinnedDependencies != "fail" {
+		return
 	}
+	if n := Unlocked(s.g.Inputs, s.comps)[model.PyPI]; n > 0 {
+		verb := "versions are"
+		if n == 1 {
+			verb = "version is"
+		}
+		s.incomplete = append(s.incomplete, fmt.Sprintf("no lockfile for the PyPI dependencies: %d package %s not pinned with a hash "+
+			"and resolved at this run (thresholds.unpinned_dependencies: fail)", n, verb))
+	}
+}
 
-	// M2, M4 metadata and M5 run concurrently; M3 and the signals need the metadata
-	var (
-		wg        sync.WaitGroup
-		vulnFs    []*model.Finding
-		vulnErr   error
-		ciFs      []*model.Finding
-		ciFiles   []string
-		ciErrs    []string
-		matcher   = vuln.NewMatcher(o.Net)
-		collector = risk.NewCollector(o.Net, o.Now)
-	)
-	if !o.IncludeDev {
+// collect runs M2, the metadata of M4 and M5 concurrently; M3 and the signals
+// need the metadata.
+func (s *scan) collect(ctx context.Context) (vulnFs, ciFs []*model.Finding) {
+	matcher := vuln.NewMatcher(s.Net)
+	if !s.IncludeDev {
 		matcher.VulnScope = func(c *model.Component) bool { return c.Scope.Production() }
 	}
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		t := time.Now()
-		vulnFs, vulnErr = matcher.Match(ctx, comps)
-		lap("m2_vulnerabilities", t)
-	}()
-	go func() {
-		defer wg.Done()
-		t := time.Now()
-		if !o.NoMetadata {
-			collector.Collect(ctx, heurComps)
+	var (
+		wg      sync.WaitGroup
+		vulnErr error
+		ciErrs  []string
+	)
+	wg.Go(func() {
+		defer s.lap("m2_vulnerabilities")()
+		vulnFs, vulnErr = matcher.Match(ctx, s.comps)
+	})
+	wg.Go(func() {
+		defer s.lap("m4_metadata")()
+		if !s.NoMetadata {
+			risk.NewCollector(s.Net, s.Now).Collect(ctx, s.heurComps)
 		}
-		lap("m4_metadata", t)
-	}()
-	go func() {
-		defer wg.Done()
-		t := time.Now()
-		ciFs, ciFiles, ciErrs = ciaudit.Audit(o.Dir)
-		lap("m5_ci", t)
-	}()
+	})
+	wg.Go(func() {
+		defer s.lap("m5_ci")()
+		ciFs, s.r.Project.CIFiles, ciErrs = ciaudit.Audit(s.Dir)
+	})
 	wg.Wait()
 	if vulnErr != nil {
-		incomplete = append(incomplete, "vulnerability data: "+vulnErr.Error())
+		s.incomplete = append(s.incomplete, "vulnerability data: "+vulnErr.Error())
 	}
 	for _, e := range ciErrs {
-		incomplete = append(incomplete, "CI configuration "+e)
+		s.incomplete = append(s.incomplete, "CI configuration "+e)
 	}
-	incomplete = append(incomplete, metadataUnavailable(heurComps)...)
-	r.Project.CIFiles = ciFiles
+	s.incomplete = append(s.incomplete, metadataUnavailable(s.heurComps)...)
+	s.r.Counters["osv_rejected_by_local_check"] = matcher.Rejected
+	if matcher.Omitted > 0 {
+		s.r.Counters["dev_components_with_unreported_vulnerabilities"] = matcher.Omitted
+	}
+	return vulnFs, ciFs
+}
 
-	// M3
-	t0 = time.Now()
-	trust := &integrity.Trust{CacheDir: o.CacheDir, Offline: o.Offline}
-	ver := &integrity.Verifier{Net: o.Net, Trust: trust,
-		Provenance: o.Provenance, Expect: o.Policy.RequireProvenance,
-		Registries: o.Policy.Registries, Internal: o.Policy.Internal.Registry,
-		TrustedBuilders: o.Policy.TrustedBuilders}
-	intFs, provResults, hashUnavailable := ver.Check(ctx, comps)
-	intFs = append(intFs, ver.Repositories(g.Root, g.Repositories)...)
-	lap("m3_integrity", t0)
-	r.HashCheck = map[string]int{}
-	for _, c := range comps {
-		r.HashCheck[c.HashCheck]++
+// checkIntegrity is M3.
+func (s *scan) checkIntegrity(ctx context.Context) []*model.Finding {
+	stop := s.lap("m3_integrity")
+	trust := &integrity.Trust{CacheDir: s.CacheDir, Offline: s.Offline}
+	ver := &integrity.Verifier{Net: s.Net, Trust: trust,
+		Provenance: s.Provenance, Expect: s.Policy.RequireProvenance,
+		Registries: s.Policy.Registries, Internal: s.Policy.Internal.Registry,
+		TrustedBuilders: s.Policy.TrustedBuilders}
+	fs, provenance, hashUnavailable := ver.Check(ctx, s.comps)
+	fs = append(fs, ver.Repositories(s.g.Root, s.g.Repositories)...)
+	stop()
+	s.r.HashCheck = map[string]int{}
+	for _, c := range s.comps {
+		s.r.HashCheck[c.HashCheck]++
 	}
-	var hashMissing []string
+	var missing []string
 	for purl, e := range hashUnavailable {
-		hashMissing = append(hashMissing, "lockfile hash of "+purl+" could not be checked: "+e)
+		missing = append(missing, "lockfile hash of "+purl+" could not be checked: "+e)
 	}
-	sort.Strings(hashMissing)
-	incomplete = append(incomplete, hashMissing...)
+	sort.Strings(missing)
+	s.incomplete = append(s.incomplete, missing...)
+	s.countProvenance(provenance)
+	s.r.TrustedRootCopy = trust.SavedCopy(s.Now)
+	return fs
+}
+
+func (s *scan) countProvenance(results map[string]integrity.Result) {
 	verified, notServed := 0, 0
 	var unavailable []string
-	for purl, pr := range provResults {
+	for purl, pr := range results {
 		if pr.Verified {
 			verified++
 		}
@@ -230,197 +282,205 @@ func Scan(ctx context.Context, o Options) (*report.Report, *sbom.Doc, error) {
 		}
 	}
 	sort.Strings(unavailable)
-	incomplete = append(incomplete, unavailable...)
-	r.Counters["provenance_verified"] = verified
-	r.Counters["provenance_checked"] = len(provResults) - len(unavailable) - notServed
-	r.Counters["provenance_unchecked"] = len(unavailable)
-	r.Counters["provenance_not_served"] = notServed
-	r.TrustedRootCopy = trust.SavedCopy(o.Now)
+	s.incomplete = append(s.incomplete, unavailable...)
+	s.r.Counters["provenance_verified"] = verified
+	s.r.Counters["provenance_checked"] = len(results) - len(unavailable) - notServed
+	s.r.Counters["provenance_unchecked"] = len(unavailable)
+	s.r.Counters["provenance_not_served"] = notServed
+}
 
-	// M4 signals
-	t0 = time.Now()
+// checkSignals computes the malicious-package signals of M4.
+func (s *scan) checkSignals(ctx context.Context) []*model.Finding {
+	defer s.lap("m4_signals")()
 	indexes := map[string]*risk.Index{} // typosquat index per ecosystem
-	for _, eco := range ecos {
+	for _, eco := range s.ecos {
 		if corpus, _, err := data.Corpus(eco, 0); err == nil && len(corpus) > 0 {
-			internal := append([]string{}, o.Policy.Internal.Names...)
-			indexes[eco] = risk.NewIndex(eco, corpus, internal)
+			indexes[eco] = risk.NewIndex(eco, corpus, s.Policy.Internal.Names)
 		}
 	}
-	signals := map[string][]model.Signal{}
-	var sigFs []*model.Finding
-	var dismissed []string // typosquat matches dismissed for established packages
-	for _, c := range heurComps {
-		s, squats := risk.Signals(c, indexes[c.Ecosystem], o.Policy.Weights, o.Policy.Internal, o.Now)
-		dismiss := func(why string) {
-			target := squats[0].Target
-			var rest []model.Signal
-			for _, sg := range s {
-				if sg.Name != "typosquat" {
-					rest = append(rest, sg)
-				}
-			}
-			s, squats = rest, nil
-			r.Counters["typosquat_dismissed"]++
-			if why != "" {
-				dismissed = append(dismissed, fmt.Sprintf("%s: %s (name similar to %s)", c.PURL, why, target))
-			}
+	s.signals = map[string][]model.Signal{}
+	var fs []*model.Finding
+	for _, c := range s.heurComps {
+		sigs, squats := risk.Signals(c, indexes[c.Ecosystem], s.Policy.Weights, s.Policy.Internal, s.Now)
+		if len(squats) > 0 && s.dismissSquat(ctx, c, squats[0]) {
+			sigs, squats = withoutTyposquat(sigs), nil
 		}
-		if len(squats) > 0 {
-			// confirm a name match with data that the corpus does not hold:
-			// the release history (all ecosystems), and for npm the
-			// candidate's real popularity (gap filter) and ownership
-			if ok, why := risk.Established(c.Meta, o.Now); ok {
-				dismiss(why)
-			} else if c.Ecosystem == model.NPM && !o.NoMetadata && !confirmSquat(ctx, o, c, squats[0]) {
-				dismiss("")
-			}
-		}
-		signals[c.PURL] = s
-		for _, sg := range s {
-			switch sg.Name {
-			case "typosquat":
-				sigFs = append(sigFs, &model.Finding{ID: "SSCA-TYPOSQUAT", Kind: model.KindSignal, Rule: "typosquat", Component: c.PURL,
-					Severity: model.SevHigh, Title: "Possible typosquat of " + squats[0].Target, Detail: sg.Reason, Module: "M4",
-					Evidence: map[string]any{"target": squats[0].Target, "class": squats[0].Class, "similarity": squats[0].Similarity}})
-			case "dependency_confusion":
-				sigFs = append(sigFs, &model.Finding{ID: "SSCA-DEP-CONFUSION", Kind: model.KindConfusion, Rule: "dependency-confusion", Component: c.PURL,
-					Severity: model.SevCritical, Title: "Internal package resolved from a public registry", Detail: sg.Reason, Module: "M4"})
-			case "provenance_regression":
-				sigFs = append(sigFs, &model.Finding{ID: "SSCA-PROV-REGRESSION", Kind: model.KindProvenance, Rule: "provenance-regression", Component: c.PURL,
-					Severity: model.SevHigh, Title: "Provenance regression", Detail: sg.Reason, Module: "M4"})
+		s.signals[c.PURL] = sigs
+		for _, sg := range sigs {
+			if f := signalFinding(c, sg, squats); f != nil {
+				fs = append(fs, f)
 			}
 		}
 		if c.Meta != nil && len(c.Meta.Incomplete) > 0 {
-			r.Counters["metadata_incomplete"]++
+			s.r.Counters["metadata_incomplete"]++
 		}
 		if c.Meta != nil && len(c.Meta.Unavailable) > 0 {
-			r.Counters["metadata_unavailable"]++
+			s.r.Counters["metadata_unavailable"]++
 		}
 	}
-	sort.Strings(dismissed)
-	lap("m4_signals", t0)
+	sort.Strings(s.dismissed)
+	return fs
+}
 
-	findings := append(append(append(append([]*model.Finding{}, vulnFs...), intFs...), ciFs...), sigFs...)
-
-	// optional reachability
-	var reachNotes []string
-	if o.Reachability {
-		t0 = time.Now()
-		// only shipped code is analysed: development and test packages are
-		// not imported by the application at run time
-		an := &reach.Analyzer{Net: o.Net, Dir: o.Dir}
-		res := an.Run(ctx, g.ProductionView())
-		for _, f := range findings {
-			if f.Vuln != nil {
-				if s, ok := res[f.Component]; ok {
-					f.Vuln.Reachable = s
-				}
-			}
-		}
-		r.Reachability = res
-		r.Counters["reach_archives_read"] = an.Analysed
-		r.Counters["reach_archives_failed"] = an.Failed
-		r.Counters["reach_no_source"] = len(an.NoSource)
-		for _, eco := range an.NoSource {
-			reachNotes = append(reachNotes, fmt.Sprintf("reachability: no %s source files of the application under %s; reachability of %s packages is unknown", eco, o.Dir, eco))
-		}
-		lap("reachability", t0)
+// dismissSquat checks a name match with data that the corpus does not hold:
+// the release history (all ecosystems), and for npm the candidate's real
+// popularity (gap filter) and ownership. It reports whether the match is
+// dismissed.
+func (s *scan) dismissSquat(ctx context.Context, c *model.Component, sq risk.Squat) bool {
+	if ok, why := risk.Established(c.Meta, s.Now); ok {
+		s.dismissed = append(s.dismissed, fmt.Sprintf("%s: %s (name similar to %s)", c.PURL, why, sq.Target))
+	} else if c.Ecosystem != model.NPM || s.NoMetadata || confirmSquat(ctx, s.Options, c, sq) {
+		return false
 	}
+	s.r.Counters["typosquat_dismissed"]++
+	return true
+}
 
-	// VEX
-	if len(o.VEX) > 0 {
-		stmts, err := vuln.LoadVEX(o.VEX)
-		if err != nil {
-			return nil, nil, fmt.Errorf("VEX: %w", err)
+func withoutTyposquat(sigs []model.Signal) []model.Signal {
+	var rest []model.Signal
+	for _, sg := range sigs {
+		if sg.Name != "typosquat" {
+			rest = append(rest, sg)
 		}
-		r.Counters["vex_suppressed"] = vuln.ApplyVEX(findings, stmts)
 	}
+	return rest
+}
 
-	// composite risk score (M4)
-	t0 = time.Now()
+// signalFinding returns the finding of a signal that is reported on its own;
+// the other signals only count in the risk score.
+func signalFinding(c *model.Component, sg model.Signal, squats []risk.Squat) *model.Finding {
+	f := &model.Finding{Component: c.PURL, Detail: sg.Reason, Module: "M4"}
+	switch sg.Name {
+	case "typosquat":
+		sq := squats[0]
+		f.ID, f.Kind, f.Rule, f.Severity = "SSCA-TYPOSQUAT", model.KindSignal, "typosquat", model.SevHigh
+		f.Title = "Possible typosquat of " + sq.Target
+		f.Evidence = map[string]any{"target": sq.Target, "class": sq.Class, "similarity": sq.Similarity}
+	case "dependency_confusion":
+		f.ID, f.Kind, f.Rule, f.Severity = "SSCA-DEP-CONFUSION", model.KindConfusion, "dependency-confusion", model.SevCritical
+		f.Title = "Internal package resolved from a public registry"
+	case "provenance_regression":
+		f.ID, f.Kind, f.Rule, f.Severity = "SSCA-PROV-REGRESSION", model.KindProvenance, "provenance-regression", model.SevHigh
+		f.Title = "Provenance regression"
+	default:
+		return nil
+	}
+	return f
+}
+
+// analyseReachability marks the vulnerabilities that the application can
+// reach. Only shipped code is analysed: development and test packages are not
+// imported by the application at run time.
+func (s *scan) analyseReachability(ctx context.Context) {
+	defer s.lap("reachability")()
+	an := &reach.Analyzer{Net: s.Net, Dir: s.Dir}
+	res := an.Run(ctx, s.g.ProductionView())
+	for _, f := range s.findings {
+		if status, ok := res[f.Component]; ok && f.Vuln != nil {
+			f.Vuln.Reachable = status
+		}
+	}
+	s.r.Reachability = res
+	s.r.Counters["reach_archives_read"] = an.Analysed
+	s.r.Counters["reach_archives_failed"] = an.Failed
+	s.r.Counters["reach_no_source"] = len(an.NoSource)
+	for _, eco := range an.NoSource {
+		s.reachNotes = append(s.reachNotes, fmt.Sprintf("reachability: no %s source files of the application under %s; reachability of %s packages is unknown", eco, s.Dir, eco))
+	}
+}
+
+func (s *scan) applyVEX() error {
+	if len(s.VEX) == 0 {
+		return nil
+	}
+	stmts, err := vuln.LoadVEX(s.VEX)
+	if err != nil {
+		return err
+	}
+	s.r.Counters["vex_suppressed"] = vuln.ApplyVEX(s.findings, stmts)
+	return nil
+}
+
+// score computes the composite risk score of M4.
+func (s *scan) score() map[string]*model.Score {
+	defer s.lap("m4_scoring")()
 	byComp := map[string][]*model.Finding{}
-	for _, f := range findings {
+	for _, f := range s.findings {
 		if f.Component != "" {
 			byComp[f.Component] = append(byComp[f.Component], f)
 		}
 	}
-	scores := risk.ScoreGraph(g, risk.Input{Findings: byComp, Signals: signals}, o.Policy.Weights, o.Now)
-	lap("m4_scoring", t0)
+	return risk.ScoreGraph(s.g, risk.Input{Findings: byComp, Signals: s.signals}, s.Policy.Weights, s.Now)
+}
 
-	// M6
-	t0 = time.Now()
-	r.Decision = o.Policy.Evaluate(policy.Subject{Graph: g, Findings: findings, Scores: scores, Incomplete: incomplete, Now: o.Now})
-	for _, e := range r.Decision.Errors {
-		incomplete = append(incomplete, "policy: "+e)
+// decide is M6: it evaluates the policy and fills the report.
+func (s *scan) decide() {
+	scores := s.score()
+	defer s.lap("m6_policy_report")()
+	s.r.Decision = s.Policy.Evaluate(policy.Subject{Graph: s.g, Findings: s.findings, Scores: scores, Incomplete: s.incomplete, Now: s.Now})
+	for _, e := range s.r.Decision.Errors {
+		s.incomplete = append(s.incomplete, "policy: "+e)
 	}
-	sort.SliceStable(findings, func(i, j int) bool {
-		a, b := model.SeverityRank(findings[i].Severity), model.SeverityRank(findings[j].Severity)
-		if a != b {
+	sort.SliceStable(s.findings, func(i, j int) bool {
+		fi, fj := s.findings[i], s.findings[j]
+		if a, b := model.SeverityRank(fi.Severity), model.SeverityRank(fj.Severity); a != b {
 			return a > b
 		}
-		return findings[i].Component+findings[i].ID < findings[j].Component+findings[j].ID
+		return fi.Component+fi.ID < fj.Component+fj.ID
 	})
-	r.Findings = findings
-	for _, s := range scores {
-		r.Scores = append(r.Scores, s)
+	s.r.Findings, s.r.Components, s.r.Incomplete = s.findings, s.comps, s.incomplete
+	for _, sc := range scores {
+		s.r.Scores = append(s.r.Scores, sc)
 	}
-	sort.Slice(r.Scores, func(i, j int) bool {
-		if r.Scores[i].CRS != r.Scores[j].CRS {
-			return r.Scores[i].CRS > r.Scores[j].CRS
+	sort.Slice(s.r.Scores, func(i, j int) bool {
+		a, b := s.r.Scores[i], s.r.Scores[j]
+		if a.CRS != b.CRS {
+			return a.CRS > b.CRS
 		}
-		return r.Scores[i].PURL < r.Scores[j].PURL
+		return a.PURL < b.PURL
 	})
-	r.TopDirect = risk.TopDirect(g, scores)
-	r.Incomplete = incomplete
-	r.Notes = append(append([]string{}, g.Notes...), reachNotes...)
-	for _, d := range dismissed {
-		r.Notes = append(r.Notes, "typosquat dismissed: "+d)
+	s.r.TopDirect = risk.TopDirect(s.g, scores)
+	s.r.Notes = append(append([]string{}, s.g.Notes...), s.reachNotes...)
+	for _, d := range s.dismissed {
+		s.r.Notes = append(s.r.Notes, "typosquat dismissed: "+d)
 	}
-	r.Components = comps
-	st := report.Stats{ByDepth: map[int]int{}, ByBand: map[string]int{}, ByScope: map[string]int{}, Edges: g.EdgeCount(), Cycles: len(g.Cycles), Conflicts: len(g.Conflicts)}
+	s.r.Stats = stats(s.g, s.comps, scores)
+	s.countFindings()
+}
+
+func stats(g *model.Graph, comps []*model.Component, scores map[string]*model.Score) report.Stats {
+	st := report.Stats{Components: len(comps), ByDepth: map[int]int{}, ByBand: map[string]int{}, ByScope: map[string]int{},
+		Edges: g.EdgeCount(), Cycles: len(g.Cycles), Conflicts: len(g.Conflicts)}
 	for _, c := range comps {
-		st.Components++
 		st.ByScope[string(c.Scope)]++
 		if c.Direct {
 			st.Direct++
 		}
 		st.ByDepth[c.Depth]++
-		if c.Depth > st.MaxDepth {
-			st.MaxDepth = c.Depth
-		}
+		st.MaxDepth = max(st.MaxDepth, c.Depth)
 	}
-	for _, s := range scores {
-		st.ByBand[s.Band]++
+	for _, sc := range scores {
+		st.ByBand[sc.Band]++
 	}
-	r.Stats = st
-	for _, f := range findings {
-		if f.Vuln != nil && f.Vuln.KEV && !f.Suppressed {
-			if c := g.Nodes[f.Component]; c != nil && c.Scope.Production() {
-				r.CRA = append(r.CRA, report.CRACandidate{Component: f.Component, Vuln: f.ID, CVEs: strings.Join(f.Vuln.CVEs(), ","), Reachable: f.Vuln.Reachable})
-			}
-		}
-		r.Counters["findings_"+string(f.Kind)]++
-		if f.Suppressed {
-			r.Counters["suppressed"]++
-		}
-	}
-	r.Counters["osv_rejected_by_local_check"] = matcher.Rejected
-	if matcher.Omitted > 0 {
-		r.Counters["dev_components_with_unreported_vulnerabilities"] = matcher.Omitted
-	}
-	lap("m6_policy_report", t0)
-	if err := o.Net.SealError(); err != nil {
-		return nil, nil, SelfCheckError{err}
-	}
-	r.Snapshot = o.Net.SnapshotID()
-	if o.Net.Offline && o.Net.Seal != nil {
-		r.SnapshotSeal = o.Net.Seal.ID
-	}
-	r.Network = map[string]int64{"requests": o.Net.Requests.Load(), "cache_hits": o.Net.CacheHits.Load()}
-	r.DurationSec = time.Since(start).Seconds()
+	return st
+}
 
-	doc := sbom.FromGraph(g, o.Version, o.Now)
-	return r, doc, nil
+// countFindings counts the findings by kind and lists the actively exploited
+// vulnerabilities of shipped components (CRA Article 14).
+func (s *scan) countFindings() {
+	for _, f := range s.findings {
+		s.r.Counters["findings_"+string(f.Kind)]++
+		if f.Suppressed {
+			s.r.Counters["suppressed"]++
+			continue
+		}
+		if f.Vuln == nil || !f.Vuln.KEV {
+			continue
+		}
+		if c := s.g.Nodes[f.Component]; c != nil && c.Scope.Production() {
+			s.r.CRA = append(s.r.CRA, report.CRACandidate{Component: f.Component, Vuln: f.ID, CVEs: strings.Join(f.Vuln.CVEs(), ","), Reachable: f.Vuln.Reachable})
+		}
+	}
 }
 
 // confirmSquat re-checks a suspected npm typosquat with the downloads API
