@@ -109,105 +109,131 @@ func Diff(a, b *Doc, mode Mode, cmp func(eco, x, y string) int, young func(key s
 			add(c)
 		case len(xb) == 0:
 			res.OnlyA++
-			cls := "REMOVED"
-			if mode == DeclaredVsObserved {
-				cls = "MISSING"
-			}
-			add(Change{Class: cls, Key: k, From: versionsOf(xa)})
+			add(Change{Class: mode.removed(), Key: k, From: versionsOf(xa)})
 		default:
 			res.Both++
-			byVer := map[string]Comp{}
-			for _, x := range xa {
-				byVer[x.Version] = x
-			}
-			matched := map[string]bool{}
-			for _, y := range xb {
-				x, ok := byVer[y.Version]
-				if !ok {
-					continue
-				}
-				matched[y.Version] = true
-				for _, alg := range sortedKeys(x.Hashes) {
-					h := x.Hashes[alg]
-					// sets of files: one common value is the same release
-					if h2, ok := y.Hashes[alg]; ok && !slices.ContainsFunc(h, func(v string) bool { return slices.Contains(h2, v) }) {
-						add(Change{Class: "HASH_MISMATCH", Key: k, From: x.Version, To: y.Version, Detail: alg})
-						break
-					}
-				}
-				if x.Supplier != "" && y.Supplier != "" && !strings.EqualFold(x.Supplier, y.Supplier) {
-					add(Change{Class: "SUPPLIER_CHANGED", Key: k, From: x.Supplier, To: y.Supplier})
-				}
-				if len(x.Licenses) > 0 && len(y.Licenses) > 0 && strings.Join(x.Licenses, ",") != strings.Join(y.Licenses, ",") {
-					add(Change{Class: "LICENSE_CHANGED", Key: k, From: strings.Join(x.Licenses, ","), To: strings.Join(y.Licenses, ",")})
-				}
-				if x.Provenance != "" && y.Provenance != "" && x.Provenance != y.Provenance {
-					add(Change{Class: "PROVENANCE_CHANGED", Key: k, From: x.Provenance, To: y.Provenance})
-				}
-			}
-			var va, vb []string
-			for _, x := range xa {
-				if !matched[x.Version] {
-					va = append(va, x.Version)
-				}
-			}
-			for _, y := range xb {
-				if !matched[y.Version] {
-					vb = append(vb, y.Version)
-				}
-			}
-			// several versions of one package: a version that only
-			// disappears or only appears is a removal or an addition
-			if len(matched) > 0 && len(va) > 0 && len(vb) == 0 {
-				cls := "REMOVED"
-				if mode == DeclaredVsObserved {
-					cls = "MISSING"
-				}
-				add(Change{Class: cls, Key: k, From: strings.Join(va, ",")})
-			} else if len(matched) > 0 && len(vb) > 0 && len(va) == 0 {
-				cls := "ADDED"
-				if mode == DeclaredVsObserved {
-					cls = "PHANTOM"
-				}
-				add(Change{Class: cls, Key: k, To: strings.Join(vb, ",")})
-			} else if len(va) > 0 || len(vb) > 0 {
-				c := Change{Class: "VERSION_CHANGED", Key: k, From: strings.Join(va, ","), To: strings.Join(vb, ",")}
-				if len(va) == 1 && len(vb) == 1 && cmp != nil {
-					eco, _, _ := strings.Cut(k, "/")
-					switch {
-					case cmp(eco, va[0], vb[0]) > 0:
-						c.Detail = "downgrade"
-					default:
-						c.Detail = "upgrade " + size(va[0], vb[0])
-					}
-				}
+			for _, c := range diffShared(k, xa, xb, mode, cmp) {
 				add(c)
 			}
 		}
 	}
-	// edge comparison on version-less keys
-	ea, eb := edgeSet(a), edgeSet(b)
-	for _, e := range sortedKeys(eb) {
-		if !ea[e] {
-			from, to, _ := strings.Cut(e, " -> ")
-			if len(ma[from]) > 0 && len(ma[to]) > 0 || mode == ReleaseVsRelease {
-				add(Change{Class: "EDGE_ADDED", Key: to, From: from, To: to})
-			}
-		}
-	}
-	for _, e := range sortedKeys(ea) {
-		if !eb[e] {
-			from, to, _ := strings.Cut(e, " -> ")
-			if len(mb[from]) > 0 && len(mb[to]) > 0 {
-				add(Change{Class: "EDGE_REMOVED", Key: to, From: from, To: to})
-			}
-		}
+	for _, c := range diffEdges(a, b, ma, mb, mode) {
+		add(c)
 	}
 	union := res.Both + res.OnlyA + res.OnlyB
 	if union > 0 {
 		res.Jaccard = float64(res.Both) / float64(union)
 	}
 	return res
+}
+
+// diffShared compares the versions of a package that both SBOMs contain.
+func diffShared(key string, xa, xb []Comp, mode Mode, cmp func(eco, x, y string) int) []Change {
+	byVer := map[string]Comp{}
+	for _, x := range xa {
+		byVer[x.Version] = x
+	}
+	var out []Change
+	matched := map[string]bool{}
+	for _, y := range xb {
+		if x, ok := byVer[y.Version]; ok {
+			matched[y.Version] = true
+			out = append(out, diffAttributes(key, x, y)...)
+		}
+	}
+	unmatched := func(cs []Comp) []string {
+		var vs []string
+		for _, c := range cs {
+			if !matched[c.Version] {
+				vs = append(vs, c.Version)
+			}
+		}
+		return vs
+	}
+	va, vb := unmatched(xa), unmatched(xb)
+	if len(va) == 0 && len(vb) == 0 {
+		return out
+	}
+	c := Change{Key: key, From: strings.Join(va, ","), To: strings.Join(vb, ",")}
+	switch {
+	// several versions of one package: a version that only disappears or
+	// only appears is a removal or an addition
+	case len(matched) > 0 && len(vb) == 0:
+		c.Class = mode.removed()
+	case len(matched) > 0 && len(va) == 0:
+		c.Class = mode.added()
+	default:
+		c.Class = "VERSION_CHANGED"
+		if len(va) == 1 && len(vb) == 1 && cmp != nil {
+			c.Detail = direction(key, va[0], vb[0], cmp)
+		}
+	}
+	return append(out, c)
+}
+
+func (m Mode) added() string {
+	if m == DeclaredVsObserved {
+		return "PHANTOM"
+	}
+	return "ADDED"
+}
+
+func (m Mode) removed() string {
+	if m == DeclaredVsObserved {
+		return "MISSING"
+	}
+	return "REMOVED"
+}
+
+// direction says whether a version change is an upgrade or a downgrade.
+func direction(key, from, to string, cmp func(eco, x, y string) int) string {
+	eco, _, _ := strings.Cut(key, "/")
+	if cmp(eco, from, to) > 0 {
+		return "downgrade"
+	}
+	return "upgrade " + size(from, to)
+}
+
+// diffAttributes compares two records of the same version.
+func diffAttributes(key string, x, y Comp) []Change {
+	var out []Change
+	for _, alg := range sortedKeys(x.Hashes) {
+		// sets of files: one common value is the same release
+		if h, ok := y.Hashes[alg]; ok && !slices.ContainsFunc(x.Hashes[alg], func(v string) bool { return slices.Contains(h, v) }) {
+			out = append(out, Change{Class: "HASH_MISMATCH", Key: key, From: x.Version, To: y.Version, Detail: alg})
+			break
+		}
+	}
+	// a value that one SBOM does not record is not a change
+	changed := func(class, from, to string, recorded bool) {
+		if recorded && from != to {
+			out = append(out, Change{Class: class, Key: key, From: from, To: to})
+		}
+	}
+	changed("SUPPLIER_CHANGED", x.Supplier, y.Supplier, x.Supplier != "" && y.Supplier != "" && !strings.EqualFold(x.Supplier, y.Supplier))
+	changed("LICENSE_CHANGED", strings.Join(x.Licenses, ","), strings.Join(y.Licenses, ","), len(x.Licenses) > 0 && len(y.Licenses) > 0)
+	changed("PROVENANCE_CHANGED", x.Provenance, y.Provenance, x.Provenance != "" && y.Provenance != "")
+	return out
+}
+
+// diffEdges compares the edges on version-less keys. ma and mb are the
+// components of a and b by key: an edge of a package that only one SBOM
+// contains is reported only as an addition between two releases.
+func diffEdges(a, b *Doc, ma, mb map[string][]Comp, mode Mode) []Change {
+	var out []Change
+	// only lists the edges of x that y does not have
+	only := func(class string, x, y map[string]bool, known map[string][]Comp, all bool) {
+		for _, e := range sortedKeys(x) {
+			from, to, _ := strings.Cut(e, " -> ")
+			if !y[e] && (all || len(known[from]) > 0 && len(known[to]) > 0) {
+				out = append(out, Change{Class: class, Key: to, From: from, To: to})
+			}
+		}
+	}
+	ea, eb := edgeSet(a), edgeSet(b)
+	only("EDGE_ADDED", eb, ea, ma, mode == ReleaseVsRelease)
+	only("EDGE_REMOVED", ea, eb, mb, false)
+	return out
 }
 
 // sortedKeys gives the changes the same order in every run.
