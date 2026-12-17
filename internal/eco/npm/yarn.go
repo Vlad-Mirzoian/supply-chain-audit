@@ -2,6 +2,7 @@ package npm
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -58,59 +59,82 @@ type yarnEntry struct {
 	optional  map[string]bool // deps that are optional dependencies
 }
 
+// yarnName returns the package name of a key: an alias
+// ("codemirror5@npm:codemirror@^5.65") is named by its alias, a patched
+// package ("x@patch:x@npm%3A1.0.0#./p.patch") by the package.
+func yarnName(spec string) string {
+	for _, proto := range []string{"@npm:", "@patch:"} {
+		if j := strings.Index(spec, proto); j > 0 {
+			return spec[:j]
+		}
+	}
+	if i := strings.LastIndex(spec, "@"); i > 0 {
+		return spec[:i]
+	}
+	return spec
+}
+
+// yarnLock is a yarn.lock with the parts of the project that decide which
+// entry a dependency takes.
+type yarnLock struct {
+	g        *model.Graph
+	m        *manifest
+	md       *missingDeps
+	members  map[string]bool              // names of the workspace members
+	soft     map[string]bool              // specs of workspaces and links (no package to analyse)
+	catalogs map[string]map[string]string // yarn 4 catalogs
+	bySpec   map[string]*yarnEntry
+	byName   map[string][]*yarnEntry
+	ids      map[*yarnEntry]string
+	q        []*yarnEntry // entries whose dependencies are not read yet
+}
+
 // parseYarnLock reads yarn v1 lockfiles and yarn berry (v2+) YAML lockfiles.
 func parseYarnLock(file string, m *manifest, includeDev bool) (*model.Graph, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
+	l := &yarnLock{g: model.NewGraph(rootComponent(m)), m: m, md: newMissing("yarn.lock"), members: map[string]bool{}, soft: map[string]bool{},
+		catalogs: yarnCatalogs(filepath.Dir(file)), bySpec: map[string]*yarnEntry{}, byName: map[string][]*yarnEntry{}, ids: map[*yarnEntry]string{}}
 	var entries []*yarnEntry
-	soft := map[string]bool{} // specs of workspaces and links (no package to analyse)
 	if strings.Contains(string(b), "__metadata:") {
-		entries, err = parseYarnBerry(b, soft)
+		entries, err = parseYarnBerry(b, l.soft)
 	} else {
 		entries, err = parseYarnV1(string(b))
 	}
 	if err != nil {
 		return nil, err
 	}
-	members := map[string]bool{}
+	l.g.Inputs = []string{filepath.Base(file)}
+	l.index(entries)
 	for _, wm := range m.members {
-		members[wm.Name] = true
+		l.members[wm.Name] = true
 	}
-	// a dependency on a workspace member or a link has no package entry
-	localProto := func(rng string) bool {
-		for _, proto := range []string{"workspace:", "link:", "portal:"} {
-			if strings.HasPrefix(rng, proto) {
-				return true
-			}
+	for _, wm := range append([]*manifest{m}, m.members...) {
+		l.addDirect(wm.Dependencies, model.ScopeRuntime)
+		l.addDirect(wm.OptionalDependencies, model.ScopeOptional)
+		if includeDev {
+			l.addDirect(wm.DevDependencies, model.ScopeDev)
 		}
-		return false
 	}
-	local := func(name, rng string) bool {
-		if localProto(rng) || members[name] || soft[name+"@"+rng] {
-			return true
-		}
-		// the resolutions field may replace the dependency by a local
-		// package ("parent/x": "link:./empty")
-		for _, k := range resolutionKeys(name, rng) {
-			if r, ok := m.Resolutions[k]; ok {
-				return localProto(r)
-			}
-		}
-		for k, r := range m.Resolutions {
-			if strings.HasSuffix(k, "/"+name) && localProto(r) {
-				return true
-			}
-		}
-		return false
-	}
-	md := newMissing("yarn.lock")
-	bySpec := map[string]*yarnEntry{}
+	l.walk()
+	l.md.report(l.g)
+	// yarn.lock records no scopes: a package is runtime if a runtime
+	// dependency of the project needs it, otherwise optional or dev
+	l.g.PropagateScopes()
+	l.g.ComputeDepths()
+	pruneUnreachable(l.g)
+	return l.g, nil
+}
+
+func (l *yarnLock) index(entries []*yarnEntry) {
 	for _, e := range entries {
 		for _, s := range e.specs {
-			bySpec[s] = e
+			l.bySpec[s] = e
 		}
+		n := yarnName(e.specs[0])
+		l.byName[n] = append(l.byName[n], e)
 	}
 	// the key of a patched package names the workspace that declared the
 	// patch ("x@patch:x@npm%3A1.0.0#./p.patch::locator=root%40workspace%3A."),
@@ -118,141 +142,133 @@ func parseYarnLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 	// without it
 	for _, e := range entries {
 		for _, s := range e.specs {
-			if i := strings.Index(s, "::locator="); i > 0 && bySpec[s[:i]] == nil {
-				bySpec[s[:i]] = e
+			if i := strings.Index(s, "::locator="); i > 0 && l.bySpec[s[:i]] == nil {
+				l.bySpec[s[:i]] = e
 			}
 		}
 	}
-	g := model.NewGraph(rootComponent(m))
-	g.Inputs = []string{filepath.Base(file)}
-	ids := map[*yarnEntry]string{}
-	nameOf := func(spec string) string {
-		// alias "codemirror5@npm:codemirror@^5.65": the key name is the alias;
-		// a patched package "x@patch:x@npm%3A1.0.0#./p.patch" is named x
-		for _, proto := range []string{"@npm:", "@patch:"} {
-			if j := strings.Index(spec, proto); j > 0 {
-				return spec[:j]
-			}
-		}
-		i := strings.LastIndex(spec, "@")
-		if i <= 0 {
-			return spec
-		}
-		return spec[:i]
+}
+
+// addDirect adds the dependencies of the project or of a workspace member.
+func (l *yarnLock) addDirect(deps map[string]string, s model.Scope) {
+	for _, name := range sortedKeys(deps) {
+		l.follow(l.g.Root, "package.json", name, deps[name], s, s == model.ScopeOptional)
 	}
-	node := func(e *yarnEntry) string {
-		if id, ok := ids[e]; ok {
-			return id
-		}
-		name := nameOf(e.specs[0])
-		if r := e.specs[0][len(name)+1:]; strings.HasPrefix(r, "npm:") && strings.Contains(r[4:], "@") {
-			real := r[4:]
-			name = real[:strings.LastIndex(real, "@")]
-		}
-		c := npmComponent(name, e.version)
-		c.Resolved, c.Source = e.resolved, "yarn.lock"
-		if e.integrity != "" {
-			c.Integrity = []string{e.integrity}
-		} else if h := yarnSHA1(e.resolved); h != "" {
-			c.Integrity = []string{h}
-		}
-		id := addNode(g, c).PURL
-		ids[e] = id
-		return id
-	}
-	lookup := func(name, rng string) *yarnEntry {
-		// the keys are trimmed, a range may keep a trailing space ("npm:^3.1.0 ")
-		rng = strings.TrimSpace(rng)
-		for _, s := range []string{name + "@" + rng, name + "@npm:" + rng} {
-			if e, ok := bySpec[s]; ok {
-				return e
-			}
-		}
-		return nil
-	}
-	// the "resolutions" field of package.json replaces the range of a
-	// dependency ("x", "x@^1", "**/x", "parent/x"); the lockfile then records
-	// the replacement
-	catalogs := yarnCatalogs(filepath.Dir(file))
-	byName := map[string][]*yarnEntry{}
-	for _, e := range entries {
-		n := nameOf(e.specs[0])
-		if !slices.Contains(byName[n], e) {
-			byName[n] = append(byName[n], e)
-		}
-	}
-	find := func(name, rng string) *yarnEntry {
-		if e := lookup(name, rng); e != nil {
-			return e
-		}
-		// yarn 4 catalogs: "catalog:" and "catalog:<name>" take the range
-		// from .yarnrc.yml; without it, the only entry of that name is used
-		if c, ok := strings.CutPrefix(rng, "catalog:"); ok {
-			if r, ok := catalogs[c][name]; ok {
-				return lookup(name, r)
-			}
-			if es := byName[name]; len(es) == 1 {
-				return es[0]
-			}
-			return nil
-		}
-		for _, k := range resolutionKeys(name, rng) {
-			if r, ok := m.Resolutions[k]; ok {
-				return lookup(name, r)
-			}
-		}
-		for k, r := range m.Resolutions {
-			if strings.HasSuffix(k, "/"+name) {
-				if e := lookup(name, r); e != nil {
-					return e
-				}
-			}
-		}
-		return nil
-	}
-	var q []*yarnEntry
-	addRoot := func(deps map[string]string, s model.Scope) {
-		for name, rng := range deps {
-			if e := find(name, rng); e != nil {
-				g.AddEdge(model.Edge{From: g.Root, To: node(e), Range: rng, Scope: s})
-				q = append(q, e)
-			} else if s != model.ScopeOptional && !local(name, rng) {
-				md.add(name, rng, "package.json")
-			}
-		}
-	}
-	for _, wm := range append([]*manifest{m}, m.members...) {
-		addRoot(wm.Dependencies, model.ScopeRuntime)
-		addRoot(wm.OptionalDependencies, model.ScopeOptional)
-		if includeDev {
-			addRoot(wm.DevDependencies, model.ScopeDev)
-		}
-	}
+}
+
+// walk adds the dependencies of the entries that were reached.
+func (l *yarnLock) walk() {
 	seen := map[*yarnEntry]bool{}
-	for len(q) > 0 {
-		e := q[0]
-		q = q[1:]
+	for ; len(l.q) > 0; l.q = l.q[1:] {
+		e := l.q[0]
 		if seen[e] {
 			continue
 		}
 		seen[e] = true
-		from := node(e)
-		for name, rng := range e.deps {
-			if ch := find(name, rng); ch != nil {
-				g.AddEdge(model.Edge{From: from, To: node(ch), Range: rng})
-				q = append(q, ch)
-			} else if !e.optional[name] && !local(name, rng) {
-				md.add(name, rng, strings.TrimPrefix(from, "pkg:npm/"))
-			}
+		from := l.node(e)
+		for _, name := range sortedKeys(e.deps) {
+			l.follow(from, strings.TrimPrefix(from, "pkg:npm/"), name, e.deps[name], "", e.optional[name])
 		}
 	}
-	md.report(g)
-	// yarn.lock records no scopes: a package is runtime if a runtime
-	// dependency of the project needs it, otherwise optional or dev
-	g.PropagateScopes()
-	g.ComputeDepths()
-	pruneUnreachable(g)
-	return g, nil
+}
+
+// follow adds the edge from a node to the entry that a dependency takes and
+// queues the entry. A dependency without one is reported with the name by of
+// the package that declares it, unless it is optional or local.
+func (l *yarnLock) follow(from, by, name, rng string, s model.Scope, optional bool) {
+	if e := l.find(name, rng); e != nil {
+		l.g.AddEdge(model.Edge{From: from, To: l.node(e), Range: rng, Scope: s})
+		l.q = append(l.q, e)
+	} else if !optional && !l.local(name, rng) {
+		l.md.add(name, rng, by)
+	}
+}
+
+// node returns the purl of an entry and adds its component; an alias
+// ("x@npm:real@^1") is the real package.
+func (l *yarnLock) node(e *yarnEntry) string {
+	if id, ok := l.ids[e]; ok {
+		return id
+	}
+	name := yarnName(e.specs[0])
+	if real, ok := strings.CutPrefix(e.specs[0], name+"@npm:"); ok {
+		if at := strings.LastIndex(real, "@"); at >= 0 {
+			name = real[:at]
+		}
+	}
+	c := npmComponent(name, e.version)
+	c.Resolved, c.Source = e.resolved, "yarn.lock"
+	if h := cmp.Or(e.integrity, yarnSHA1(e.resolved)); h != "" {
+		c.Integrity = []string{h}
+	}
+	l.ids[e] = addNode(l.g, c).PURL
+	return l.ids[e]
+}
+
+// find returns the entry that a dependency takes: the one of its range, of
+// its catalog or of the "resolutions" field of package.json.
+func (l *yarnLock) find(name, rng string) *yarnEntry {
+	if e := l.lookup(name, rng); e != nil {
+		return e
+	}
+	// yarn 4 catalogs: "catalog:" and "catalog:<name>" take the range from
+	// .yarnrc.yml; without it, the only entry of that name is used
+	if c, ok := strings.CutPrefix(rng, "catalog:"); ok {
+		if r, ok := l.catalogs[c][name]; ok {
+			return l.lookup(name, r)
+		}
+		if es := l.byName[name]; len(es) == 1 {
+			return es[0]
+		}
+		return nil
+	}
+	for _, r := range l.m.replacements(name, rng) {
+		if e := l.lookup(name, r); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+func (l *yarnLock) lookup(name, rng string) *yarnEntry {
+	// the keys are trimmed, a range may keep a trailing space ("npm:^3.1.0 ")
+	rng = strings.TrimSpace(rng)
+	if e, ok := l.bySpec[name+"@"+rng]; ok {
+		return e
+	}
+	return l.bySpec[name+"@npm:"+rng]
+}
+
+// local reports whether a dependency is a workspace member or a link, which
+// has no package entry. The resolutions field may replace a dependency by a
+// local package too ("parent/x": "link:./empty").
+func (l *yarnLock) local(name, rng string) bool {
+	return localSpec(rng) || l.members[name] || l.soft[name+"@"+rng] ||
+		slices.ContainsFunc(l.m.replacements(name, rng), localSpec)
+}
+
+func localSpec(rng string) bool {
+	return strings.HasPrefix(rng, "workspace:") || strings.HasPrefix(rng, "link:") || strings.HasPrefix(rng, "portal:")
+}
+
+// replacements returns the ranges that the "resolutions" field of
+// package.json puts in the place of the range of a dependency; the lockfile
+// records the replacement. A key for the package itself ("x", "x@^1",
+// "**/x") decides alone, otherwise every key for it below a parent
+// ("parent/x") may apply.
+func (m *manifest) replacements(name, rng string) []string {
+	for _, k := range resolutionKeys(name, rng) {
+		if r, ok := m.Resolutions[k]; ok {
+			return []string{r}
+		}
+	}
+	var out []string
+	for _, k := range sortedKeys(m.Resolutions) {
+		if strings.HasSuffix(k, "/"+name) {
+			out = append(out, m.Resolutions[k])
+		}
+	}
+	return out
 }
 
 // resolutionKeys lists the keys of the "resolutions" field that apply to a
@@ -367,7 +383,8 @@ func parseYarnBerry(b []byte, soft map[string]bool) ([]*yarnEntry, error) {
 		return nil, fmt.Errorf("yarn.lock: %w", err)
 	}
 	var out []*yarnEntry
-	for k, v := range raw {
+	for _, k := range sortedKeys(raw) {
+		v := raw[k]
 		if k == "__metadata" {
 			continue
 		}
