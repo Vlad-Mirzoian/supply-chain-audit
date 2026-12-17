@@ -1,0 +1,102 @@
+version = 1
+requires-python = ">=3.12"
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "web", extra = ["fast"] },
+    { name = "member" },
+]
+
+[package.optional-dependencies]
+docs = [{ name = "sphinx" }]
+
+[package.dev-dependencies]
+dev = [{ name = "test", extra = ["cov", "unknown"] }]
+
+[[package]]
+name = "member"
+version = "0.2.0"
+source = { virtual = "member" }
+dependencies = [{ name = "np", version = "2.0.0", source = { registry = "https://pypi.org/simple" } }, { name = "gitpkg" }]
+
+[[package]]
+name = "web"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "np", version = "1.0.0" }, { name = "url3" }]
+sdist = { url = "x", hash = "sha256:aa01" }
+wheels = [{ url = "y", hash = "sha256:aa02" }, { url = "z", hash = "sha256:aa03" }]
+
+[package.optional-dependencies]
+fast = [{ name = "speed", extra = ["c"] }, { name = "web", extra = ["more"] }]
+more = [{ name = "url3" }]
+
+[[package]]
+name = "speed"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[package.optional-dependencies]
+c = [{ name = "cext" }, { name = "web", extra = ["fast"] }]
+
+[[package]]
+name = "cext"
+version = "1.0.0"
+source = { registry = "https://download.example/whl" }
+
+[[package]]
+name = "np"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "np"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "gitpkg"
+version = "1.0.0"
+source = { git = "https://github.com/x/gitpkg?rev=abc#abc" }
+dependencies = [{ name = "url3" }]
+
+[[package]]
+name = "url3"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[package.optional-dependencies]
+socks = [{ name = "pysocks" }]
+
+[[package]]
+name = "pysocks"
+version = "1.7.1"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "sphinx"
+version = "7.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "url3", extra = ["socks"] }]
+
+[[package]]
+name = "test"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "url3", extra = ["socks"] }]
+
+[package.optional-dependencies]
+cov = [{ name = "coverage" }]
+
+[[package]]
+name = "coverage"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "orphan"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }

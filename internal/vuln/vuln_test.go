@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/maven"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/npm"
@@ -250,5 +252,68 @@ func TestVEXInvalidStatementsRejected(t *testing.T) {
 		if _, err := LoadVEX([]string{writeVEX(t, doc)}); err != nil {
 			t.Errorf("rejected: %v", err)
 		}
+	}
+}
+
+// The message of a rejected document names the file, the statement and the
+// faulty value: it is shown to the user as a usage error.
+func TestVEXErrorMessages(t *testing.T) {
+	const prod = `"products":[{"@id":"pkg:npm/lodash@4.17.15"}]`
+	for doc, want := range map[string]string{
+		`{`:                 ": unexpected end of JSON input",
+		`{"statements":{}}`: ": json: cannot unmarshal object into Go struct field",
+		`{"metadata":[]}`:   ": json: cannot unmarshal array into Go struct field",
+		`{"statements":[{"vulnerability":{"@id":"CVE-1"},` + prod + `}]}`:                                                   `: statement 1 (CVE-1) has no status`,
+		`{"statements":[{"vulnerability":{"name":"CVE-1"},` + prod + `,"status":"x"}]}`:                                     `: statement 1 (CVE-1) has unknown status "x" (want not_affected, affected, fixed or under_investigation)`,
+		`{"statements":[{"vulnerability":{"name":"CVE-1"},` + prod + `,"status":"fixed"},{` + prod + `,"status":"fixed"}]}`: `: statement 2 () names no vulnerability`,
+		`{"statements":[{"vulnerability":{"name":"CVE-1"},"status":"fixed"}]}`:                                              `: statement 1 (CVE-1) names no product`,
+		`{"statements":[{"vulnerability":{"name":"CVE-1"},"status":"not_affected"}]}`:                                       `: statement 1 (CVE-1): not_affected needs a justification or an impact_statement`,
+		`{"statements":[{"vulnerability":{"name":"CVE-1"},"status":"not_affected","justification":"x"}]}`:                   `: statement 1 (CVE-1) has unknown justification "x"`,
+		`{"statements":[{"vulnerability":{"name":"CVE-1"},"timestamp":"x","status":"y"}]}`:                                  `: statement 1 (CVE-1): invalid timestamp "x"`,
+		`{"timestamp":"x","statements":[]}`:                                                                                 `: invalid timestamp "x"`,
+		`{"metadata":{"timestamp":"x"}}`:                                                                                    `: invalid timestamp "x"`,
+		`{"vulnerabilities":[{"id":"CVE-1","analysis":{"detail":"d"}}]}`:                                                    `: vulnerability CVE-1: analysis has no state`,
+		`{"vulnerabilities":[{"id":"CVE-1","analysis":{"state":"x"}}]}`:                                                     `: vulnerability CVE-1 has unknown analysis state "x"`,
+		`{"vulnerabilities":[{"id":"CVE-1","analysis":{"state":"exploitable","justification":"x"}}]}`:                       `: vulnerability CVE-1 has unknown justification "x"`,
+		`{"vulnerabilities":[{"id":"CVE-1","analysis":{"state":"not_affected"}}]}`:                                          `: vulnerability CVE-1: not_affected needs a justification or a detail`,
+		`{"vulnerabilities":[{"id":"CVE-1","updated":"x","analysis":{"state":"resolved"},"affects":[{"ref":"r"}]}]}`:        `: vulnerability CVE-1: invalid timestamp "x"`,
+		`{"vulnerabilities":[{"id":"CVE-1","analysis":{"state":"resolved"}}]}`:                                              `: vulnerability CVE-1 has no affects`,
+	} {
+		p := writeVEX(t, doc)
+		if _, err := LoadVEX([]string{p}); err == nil || !strings.HasPrefix(err.Error(), p+want) {
+			t.Errorf("%s:\ngot  %v\nwant %s%s", doc, err, p, want)
+		}
+	}
+	if _, err := LoadVEX([]string{"no-such-file.json"}); !os.IsNotExist(err) {
+		t.Errorf("missing file: %v", err)
+	}
+}
+
+// All fields of the statements, in the order of the documents; a statement
+// takes the time of its document unless it has one of its own.
+func TestVEXStatementFields(t *testing.T) {
+	open := writeVEX(t, `{"timestamp":"2026-01-01T00:00:00Z","statements":[
+{"vulnerability":{"@id":"CVE-1","aliases":["GHSA-1"]},"products":[{"@id":"app","identifiers":{"purl":"pkg:npm/app@1"},"subcomponents":[{"@id":"pkg:npm/a@1"},{"@id":"x","identifiers":{"purl":"pkg:npm/b@1"}}]},{"@id":"pkg:npm/c@1"}],
+ "status":"not_affected","impact_statement":"never called"},
+{"vulnerability":{"name":"CVE-2","@id":"other"},"products":[{"@id":"pkg:npm/d@1"}],"status":"fixed","timestamp":"2026-02-01T00:00:00Z"}]}`)
+	cdx := writeVEX(t, `{"metadata":{"timestamp":"2026-03-01T00:00:00Z"},"vulnerabilities":[{"id":"CVE-0"},
+{"id":"CVE-3","updated":"2026-04-01T00:00:00Z","analysis":{"state":"false_positive","lastUpdated":"2026-05-01T00:00:00Z"},"affects":[{"ref":"r1"},{"ref":"r2"}]},
+{"id":"CVE-4","analysis":{"state":"not_affected","detail":"not reachable"},"affects":[{"ref":"r3"}]},
+{"id":"CVE-5","analysis":{"state":"in_triage","justification":"code_not_present"},"affects":[{"ref":"r4"}]}]}`)
+	day := func(m time.Month) time.Time { return time.Date(2026, m, 1, 0, 0, 0, 0, time.UTC) }
+	got, err := LoadVEX([]string{cdx, open})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Statement{
+		{Vulnerability: "CVE-3", Products: []string{"r1", "r2"}, Status: "not_affected", Justification: "false_positive", Source: cdx, Time: day(5)},
+		{Vulnerability: "CVE-4", Products: []string{"r3"}, Status: "not_affected", Justification: "not reachable", Source: cdx, Time: day(3), Seq: 1},
+		{Vulnerability: "CVE-5", Products: []string{"r4"}, Status: "under_investigation", Justification: "code_not_present", Source: cdx, Time: day(3), Seq: 2},
+		{Vulnerability: "CVE-1", Aliases: []string{"GHSA-1"}, Products: []string{"pkg:npm/app@1", "pkg:npm/c@1"}, Subcomponents: []string{"pkg:npm/a@1", "pkg:npm/b@1"},
+			Status: "not_affected", Justification: "never called", Source: open, Time: day(1), Seq: 3},
+		{Vulnerability: "CVE-2", Products: []string{"pkg:npm/d@1"}, Status: "fixed", Source: open, Time: day(2), Seq: 4},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 }

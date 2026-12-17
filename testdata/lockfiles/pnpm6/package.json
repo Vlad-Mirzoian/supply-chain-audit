@@ -1,0 +1,19 @@
+{
+ "name": "app",
+ "version": "1.0.0",
+ "dependencies": {
+  "a": "^1.0.0",
+  "@s/b": "^2.0.0",
+  "alias": "npm:real@^1.0.0",
+  "gone": "^1.0.0",
+  "tar": "https://x.example/tar.tgz",
+  "gitp": "github:x/gitp",
+  "local": "link:../local"
+ },
+ "devDependencies": {
+  "t": "^1.0.0"
+ },
+ "optionalDependencies": {
+  "o": "^1.0.0"
+ }
+}

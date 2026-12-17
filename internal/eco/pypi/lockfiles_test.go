@@ -494,3 +494,15 @@ dev = [{ name = "pytest" }]`
 		}
 	}
 }
+
+// A uv.lock that cannot be parsed is an error, not an empty graph.
+func TestUVLockError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "uv.lock"), []byte("[[package"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := model.NewComponent(model.PyPI, "", "app", "1")
+	if _, err := loadUV(dir, root, common.Options{}); err == nil || !strings.HasPrefix(err.Error(), "uv.lock: toml: ") {
+		t.Errorf("damaged uv.lock: %v", err)
+	}
+}

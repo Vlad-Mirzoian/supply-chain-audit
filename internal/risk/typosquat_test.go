@@ -127,3 +127,35 @@ func TestAffixEditNPMOnly(t *testing.T) {
 		t.Errorf("pypi must not use the npm rule, got %v", got)
 	}
 }
+
+// One name can match a target in several ways: the most similar match is
+// kept for each target, and equal similarities are ordered by downloads and
+// then by name.
+func TestCandidatesOrder(t *testing.T) {
+	corpus := []Popular{{"aaab", 900}, {"aaac", 800}, {"aaad", 900}, {"aaas", 900}, {"cross-env", 700}, {"env-cross", 600}, {"lodash", 500},
+		{"@types/node", 400}, {"@typed/node", 300}, {"node-fetch", 200}, {"fetch", 100}}
+	ix := NewIndex("npm", corpus, []string{"acme-billing"})
+	for name, want := range map[string]string{
+		"aaax":          "aaad edit-distance, aaas edit-distance, aaac edit-distance",
+		"aaab":          "",
+		"lodash-js":     "lodash affix",
+		"jslodash":      "",
+		"node-lodash":   "lodash affix",
+		"fetch-node":    "node-fetch token-order, fetch affix",
+		"env.cross":     "env-cross edit-distance, cross-env token-order",
+		"crossenv":      "cross-env edit-distance",
+		"@typess/node":  "@types/node scope",
+		"@other/node":   "",
+		"acme-biling":   "acme-billing edit-distance",
+		"lodsh-cli":     "lodash affix+edit",
+		"node-fetch-js": "node-fetch affix",
+	} {
+		var got []string
+		for _, s := range ix.Candidates(name) {
+			got = append(got, s.Target+" "+s.Class)
+		}
+		if g := strings.Join(got, ", "); g != want {
+			t.Errorf("%s: got %q, want %q", name, g, want)
+		}
+	}
+}

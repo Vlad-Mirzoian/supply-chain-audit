@@ -1,0 +1,128 @@
+---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies: {}
+packages:
+  pnpm-helper@1.0.0:
+    resolution: {integrity: sha512-PPP=}
+---
+lockfileVersion: '9.0'
+
+overrides:
+  parent>over: ^3.0.0
+  over: ^3.0.0
+
+importers:
+
+  .:
+    dependencies:
+      a:
+        specifier: ^1.0.0
+        version: 1.2.0(p@1.0.0)
+      alias:
+        specifier: npm:real@^1.0.0
+        version: real@1.3.0
+      over:
+        specifier: ^3.0.0
+        version: 3.0.0
+      changed:
+        specifier: ^1.0.0
+        version: 1.0.0
+    optionalDependencies:
+      o:
+        specifier: ^1.0.0
+        version: 1.0.0
+      noopt:
+        specifier: ^1.0.0
+        version: 1.0.0
+    devDependencies:
+      t:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+  packages/ws:
+    dependencies:
+      a:
+        specifier: ^1.0.0
+        version: 1.2.0(p@1.0.0)
+      app:
+        specifier: workspace:*
+        version: link:../..
+      git:
+        specifier: github:x/git
+        version: https://codeload.github.com/x/git/tar.gz/abc
+      dir:
+        specifier: file:../dir
+        version: file:../dir
+      tshared:
+        specifier: ^1.0.0
+        version: 1.0.0
+      missing:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+packages:
+
+  a@1.2.0:
+    resolution: {integrity: sha512-AAA=}
+    peerDependencies:
+      p: '*'
+
+  changed@1.0.0:
+    resolution: {integrity: sha512-HHH=}
+
+  git@https://codeload.github.com/x/git/tar.gz/abc:
+    resolution: {tarball: https://codeload.github.com/x/git/tar.gz/abc}
+    version: 6.0.0
+
+  o@1.0.0:
+    resolution: {integrity: sha512-OOO=}
+
+  over@3.0.0:
+    resolution: {directory: ../over, type: directory}
+
+  p@1.0.0:
+    resolution: {integrity: sha512-PPP=}
+
+  real@1.3.0:
+    resolution: {integrity: sha512-RRR=}
+
+  t@1.0.0:
+    resolution: {commit: def, repo: https://github.com/x/t, type: git}
+
+  tshared@1.0.0:
+    resolution: {integrity: sha512-SSS=}
+
+snapshots:
+
+  a@1.2.0(p@1.0.0):
+    dependencies:
+      p: 1.0.0
+      gone-too: 1.0.0
+    optionalDependencies:
+      noopt2: 1.0.0
+
+  changed@1.0.0: {}
+
+  git@https://codeload.github.com/x/git/tar.gz/abc:
+    dependencies:
+      real: 1.3.0
+
+  o@1.0.0:
+    optionalDependencies:
+      p: 1.0.0
+
+  over@3.0.0: {}
+
+  p@1.0.0:
+    dependencies:
+      a: 1.2.0(p@1.0.0)
+
+  real@1.3.0: {}
+
+  t@1.0.0:
+    dependencies:
+      tshared: 1.0.0
+
+  tshared@1.0.0: {}

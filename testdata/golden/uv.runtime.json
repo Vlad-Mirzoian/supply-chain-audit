@@ -1,0 +1,57 @@
+{
+ "components": [
+  {
+   "purl": "pkg:pypi/requests@2.31.0",
+   "ecosystem": "pypi",
+   "name": "requests",
+   "version": "2.31.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha256:1111",
+    "sha256:2222"
+   ],
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/urllib3@2.0.0",
+   "ecosystem": "pypi",
+   "name": "urllib3",
+   "version": "2.0.0",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 2,
+   "source": "uv.lock"
+  }
+ ],
+ "conflicts": null,
+ "cycles": null,
+ "edges": [
+  {
+   "from": "pkg:pypi/demo@0.0.0",
+   "to": "pkg:pypi/requests@2.31.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:pypi/requests@2.31.0",
+   "to": "pkg:pypi/urllib3@2.0.0"
+  }
+ ],
+ "incomplete": null,
+ "inputs": [
+  "uv.lock"
+ ],
+ "notes": null,
+ "repositories": null,
+ "root": {
+  "purl": "pkg:pypi/demo@0.0.0",
+  "ecosystem": "pypi",
+  "name": "demo",
+  "version": "0.0.0",
+  "scope": "runtime",
+  "direct": false,
+  "depth": 0,
+  "source": "project"
+ }
+}

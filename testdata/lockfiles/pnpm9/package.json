@@ -1,0 +1,18 @@
+{
+ "name": "app",
+ "version": "1.0.0",
+ "dependencies": {
+  "a": "^1.0.0",
+  "alias": "npm:real@^1.0.0",
+  "over": "^1.0.0",
+  "gone": "^1.0.0",
+  "changed": "^2.0.0"
+ },
+ "devDependencies": {
+  "t": "^1.0.0"
+ },
+ "optionalDependencies": {
+  "o": "^1.0.0",
+  "noopt": "^1.0.0"
+ }
+}

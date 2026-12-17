@@ -3,6 +3,7 @@ package sbom
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -120,5 +121,57 @@ func TestHashMismatchComparesSets(t *testing.T) {
 	}
 	if !mismatch(hashDoc("aa", "bb"), hashDoc("cc")) {
 		t.Error("disjoint hashes not reported")
+	}
+}
+
+// Every change of a package that both SBOMs contain, and the edges, in both
+// directions. An edge is compared only between packages of both SBOMs,
+// except an added one between two releases.
+func TestDiffAllChanges(t *testing.T) {
+	comp := func(name, version string) Comp {
+		return Comp{PURL: "pkg:npm/" + name + "@" + version, Version: version}
+	}
+	same := func(c Comp, supplier, provenance, hash string, licenses ...string) Comp {
+		c.Supplier, c.Provenance, c.Licenses = supplier, provenance, licenses
+		c.Hashes = map[string][]string{"SHA-512": {hash}}
+		return c
+	}
+	a := doc(same(comp("a", "1.0.0"), "Ann", "github.com/x/a", "aa", "MIT"), comp("b", "1.0.0"), comp("c", "2.0.0"), comp("d", "1.0.0"),
+		comp("gone", "1.0.0"), comp("multi", "1.0.0"), comp("multi", "2.0.0"), comp("multi", "3.0.0"))
+	b := doc(same(comp("a", "1.0.0"), "Bob", "github.com/y/a", "bb", "MIT", "ISC"), comp("b", "1.1.0"), comp("c", "1.0.0"), comp("d", "1.0.0"),
+		comp("new", "1.0.0"), comp("multi", "1.0.0"), comp("multi", "4.0.0"))
+	a.Edges = [][2]string{{"pkg:npm/a@1.0.0", "pkg:npm/b@1.0.0"}, {"pkg:npm/a@1.0.0", "pkg:npm/gone@1.0.0"}, {"pkg:npm/b@1.0.0", "pkg:npm/d@1.0.0"}}
+	b.Edges = [][2]string{{"pkg:npm/a@1.0.0", "pkg:npm/c@1.0.0"}, {"pkg:npm/b@1.1.0", "pkg:npm/d@1.0.0"}, {"pkg:npm/b@1.1.0", "pkg:npm/new@1.0.0"}}
+	cmp := func(_, x, y string) int { return strings.Compare(x, y) }
+	both := []string{
+		"HASH_MISMATCH npm/a 1.0.0>1.0.0 SHA-512", "LICENSE_CHANGED npm/a MIT>MIT,ISC ", "PROVENANCE_CHANGED npm/a github.com/x/a>github.com/y/a ",
+		"SUPPLIER_CHANGED npm/a Ann>Bob ", "VERSION_CHANGED npm/b 1.0.0>1.1.0 upgrade minor", "VERSION_CHANGED npm/c 2.0.0>1.0.0 downgrade",
+		"VERSION_CHANGED npm/multi 2.0.0,3.0.0>4.0.0 ", "EDGE_ADDED npm/c npm/a>npm/c ", "EDGE_REMOVED npm/b npm/a>npm/b "}
+	for mode, more := range map[Mode][]string{
+		DeclaredVsObserved: {"PHANTOM npm/new >1.0.0 ", "MISSING npm/gone 1.0.0> "},
+		ReleaseVsRelease:   {"ADDED npm/new >1.0.0 young", "REMOVED npm/gone 1.0.0> ", "EDGE_ADDED npm/new npm/b>npm/new "},
+		VendorVsGenerated:  {"ADDED npm/new >1.0.0 ", "REMOVED npm/gone 1.0.0> "},
+	} {
+		r := Diff(a, b, mode, cmp, func(string) bool { return true })
+		var got []string
+		for _, c := range r.Changes {
+			got = append(got, c.Class+" "+c.Key+" "+c.From+">"+c.To+" "+c.Detail)
+			if c.Severity == "" {
+				t.Errorf("%s: no severity: %+v", mode, c)
+			}
+		}
+		want := append(slices.Clone(both), more...)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s:\ngot  %q\nwant %q", mode, got, want)
+		}
+		if r.Both != 5 || r.OnlyA != 1 || r.OnlyB != 1 || r.Jaccard != 5.0/7 {
+			t.Errorf("%s: both %d, only a %d, only b %d, Jaccard %v", mode, r.Both, r.OnlyA, r.OnlyB, r.Jaccard)
+		}
+	}
+	// several versions of one package: only an addition or only a removal
+	if r := Diff(doc(comp("m", "1.0.0")), doc(comp("m", "1.0.0"), comp("m", "2.0.0")), DeclaredVsObserved, cmp, nil); len(r.Changes) != 1 || r.Changes[0].Class != "PHANTOM" {
+		t.Errorf("observed second version: %v", r.Changes)
 	}
 }

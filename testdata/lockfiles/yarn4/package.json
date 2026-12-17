@@ -1,0 +1,26 @@
+{
+ "name": "app",
+ "version": "1.0.0",
+ "workspaces": [
+  "packages/*"
+ ],
+ "dependencies": {
+  "a": "^1.0.0",
+  "alias": "npm:real@^1.0.0",
+  "cat": "catalog:",
+  "named": "catalog:old",
+  "only": "catalog:nowhere",
+  "nocat": "catalog:nowhere",
+  "patched": "^1.0.0",
+  "ws": "workspace:^"
+ },
+ "devDependencies": {
+  "d": "^1.0.0"
+ },
+ "optionalDependencies": {
+  "o": "^1.0.0"
+ },
+ "resolutions": {
+  "patched@^1.0.0": "patch:patched@npm%3A1.0.0#./p.patch"
+ }
+}

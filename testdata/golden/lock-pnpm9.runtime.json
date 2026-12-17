@@ -1,0 +1,183 @@
+{
+ "components": [
+  {
+   "purl": "pkg:npm/a@1.2.0",
+   "ecosystem": "npm",
+   "name": "a",
+   "version": "1.2.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha512-AAA="
+   ],
+   "source": "pnpm-lock.yaml"
+  },
+  {
+   "purl": "pkg:npm/changed@1.0.0",
+   "ecosystem": "npm",
+   "name": "changed",
+   "version": "1.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha512-HHH="
+   ],
+   "source": "pnpm-lock.yaml"
+  },
+  {
+   "purl": "pkg:npm/git@6.0.0",
+   "ecosystem": "npm",
+   "name": "git",
+   "version": "6.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "resolved": "https://codeload.github.com/x/git/tar.gz/abc",
+   "source": "pnpm-lock.yaml"
+  },
+  {
+   "purl": "pkg:npm/o@1.0.0",
+   "ecosystem": "npm",
+   "name": "o",
+   "version": "1.0.0",
+   "scope": "optional",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha512-OOO="
+   ],
+   "source": "pnpm-lock.yaml"
+  },
+  {
+   "purl": "pkg:npm/over@3.0.0",
+   "ecosystem": "npm",
+   "name": "over",
+   "version": "3.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "resolved": "file:../over",
+   "source": "pnpm-lock.yaml"
+  },
+  {
+   "purl": "pkg:npm/p@1.0.0",
+   "ecosystem": "npm",
+   "name": "p",
+   "version": "1.0.0",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 2,
+   "integrity": [
+    "sha512-PPP="
+   ],
+   "source": "pnpm-lock.yaml"
+  },
+  {
+   "purl": "pkg:npm/real@1.3.0",
+   "ecosystem": "npm",
+   "name": "real",
+   "version": "1.3.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha512-RRR="
+   ],
+   "source": "pnpm-lock.yaml"
+  },
+  {
+   "purl": "pkg:npm/tshared@1.0.0",
+   "ecosystem": "npm",
+   "name": "tshared",
+   "version": "1.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha512-SSS="
+   ],
+   "source": "pnpm-lock.yaml"
+  }
+ ],
+ "conflicts": null,
+ "cycles": [
+  [
+   "pkg:npm/a@1.2.0",
+   "pkg:npm/p@1.0.0"
+  ]
+ ],
+ "edges": [
+  {
+   "from": "pkg:npm/a@1.2.0",
+   "to": "pkg:npm/p@1.0.0"
+  },
+  {
+   "from": "pkg:npm/app@1.0.0",
+   "to": "pkg:npm/a@1.2.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/app@1.0.0",
+   "to": "pkg:npm/changed@1.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/app@1.0.0",
+   "to": "pkg:npm/git@6.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/app@1.0.0",
+   "to": "pkg:npm/o@1.0.0",
+   "scope": "optional"
+  },
+  {
+   "from": "pkg:npm/app@1.0.0",
+   "to": "pkg:npm/over@3.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/app@1.0.0",
+   "to": "pkg:npm/real@1.3.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/app@1.0.0",
+   "to": "pkg:npm/tshared@1.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/git@6.0.0",
+   "to": "pkg:npm/real@1.3.0"
+  },
+  {
+   "from": "pkg:npm/o@1.0.0",
+   "to": "pkg:npm/p@1.0.0"
+  },
+  {
+   "from": "pkg:npm/p@1.0.0",
+   "to": "pkg:npm/a@1.2.0"
+  }
+ ],
+ "incomplete": [
+  "pnpm-lock.yaml is out of sync: 3 required dependencies have no lockfile entry: gone-too@1.0.0 (required by a@1.2.0), gone@^1.0.0 (required by package.json), missing@1.0.0 (required by package.json)",
+  "pnpm-lock.yaml is out of sync: 1 direct dependency is not locked as package.json requires: changed (lockfile: ^1.0.0, package.json: ^2.0.0)"
+ ],
+ "inputs": [
+  "pnpm-lock.yaml"
+ ],
+ "notes": null,
+ "repositories": null,
+ "root": {
+  "purl": "pkg:npm/app@1.0.0",
+  "ecosystem": "npm",
+  "name": "app",
+  "version": "1.0.0",
+  "scope": "runtime",
+  "direct": false,
+  "depth": 0,
+  "source": "package.json"
+ }
+}

@@ -1,0 +1,202 @@
+{
+ "components": [
+  {
+   "purl": "pkg:pypi/cext@1.0.0",
+   "ecosystem": "pypi",
+   "name": "cext",
+   "version": "1.0.0",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 2,
+   "resolved": "https://download.example/whl",
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/coverage@1.0.0",
+   "ecosystem": "pypi",
+   "name": "coverage",
+   "version": "1.0.0",
+   "scope": "dev",
+   "direct": false,
+   "depth": 2,
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/np@1.0.0",
+   "ecosystem": "pypi",
+   "name": "np",
+   "version": "1.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/np@2.0.0",
+   "ecosystem": "pypi",
+   "name": "np",
+   "version": "2.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/pysocks@1.7.1",
+   "ecosystem": "pypi",
+   "name": "pysocks",
+   "version": "1.7.1",
+   "scope": "extra",
+   "direct": false,
+   "depth": 2,
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/speed@1.0.0",
+   "ecosystem": "pypi",
+   "name": "speed",
+   "version": "1.0.0",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 2,
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/sphinx@7.0.0",
+   "ecosystem": "pypi",
+   "name": "sphinx",
+   "version": "7.0.0",
+   "scope": "extra",
+   "direct": true,
+   "depth": 1,
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/test@1.0.0",
+   "ecosystem": "pypi",
+   "name": "test",
+   "version": "1.0.0",
+   "scope": "dev",
+   "direct": true,
+   "depth": 1,
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/url3@2.0.0",
+   "ecosystem": "pypi",
+   "name": "url3",
+   "version": "2.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/web@1.0.0",
+   "ecosystem": "pypi",
+   "name": "web",
+   "version": "1.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha256:aa01",
+    "sha256:aa02",
+    "sha256:aa03"
+   ],
+   "source": "uv.lock"
+  }
+ ],
+ "conflicts": null,
+ "cycles": null,
+ "edges": [
+  {
+   "from": "pkg:pypi/app@0.1.0",
+   "to": "pkg:pypi/np@1.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:pypi/app@0.1.0",
+   "to": "pkg:pypi/np@2.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:pypi/app@0.1.0",
+   "to": "pkg:pypi/sphinx@7.0.0",
+   "scope": "extra"
+  },
+  {
+   "from": "pkg:pypi/app@0.1.0",
+   "to": "pkg:pypi/test@1.0.0",
+   "scope": "dev"
+  },
+  {
+   "from": "pkg:pypi/app@0.1.0",
+   "to": "pkg:pypi/url3@2.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:pypi/app@0.1.0",
+   "to": "pkg:pypi/web@1.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:pypi/sphinx@7.0.0",
+   "to": "pkg:pypi/pysocks@1.7.1"
+  },
+  {
+   "from": "pkg:pypi/sphinx@7.0.0",
+   "to": "pkg:pypi/url3@2.0.0"
+  },
+  {
+   "from": "pkg:pypi/test@1.0.0",
+   "to": "pkg:pypi/coverage@1.0.0"
+  },
+  {
+   "from": "pkg:pypi/test@1.0.0",
+   "to": "pkg:pypi/pysocks@1.7.1"
+  },
+  {
+   "from": "pkg:pypi/test@1.0.0",
+   "to": "pkg:pypi/url3@2.0.0"
+  },
+  {
+   "from": "pkg:pypi/web@1.0.0",
+   "to": "pkg:pypi/cext@1.0.0"
+  },
+  {
+   "from": "pkg:pypi/web@1.0.0",
+   "to": "pkg:pypi/np@1.0.0"
+  },
+  {
+   "from": "pkg:pypi/web@1.0.0",
+   "to": "pkg:pypi/speed@1.0.0"
+  },
+  {
+   "from": "pkg:pypi/web@1.0.0",
+   "to": "pkg:pypi/url3@2.0.0"
+  }
+ ],
+ "incomplete": [
+  "uv.lock is out of sync with pyproject.toml: 2 declared dependencies have no lockfile entry: gone, gonedev",
+  "uv.lock: gitpkg 1.0.0 (git https://github.com/x/gitpkg?rev=abc#abc) is not from a package index and was not analysed"
+ ],
+ "inputs": [
+  "uv.lock"
+ ],
+ "notes": [
+  "uv.lock: cext 1.0.0 is installed from https://download.example/whl; its hashes are not compared with PyPI",
+  "1 lockfile entries are not reachable from the selected dependency groups"
+ ],
+ "repositories": null,
+ "root": {
+  "purl": "pkg:pypi/app@0.1.0",
+  "ecosystem": "pypi",
+  "name": "app",
+  "version": "0.1.0",
+  "scope": "runtime",
+  "direct": false,
+  "depth": 0,
+  "source": "project"
+ }
+}

@@ -400,3 +400,29 @@ func TestLockScopeMismatch(t *testing.T) {
 		}
 	}
 }
+
+// A lockfile that cannot be read or parsed is an error, not an empty graph.
+func TestLockfileErrors(t *testing.T) {
+	dir := t.TempDir()
+	m := &manifest{Name: "app", Version: "1.0.0"}
+	for _, c := range []struct {
+		file, text, want string
+		parse            func(string, *manifest, bool) (*model.Graph, error)
+	}{
+		{"package-lock.json", "{", "package-lock.json: unexpected end of JSON input", parsePackageLock},
+		{"pnpm-lock.yaml", "a: [", "pnpm-lock.yaml: yaml:", parsePnpmLock},
+		{"yarn.lock", "{", "yarn.lock: line 1: not a yarn lockfile entry", parseYarnLock},
+		{"yarn.lock", "__metadata: [", "yarn.lock: yaml:", parseYarnLock},
+	} {
+		p := filepath.Join(dir, c.file)
+		if _, err := c.parse(p, m, true); c.text == "{" && !os.IsNotExist(err) {
+			t.Errorf("%s missing: %v", c.file, err)
+		}
+		if err := os.WriteFile(p, []byte(c.text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.parse(p, m, true); err == nil || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("%s %q: %v, want %s", c.file, c.text, err, c.want)
+		}
+	}
+}

@@ -294,3 +294,49 @@ func TestScopeUpgradeReachesSubtree(t *testing.T) {
 		t.Errorf("depth of x: %d, want 3 (root -> a -> m -> x)", dx)
 	}
 }
+
+// A managed scope replaces the declared one below the first level, and an
+// unresolved dependency is a conflict only if its versions are known; an
+// optional one without data is a note, not a hole.
+func TestManagedScopeAndUnresolved(t *testing.T) {
+	src := &managedScope{fake{rule: MavenNearest, versions: map[string][]string{"a": {"1.0.0"}, "b": {"1.0.0", "2.0.0"}, "c": {"1.0.0"}},
+		deps:    map[string][]Dep{"a@1.0.0": {{Name: "b", Range: "1.0.0", Scope: model.ScopeRuntime}, {Name: "c", Range: ">=2", Scope: model.ScopeRuntime}}},
+		managed: map[string]string{"b": "2.0.0"}}}
+	root := model.NewComponent(model.Maven, "g", "app", "1")
+	g, err := Resolve(context.Background(), src, root, []Dep{{Name: "a", Range: "1.0.0", Scope: model.ScopeRuntime},
+		{Name: "nodata", Range: ">=1", Scope: model.ScopeOptional}, {Name: "c", Range: ">=3", Scope: model.ScopeOptional}, {Name: "lost", Range: ">=1", Scope: model.ScopeRuntime}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b *model.Component
+	for _, c := range g.Components() {
+		if c.Name == "b" {
+			b = c
+		}
+	}
+	if b == nil || b.Version != "2.0.0" || b.Scope != model.ScopeProvided {
+		t.Errorf("managed dependency b: %+v, want 2.0.0 in scope provided", b)
+	}
+	var conflicts []string
+	for _, c := range g.Conflicts {
+		conflicts = append(conflicts, c.Name+" "+c.Range+" "+c.Parent+": "+c.Note)
+	}
+	const none = ": no version satisfies range"
+	if want := []string{"c >=3 " + root.PURL + none, "c >=2 pkg:test/a@1.0.0" + none}; strings.Join(conflicts, "\n") != strings.Join(want, "\n") {
+		t.Errorf("conflicts %q, want %q", conflicts, want)
+	}
+	if want := []string{`lost ">=1" (required by ` + root.PURL + `) not resolved: no such package`, `c ">=2" (required by pkg:test/a@1.0.0) not resolved` + none}; strings.Join(g.Incomplete, "\n") != strings.Join(want, "\n") {
+		t.Errorf("incomplete %q, want %q", g.Incomplete, want)
+	}
+	if want := `optional dependency nodata ">=1" (required by ` + root.PURL + `) not resolved: no such package`; len(g.Notes) != 1 || g.Notes[0] != want {
+		t.Errorf("notes %q, want %q", g.Notes, want)
+	}
+}
+
+// managedScope is a registry whose managed versions also set the scope.
+type managedScope struct{ fake }
+
+func (m *managedScope) Managed(name string) (string, model.Scope, bool) {
+	v, _, ok := m.fake.Managed(name)
+	return v, model.ScopeProvided, ok
+}

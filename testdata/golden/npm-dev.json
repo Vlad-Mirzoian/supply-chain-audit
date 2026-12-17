@@ -1,0 +1,110 @@
+{
+ "components": [
+  {
+   "purl": "pkg:npm/a@1.2.0",
+   "ecosystem": "npm",
+   "name": "a",
+   "version": "1.2.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "source": "package-lock.json"
+  },
+  {
+   "purl": "pkg:npm/c@1.3.0",
+   "ecosystem": "npm",
+   "name": "c",
+   "version": "1.3.0",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 2,
+   "source": "package-lock.json"
+  },
+  {
+   "purl": "pkg:npm/evil@1.0.0",
+   "ecosystem": "npm",
+   "name": "evil",
+   "version": "1.0.0",
+   "scope": "dev",
+   "direct": true,
+   "depth": 1,
+   "source": "package-lock.json"
+  },
+  {
+   "purl": "pkg:npm/helper@1.0.0",
+   "ecosystem": "npm",
+   "name": "helper",
+   "version": "1.0.0",
+   "scope": "dev",
+   "direct": false,
+   "depth": 2,
+   "source": "package-lock.json"
+  },
+  {
+   "purl": "pkg:npm/lint@1.0.0",
+   "ecosystem": "npm",
+   "name": "lint",
+   "version": "1.0.0",
+   "scope": "dev",
+   "direct": true,
+   "depth": 1,
+   "source": "package-lock.json"
+  }
+ ],
+ "conflicts": null,
+ "cycles": null,
+ "edges": [
+  {
+   "from": "pkg:npm/a@1.2.0",
+   "to": "pkg:npm/c@1.3.0",
+   "range": "^1.2.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/devdemo@1.0.0",
+   "to": "pkg:npm/a@1.2.0",
+   "range": "^1.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/devdemo@1.0.0",
+   "to": "pkg:npm/c@1.3.0",
+   "range": "^1.2.0",
+   "scope": "dev"
+  },
+  {
+   "from": "pkg:npm/devdemo@1.0.0",
+   "to": "pkg:npm/evil@1.0.0",
+   "range": "^1.0.0",
+   "scope": "dev"
+  },
+  {
+   "from": "pkg:npm/devdemo@1.0.0",
+   "to": "pkg:npm/lint@1.0.0",
+   "range": "^1.0.0",
+   "scope": "dev"
+  },
+  {
+   "from": "pkg:npm/lint@1.0.0",
+   "to": "pkg:npm/helper@1.0.0",
+   "range": "^1.0.0",
+   "scope": "runtime"
+  }
+ ],
+ "incomplete": null,
+ "inputs": [
+  "package-lock.json"
+ ],
+ "notes": null,
+ "repositories": null,
+ "root": {
+  "purl": "pkg:npm/devdemo@1.0.0",
+  "ecosystem": "npm",
+  "name": "devdemo",
+  "version": "1.0.0",
+  "scope": "runtime",
+  "direct": false,
+  "depth": 0,
+  "source": "package.json"
+ }
+}

@@ -1,0 +1,24 @@
+{
+ "components": [],
+ "conflicts": null,
+ "cycles": null,
+ "edges": [],
+ "incomplete": null,
+ "inputs": [
+  "package-lock.json"
+ ],
+ "notes": [
+  "lockfile contains 1 entries not reachable from the selected dependencies (outside the selected scopes or not installed)"
+ ],
+ "repositories": null,
+ "root": {
+  "purl": "pkg:npm/app@1.0.0",
+  "ecosystem": "npm",
+  "name": "app",
+  "version": "1.0.0",
+  "scope": "runtime",
+  "direct": false,
+  "depth": 0,
+  "source": "package.json"
+ }
+}

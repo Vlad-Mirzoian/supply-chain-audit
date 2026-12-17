@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -593,5 +594,126 @@ func TestScanUnpinnedDependencies(t *testing.T) {
 	}
 	if rep := scan("six==1.16.0 --hash=sha256:"+sum+"\n", fail); rep.Decision.ExitCode != 0 || len(rep.Incomplete) != 0 {
 		t.Errorf("hashes pinned: exit %d, incomplete %v", rep.Decision.ExitCode, rep.Incomplete)
+	}
+}
+
+// Reports of a scan with an internal package from the public registry, a
+// release that lost its provenance and VEX documents: the findings of M4, the
+// statements applied to the findings, the counters and the order of the
+// reasons of an incomplete analysis.
+func TestScanSignalsAndVEX(t *testing.T) {
+	srv := mock(t)
+	defer srv.Close()
+	vuln.API, vuln.EPSSURL, vuln.KEVURL = srv.URL+"/osv", srv.URL+"/epss", srv.URL+"/kev"
+	risk.DepsDev, npm.Registry, npm.DownloadsAPI = srv.URL+"/depsdev", srv.URL+"/npm", srv.URL+"/downloads/"
+	dir := t.TempDir()
+	write := func(name, s string) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("package.json", `{"name":"app","version":"1.0.0","dependencies":{"a":"^1","@acme/billing":"^1","gone":"^1"}}`)
+	write("package-lock.json", `{"name":"app","lockfileVersion":3,"packages":{"":{"name":"app","version":"1.0.0"},
+"node_modules/a":{"version":"1.2.0"},
+"node_modules/@acme/billing":{"version":"1.0.0","resolved":"https://registry.npmjs.org/@acme/billing/-/billing-1.0.0.tgz"}}}`)
+	write(".github/workflows/broken.yml", "on: [push\n")
+	vex := write("vex.json", `{"statements":[{"vulnerability":{"name":"CVE-2026-0001"},"products":[{"@id":"pkg:npm/a@1.2.0"}],"status":"not_affected","justification":"vulnerable_code_not_present"}]}`)
+	pol, err := policy.Load(write("policy.yaml", "version: 1\ninternal:\n  scopes: ['@acme']\n  registry: https://npm.acme.example/\nrules:\n  - id: bad\n    action: fail\n    when: int(finding.title) > 1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Options{Dir: dir, Net: netx.New("", false), Policy: pol, VEX: []string{vex}, Now: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Version: "test"}
+	r, _, err := Scan(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, f := range r.Findings {
+		ids = append(ids, fmt.Sprintf("%s %s %s %v", f.ID, f.Component, f.Severity, f.Suppressed))
+	}
+	// findings are sorted by severity, then by component and ID
+	want := []string{
+		"SSCA-DEP-CONFUSION pkg:npm/%40acme/billing@1.0.0 critical false",
+		"GHSA-test-0001 pkg:npm/a@1.2.0 critical true",
+	}
+	if fmt.Sprint(ids) != fmt.Sprint(want) {
+		t.Errorf("findings\n%q\nwant\n%q", ids, want)
+	}
+	if c := r.Counters; c["vex_suppressed"] != 1 || c["suppressed"] != 1 || c["findings_vulnerability"] != 1 || c["findings_dependency-confusion"] != 1 || len(r.CRA) != 0 {
+		t.Errorf("counters %v, CRA %v", c, r.CRA)
+	}
+	for i, p := range []string{"package-lock.json is out of sync", "CI configuration .github/workflows/broken.yml", "policy: rule bad on "} {
+		if i >= len(r.Incomplete) || !strings.HasPrefix(r.Incomplete[i], p) {
+			t.Errorf("incomplete %d: want %q in %q", i, p, r.Incomplete)
+		}
+	}
+	for _, s := range []string{"m0_graph", "m2_vulnerabilities", "m3_integrity", "m4_metadata", "m4_scoring", "m4_signals", "m5_ci", "m6_policy_report"} {
+		if _, ok := r.Stages[s]; !ok {
+			t.Errorf("no time for stage %s: %v", s, r.Stages)
+		}
+	}
+	if len(r.Stages) != 8 {
+		t.Errorf("stages %v", r.Stages)
+	}
+
+	o.VEX = []string{write("bad.json", `{"statements":[{}]}`)}
+	if _, _, err := Scan(context.Background(), o); err == nil || !strings.HasPrefix(err.Error(), "VEX: ") {
+		t.Errorf("faulty VEX document: %v", err)
+	}
+	o.Dir = t.TempDir()
+	if _, _, err := Scan(context.Background(), o); !errors.Is(err, ErrNoProject) || !strings.HasPrefix(err.Error(), "graph construction: ") {
+		t.Errorf("empty directory: %v", err)
+	}
+}
+
+// An offline scan of a snapshot that lacks the data is incomplete, and the
+// reasons come in the order of the modules; a sealed snapshot is named in
+// the report, and a changed file stops the scan.
+func TestScanEmptyAndSealedSnapshot(t *testing.T) {
+	cache := t.TempDir()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"app","version":"1.0.0","dependencies":{"a":"^1"}}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte(`{"name":"app","lockfileVersion":3,"packages":{"":{"name":"app","version":"1.0.0"},
+"node_modules/a":{"version":"1.2.0","resolved":"https://registry.npmjs.org/a/-/a-1.2.0.tgz","integrity":"sha512-AAA="}}}`), 0o644)
+	os.WriteFile(filepath.Join(cache, "sigstore-trusted_root.json"), []byte(`{}`), 0o644)
+	seal, err := netx.SealCache(cache, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := policy.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Options{Dir: dir, CacheDir: cache, Offline: true, Net: netx.New(cache, true), Policy: pol, Now: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Version: "test"}
+	r, _, err := Scan(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SnapshotSeal != seal.ID || r.Decision.ExitCode != 2 {
+		t.Errorf("seal %q, want %q; decision %+v", r.SnapshotSeal, seal.ID, r.Decision)
+	}
+	prefixes := []string{"vulnerability data: ", "package metadata from deps.dev unavailable for 1 of 1 components", "package metadata from npm registry unavailable for 1 of 1 components",
+		"lockfile hash of pkg:npm/a@1.2.0 could not be checked: "}
+	if len(r.Incomplete) != len(prefixes) {
+		t.Fatalf("incomplete %q", r.Incomplete)
+	}
+	for i, p := range prefixes {
+		if !strings.HasPrefix(r.Incomplete[i], p) {
+			t.Errorf("incomplete %d: %q, want %q", i, r.Incomplete[i], p)
+		}
+	}
+	if r.Counters["metadata_unavailable"] != 1 || r.Counters["metadata_incomplete"] != 1 {
+		t.Errorf("counters %v", r.Counters)
+	}
+	os.WriteFile(filepath.Join(cache, "sigstore-trusted_root.json"), []byte(`{"x":1}`), 0o644)
+	o.Net = netx.New(cache, true)
+	var self SelfCheckError
+	if _, _, err := Scan(context.Background(), o); !errors.As(err, &self) {
+		t.Errorf("changed snapshot: %v", err)
 	}
 }

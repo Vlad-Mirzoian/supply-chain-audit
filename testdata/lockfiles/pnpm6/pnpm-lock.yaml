@@ -1,0 +1,89 @@
+lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+
+dependencies:
+  a:
+    specifier: ^1.0.0
+    version: 1.2.0
+  '@s/b':
+    specifier: ^1.9.0
+    version: 2.0.0(a@1.2.0)
+  alias:
+    specifier: npm:real@^1.0.0
+    version: /real@1.3.0
+  local:
+    specifier: link:../local
+    version: link:../local
+  tar:
+    specifier: https://x.example/tar.tgz
+    version: '@x.example/tar.tgz'
+  gitp:
+    specifier: github:x/gitp
+    version: github.com/x/gitp/abc
+
+optionalDependencies:
+  o:
+    specifier: ^1.0.0
+    version: 1.0.0
+
+devDependencies:
+  t:
+    specifier: ^1.0.0
+    version: 1.0.0
+
+packages:
+
+  /@s/b@2.0.0(a@1.2.0):
+    resolution: {integrity: sha512-BBB=}
+    peerDependencies:
+      a: ^1.0.0
+    dependencies:
+      a: 1.2.0
+      missing: 1.0.0
+    dev: false
+
+  /a@1.2.0:
+    resolution: {integrity: sha512-AAA=}
+    dependencies:
+      c: 1.3.0
+      linked: link:../linked
+    dev: false
+
+  /c@1.3.0:
+    resolution: {integrity: sha512-CCC=}
+    dev: false
+
+  /o@1.0.0:
+    resolution: {integrity: sha512-OOO=}
+    optional: true
+
+  /real@1.3.0:
+    resolution: {integrity: sha512-RRR=}
+    dev: false
+
+  /t@1.0.0:
+    resolution: {integrity: sha512-TTT=}
+    dependencies:
+      c: 1.3.0
+      renamed: 2.0.0
+    dev: true
+
+  /renamed@2.0.0:
+    resolution: {tarball: https://x.example/renamed.tgz}
+    name: original
+    version: 2.0.1
+    dev: true
+
+  '@x.example/tar.tgz':
+    resolution: {tarball: https://x.example/tar.tgz}
+    name: tar
+    version: 4.0.0
+    dev: false
+
+  github.com/x/gitp/abc:
+    resolution: {commit: abc, repo: https://github.com/x/gitp, type: git}
+    name: gitp
+    version: 5.0.0
+    dev: false

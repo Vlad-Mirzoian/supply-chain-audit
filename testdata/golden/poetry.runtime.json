@@ -1,0 +1,58 @@
+{
+ "components": [
+  {
+   "purl": "pkg:pypi/flask@2.0.1",
+   "ecosystem": "pypi",
+   "name": "flask",
+   "version": "2.0.1",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha256:aaaa"
+   ],
+   "source": "poetry.lock"
+  },
+  {
+   "purl": "pkg:pypi/jinja2@3.0.1",
+   "ecosystem": "pypi",
+   "name": "jinja2",
+   "version": "3.0.1",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 2,
+   "source": "poetry.lock"
+  }
+ ],
+ "conflicts": null,
+ "cycles": null,
+ "edges": [
+  {
+   "from": "pkg:pypi/demo@0.0.0",
+   "to": "pkg:pypi/flask@2.0.1",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:pypi/flask@2.0.1",
+   "to": "pkg:pypi/jinja2@3.0.1"
+  }
+ ],
+ "incomplete": null,
+ "inputs": [
+  "poetry.lock"
+ ],
+ "notes": [
+  "2 lockfile entries are not reachable from the selected dependency groups"
+ ],
+ "repositories": null,
+ "root": {
+  "purl": "pkg:pypi/demo@0.0.0",
+  "ecosystem": "pypi",
+  "name": "demo",
+  "version": "0.0.0",
+  "scope": "runtime",
+  "direct": false,
+  "depth": 0,
+  "source": "project"
+ }
+}

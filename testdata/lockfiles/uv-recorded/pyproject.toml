@@ -1,0 +1,13 @@
+[project]
+name = "app"
+version = "0.1.0"
+dependencies = ["web[fast]>=1", "member", "gone>=1"]
+
+[project.optional-dependencies]
+docs = ["sphinx>=1"]
+
+[dependency-groups]
+dev = ["test[cov]>=1", "gonedev>=1"]
+
+[tool.uv.workspace]
+members = ["member"]

@@ -1,0 +1,125 @@
+{
+ "components": [
+  {
+   "purl": "pkg:npm/a@1.0.0",
+   "ecosystem": "npm",
+   "name": "a",
+   "version": "1.0.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha512-AAA="
+   ],
+   "source": "package-lock.json"
+  },
+  {
+   "purl": "pkg:npm/b@1.5.0",
+   "ecosystem": "npm",
+   "name": "b",
+   "version": "1.5.0",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 2,
+   "source": "package-lock.json"
+  },
+  {
+   "purl": "pkg:npm/b@2.0.0",
+   "ecosystem": "npm",
+   "name": "b",
+   "version": "2.0.0",
+   "scope": "runtime",
+   "extraneous": true,
+   "direct": true,
+   "depth": 1,
+   "source": "package-lock.json"
+  },
+  {
+   "purl": "pkg:npm/c@3.0.0",
+   "ecosystem": "npm",
+   "name": "c",
+   "version": "3.0.0",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 3,
+   "source": "package-lock.json"
+  },
+  {
+   "purl": "pkg:pypi/requests@2.31.0",
+   "ecosystem": "pypi",
+   "name": "requests",
+   "version": "2.31.0",
+   "scope": "runtime",
+   "direct": true,
+   "depth": 1,
+   "integrity": [
+    "sha256:1111",
+    "sha256:2222"
+   ],
+   "source": "uv.lock"
+  },
+  {
+   "purl": "pkg:pypi/urllib3@2.0.0",
+   "ecosystem": "pypi",
+   "name": "urllib3",
+   "version": "2.0.0",
+   "scope": "runtime",
+   "direct": false,
+   "depth": 2,
+   "source": "uv.lock"
+  }
+ ],
+ "conflicts": null,
+ "cycles": null,
+ "edges": [
+  {
+   "from": "pkg:generic/mixed",
+   "to": "pkg:npm/a@1.0.0",
+   "range": "^1.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:generic/mixed",
+   "to": "pkg:npm/b@2.0.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:generic/mixed",
+   "to": "pkg:pypi/requests@2.31.0",
+   "scope": "runtime"
+  },
+  {
+   "from": "pkg:npm/a@1.0.0",
+   "to": "pkg:npm/b@1.5.0",
+   "range": "^1.0.0"
+  },
+  {
+   "from": "pkg:npm/b@1.5.0",
+   "to": "pkg:npm/c@3.0.0",
+   "range": "*"
+  },
+  {
+   "from": "pkg:pypi/requests@2.31.0",
+   "to": "pkg:pypi/urllib3@2.0.0"
+  }
+ ],
+ "incomplete": null,
+ "inputs": [
+  "package-lock.json",
+  "uv.lock"
+ ],
+ "notes": [
+  "lockfile contains 1 entries that no dependency requires; npm ci installs them, so they are analysed and reported (SSCA-LOCKFILE-EXTRANEOUS)"
+ ],
+ "repositories": null,
+ "root": {
+  "purl": "pkg:generic/mixed",
+  "ecosystem": "generic",
+  "name": "mixed",
+  "version": "",
+  "scope": "runtime",
+  "direct": false,
+  "depth": 0,
+  "source": ""
+ }
+}
