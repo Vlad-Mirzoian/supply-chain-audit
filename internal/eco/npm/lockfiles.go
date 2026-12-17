@@ -476,8 +476,6 @@ func parseLockV2(g *model.Graph, pk map[string]lockPkg, m *manifest, includeDev 
 			name = e.Name
 		}
 		if e.Version == "" {
-			// npm writes a version for every installed package; an entry
-			// without one is damaged or edited and cannot be identified
 			if r, ok := derived[p]; includeDev || scopeOf(e).Production() || ok && r.scope.Production() {
 				noVersion = append(noVersion, p)
 			}
@@ -502,14 +500,7 @@ func parseLockV2(g *model.Graph, pk map[string]lockPkg, m *manifest, includeDev 
 		}
 		idOf[p] = node.PURL
 	}
-	if len(noVersion) > 0 {
-		sort.Strings(noVersion)
-		what := fmt.Sprintf("%d entries without a version were", len(noVersion))
-		if len(noVersion) == 1 {
-			what = "1 entry without a version was"
-		}
-		g.Incomplete = append(g.Incomplete, fmt.Sprintf("%s: %s not analysed: %s", md.file, what, strings.Join(noVersion, ", ")))
-	}
+	reportNoVersion(g, md.file, noVersion)
 	addEdges := func(fromPath, fromID string, e lockPkg, isProject bool) {
 		type dl struct {
 			m        map[string]string
@@ -552,6 +543,21 @@ func parseLockV2(g *model.Graph, pk map[string]lockPkg, m *manifest, includeDev 
 		}
 	}
 	attachExtraneous(g)
+}
+
+// reportNoVersion names the lockfile entries that cannot be identified: npm
+// writes a version for every installed package, so an entry without one is
+// damaged or edited.
+func reportNoVersion(g *model.Graph, file string, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	sort.Strings(paths)
+	what := fmt.Sprintf("%d entries without a version were", len(paths))
+	if len(paths) == 1 {
+		what = "1 entry without a version was"
+	}
+	g.Incomplete = append(g.Incomplete, fmt.Sprintf("%s: %s not analysed: %s", file, what, strings.Join(paths, ", ")))
 }
 
 // attachExtraneous links the extraneous lockfile entries that no other entry
@@ -698,7 +704,9 @@ func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, include
 			}
 		}
 	}
-	ids := map[string]string{} // instance path -> purl
+	ids := map[string]string{}   // instance path -> purl
+	skipped := map[string]bool{} // instances outside the selected scopes
+	var noVersion []string
 	paths := make([]string, 0, len(inst))
 	for p := range inst {
 		paths = append(paths, p)
@@ -706,12 +714,14 @@ func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, include
 	sort.Strings(paths)
 	for _, p := range paths {
 		name, d := inst[p].name, inst[p].d
-		c := npmComponent(name, d.Version)
-		if strings.HasPrefix(d.Version, "npm:") { // alias
-			real := strings.TrimPrefix(d.Version, "npm:")
-			at := strings.LastIndex(real, "@")
-			c = npmComponent(real[:at], real[at+1:])
+		version := d.Version
+		if real, ok := strings.CutPrefix(version, "npm:"); ok { // alias
+			name, version = real, ""
+			if at := strings.LastIndex(real, "@"); at > 0 {
+				name, version = real[:at], real[at+1:]
+			}
 		}
+		c := npmComponent(name, version)
 		flag := model.ScopeRuntime
 		if d.Dev {
 			flag = model.ScopeDev
@@ -720,15 +730,15 @@ func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, include
 		}
 		r, ok := derived[p]
 		checkScope(c, flag, r, ok, viaName)
-		if !includeDev && !c.Scope.Production() {
-			continue
-		}
 		// the instances inside a skipped development package are skipped too
 		// (paths sort before the paths nested in them, so the parent is done)
-		if par := inst[p].parent; par != "" {
-			if _, ok := ids[par]; !ok {
-				continue
-			}
+		if !includeDev && !c.Scope.Production() || skipped[inst[p].parent] {
+			skipped[p] = true
+			continue
+		}
+		if version == "" {
+			noVersion = append(noVersion, p)
+			continue
 		}
 		c.Extraneous = !required[p] && len(m.Dependencies)+len(m.OptionalDependencies)+len(m.DevDependencies) > 0
 		c.Resolved, c.Source = d.Resolved, "package-lock.json"
@@ -744,6 +754,7 @@ func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, include
 		}
 		ids[p] = node.PURL
 	}
+	reportNoVersion(g, md.file, noVersion)
 	for _, p := range paths {
 		from, ok := ids[p]
 		if !ok {

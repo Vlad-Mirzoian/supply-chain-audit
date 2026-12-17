@@ -509,3 +509,21 @@ func TestExtraneousCopies(t *testing.T) {
 		}
 	}
 }
+
+// An entry of a version 1 lockfile without a version, also an alias without
+// one, cannot be identified: it is a gap of the analysis, as in version 3.
+func TestLockV1WithoutVersion(t *testing.T) {
+	g, err := project(t, map[string]string{
+		"package.json":      `{"name":"app","version":"1.0.0","dependencies":{"a":"^1","b":"npm:real@^1","c":"npm:@s/real@^1","d":"^1"}}`,
+		"package-lock.json": `{"name":"app","lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0"},"b":{"version":"npm:real"},"c":{"version":"npm:@s/real"},"d":{}}}`,
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs := g.Components(); len(cs) != 1 || cs[0].PURL != "pkg:npm/a@1.0.0" {
+		t.Errorf("components %v", cs)
+	}
+	if want := "package-lock.json: 3 entries without a version were not analysed: b, c, d"; len(g.Incomplete) != 1 || g.Incomplete[0] != want {
+		t.Errorf("incomplete %q, want %q", g.Incomplete, want)
+	}
+}
