@@ -2,8 +2,10 @@ package npm
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,236 +97,253 @@ func stripPeers(v string) string {
 	return v
 }
 
-func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, error) {
+// readPnpmLock reads the lockfile. pnpm 10+ writes two YAML documents: the
+// lockfile of pnpm itself and the project lockfile. All documents are merged;
+// the last one wins.
+func readPnpmLock(file string) (*pnpmLock, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	// pnpm 10+ writes two YAML documents: the lockfile of pnpm itself and the
-	// project lockfile. All documents are merged; the last one wins.
-	lf := pnpmLock{Importers: map[string]pnpmImporter{}, Packages: map[string]pnpmPkg{}, Snapshots: map[string]pnpmPkg{}}
+	lf := &pnpmLock{Importers: map[string]pnpmImporter{}, Overrides: map[string]string{}, Packages: map[string]pnpmPkg{}, Snapshots: map[string]pnpmPkg{}}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	for {
 		var doc pnpmLock
-		if err := dec.Decode(&doc); err != nil {
-			if err == io.EOF {
-				break
-			}
+		if err := dec.Decode(&doc); err == io.EOF {
+			break
+		} else if err != nil {
 			return nil, fmt.Errorf("pnpm-lock.yaml: %w", err)
 		}
 		if doc.LockfileVersion != nil {
 			lf.LockfileVersion = doc.LockfileVersion
 		}
-		for k, v := range doc.Importers {
-			lf.Importers[k] = v
-		}
-		for k, v := range doc.Overrides {
-			if lf.Overrides == nil {
-				lf.Overrides = map[string]string{}
-			}
-			lf.Overrides[k] = v
-		}
-		for k, v := range doc.Packages {
-			lf.Packages[k] = v
-		}
-		for k, v := range doc.Snapshots {
-			lf.Snapshots[k] = v
-		}
+		maps.Copy(lf.Importers, doc.Importers)
+		maps.Copy(lf.Overrides, doc.Overrides)
+		maps.Copy(lf.Packages, doc.Packages)
+		maps.Copy(lf.Snapshots, doc.Snapshots)
 		if len(doc.Dependencies)+len(doc.DevDependencies)+len(doc.OptionalDependencies) > 0 {
 			lf.pnpmImporter = doc.pnpmImporter
 		}
 	}
-	major := 5
-	if s := fmt.Sprint(lf.LockfileVersion); s != "" {
-		fmt.Sscanf(strings.Trim(s, "'"), "%d", &major)
+	if len(lf.Importers) == 0 { // a project without a workspace, before version 9
+		lf.Importers["."] = lf.pnpmImporter
 	}
-	g := model.NewGraph(rootComponent(m))
-	g.Inputs = []string{filepath.Base(file)}
+	return lf, nil
+}
 
-	// key for a dependency reference
-	keyOf := func(name, ver string) string {
-		if strings.HasPrefix(ver, "link:") || strings.HasPrefix(ver, "file:") {
-			return ""
-		}
-		if strings.HasPrefix(ver, "/") { // already a key (v5/v6 alias)
-			return ver
-		}
-		switch {
-		case major >= 9:
-			if strings.LastIndex(stripPeers(ver), "@") > 0 { // alias "real@1.0.0"
-				return ver
-			}
-			return name + "@" + ver
-		case major == 6:
-			return "/" + name + "@" + ver
-		default:
-			return "/" + name + "/" + ver
-		}
+// pnpmKeys builds and reads the package keys of one lockfile version:
+// "/a/1.0.0_peer@1.0.0" (5), "/a@1.0.0(peer@1.0.0)" (6) and
+// "a@1.0.0(peer@1.0.0)" (9).
+type pnpmKeys struct{ major int }
+
+func (lf *pnpmLock) keys() pnpmKeys {
+	major := 5
+	fmt.Sscanf(strings.Trim(fmt.Sprint(lf.LockfileVersion), "'"), "%d", &major)
+	return pnpmKeys{major}
+}
+
+// key returns the package key of a dependency reference, "" for a local
+// folder.
+func (v pnpmKeys) key(name, ver string) string {
+	switch {
+	case strings.HasPrefix(ver, "link:") || strings.HasPrefix(ver, "file:"):
+		return ""
+	case strings.HasPrefix(ver, "/"): // already a key (alias in version 5 and 6)
+		return ver
+	case v.major >= 9 && strings.LastIndex(stripPeers(ver), "@") > 0: // alias "real@1.0.0"
+		return ver
+	case v.major >= 9:
+		return name + "@" + ver
+	case v.major == 6:
+		return "/" + name + "@" + ver
 	}
-	parseKey := func(k string) (string, string) {
-		k = strings.TrimPrefix(k, "/")
-		k = stripPeers(k)
-		if major >= 6 {
-			i := strings.LastIndex(k, "@")
-			if i > 0 {
-				return k[:i], k[i+1:]
-			}
-		}
-		i := strings.LastIndex(k, "/")
-		if i > 0 {
-			return k[:i], k[i+1:]
-		}
+	return "/" + name + "/" + ver
+}
+
+// parse returns the name and version of a package key without its peers.
+func (v pnpmKeys) parse(k string) (name, ver string) {
+	k = stripPeers(strings.TrimPrefix(k, "/"))
+	i := -1
+	if v.major >= 6 {
+		i = strings.LastIndex(k, "@")
+	}
+	if i <= 0 {
+		i = strings.LastIndex(k, "/")
+	}
+	if i <= 0 {
 		return k, ""
 	}
-	pkgInfo := func(k string) (pnpmPkg, pnpmPkg) {
-		base := k
-		if major >= 9 {
-			base = stripPeers(k)
-		}
-		p := lf.Packages[base]
-		s, ok := lf.Snapshots[k]
-		if !ok {
-			s = lf.Packages[k]
-		}
-		return p, s
+	return k[:i], k[i+1:]
+}
+
+// pnpmGraph builds the graph from the importers of the lockfile (the project
+// and its workspace members) downwards.
+type pnpmGraph struct {
+	g    *model.Graph
+	lf   *pnpmLock
+	keys pnpmKeys
+	md   *missingDeps
+	ids  map[string]string // package key -> purl
+	q    []string          // package keys whose dependencies are not read yet
+}
+
+func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, error) {
+	lf, err := readPnpmLock(file)
+	if err != nil {
+		return nil, err
 	}
-	ids := map[string]string{}
-	node := func(k string) string {
-		if id, ok := ids[k]; ok {
-			return id
+	p := &pnpmGraph{g: model.NewGraph(rootComponent(m)), lf: lf, keys: lf.keys(), md: newMissing("pnpm-lock.yaml"), ids: map[string]string{}}
+	p.g.Inputs = []string{filepath.Base(file)}
+	p.checkImporter(m, includeDev)
+	for _, name := range sortedKeys(lf.Importers) {
+		imp := lf.Importers[name]
+		p.addDirect(imp.Dependencies, model.ScopeRuntime)
+		p.addDirect(imp.OptionalDependencies, model.ScopeOptional)
+		if includeDev {
+			p.addDirect(imp.DevDependencies, model.ScopeDev)
 		}
-		p, _ := pkgInfo(k)
-		name, ver := parseKey(k)
-		if p.Name != "" {
-			name = p.Name
-		}
-		if p.Version != "" {
-			ver = p.Version
-		}
-		c := npmComponent(name, ver)
-		c.Source = "pnpm-lock.yaml"
-		switch r := p.Resolution; {
-		case r.Tarball != "":
-			c.Resolved = r.Tarball
-		case r.Repo != "":
-			c.Resolved = "git+" + r.Repo + "#" + r.Commit
-		case r.Directory != "":
-			c.Resolved = "file:" + r.Directory
-		}
-		if p.Resolution.Integrity != "" {
-			c.Integrity = []string{p.Resolution.Integrity}
-		}
-		if p.Dev != nil && *p.Dev {
-			c.Scope = model.ScopeDev
-		}
-		id := addNode(g, c).PURL
-		ids[k] = id
-		return id
 	}
-	var q []string
-	importers := lf.Importers
-	if len(importers) == 0 {
-		importers = map[string]pnpmImporter{".": lf.pnpmImporter}
+	p.walk()
+	p.md.report(p.g)
+	p.g.PropagateScopes()
+	p.g.ComputeDepths()
+	return p.g, nil
+}
+
+// refs returns the references of a dependency in the lists of an importer.
+func (i pnpmImporter) refs(name string) []yaml.Node {
+	var out []yaml.Node
+	for _, l := range []map[string]yaml.Node{i.Dependencies, i.DevDependencies, i.OptionalDependencies} {
+		if r, ok := l[name]; ok {
+			out = append(out, r)
+		}
 	}
-	md := newMissing("pnpm-lock.yaml")
+	return out
+}
+
+// checkImporter compares package.json with the importer of the project. pnpm
+// writes the specifier of an override ("overrides" of package.json or
+// pnpm-workspace.yaml) and records the overrides in the lockfile, which keeps
+// it in sync.
+func (p *pnpmGraph) checkImporter(m *manifest, includeDev bool) {
+	root, ok := p.lf.Importers["."]
+	if !ok {
+		return
+	}
 	overridden := map[string]bool{}
-	for k := range lf.Overrides {
+	for k := range p.lf.Overrides {
 		overridden[overrideTarget(k)] = true
 	}
-	// package.json must agree with the project's importer
-	if root, ok := importers["."]; ok {
-		for _, l := range []map[string]string{m.Dependencies, devIf(m.DevDependencies, includeDev)} {
-			for _, n := range sortedKeys(l) {
-				ra, a := root.Dependencies[n]
-				rb, b := root.DevDependencies[n]
-				rc, c := root.OptionalDependencies[n]
-				_, opt := m.OptionalDependencies[n]
-				if !a && !b && !c && !opt {
-					md.add(n, l[n], "package.json")
-				}
-				for _, x := range []struct {
-					n  yaml.Node
-					ok bool
-				}{{ra, a}, {rb, b}, {rc, c}} {
-					// pnpm writes the specifier of an override ("overrides"
-					// of package.json or pnpm-workspace.yaml) and records the
-					// overrides in the lockfile, which keeps it in sync
-					if x.ok && !overridden[n] {
-						md.checkSpecifier(n, l[n], depSpecifier(x.n))
-					}
-				}
+	for _, l := range []map[string]string{m.Dependencies, devIf(m.DevDependencies, includeDev)} {
+		for _, n := range sortedKeys(l) {
+			refs := root.refs(n)
+			if _, optional := m.OptionalDependencies[n]; len(refs) == 0 && !optional {
+				p.md.add(n, l[n], "package.json")
+			}
+			if overridden[n] {
+				continue
+			}
+			for _, r := range refs {
+				p.md.checkSpecifier(n, l[n], depSpecifier(r))
 			}
 		}
 	}
-	for _, imp := range importers {
-		lists := []struct {
-			m map[string]yaml.Node
-			s model.Scope
-		}{{imp.Dependencies, model.ScopeRuntime}, {imp.OptionalDependencies, model.ScopeOptional}}
-		if includeDev {
-			lists = append(lists, struct {
-				m map[string]yaml.Node
-				s model.Scope
-			}{imp.DevDependencies, model.ScopeDev})
+}
+
+// addDirect adds the dependencies of an importer.
+func (p *pnpmGraph) addDirect(deps map[string]yaml.Node, s model.Scope) {
+	for _, name := range sortedKeys(deps) {
+		id := p.follow(name, depVersion(deps[name]), "package.json", s == model.ScopeOptional)
+		if id == "" {
+			continue
 		}
-		for _, l := range lists {
-			for name, ref := range l.m {
-				k := keyOf(name, depVersion(ref))
-				if k == "" {
-					continue
-				}
-				if !pnpmKnown(lf, k) {
-					if l.s != model.ScopeOptional {
-						md.add(name, depVersion(ref), "package.json")
-					}
-					continue
-				}
-				id := node(k)
-				g.Nodes[id].Scope = minScope(g.Nodes[id].Scope, l.s)
-				g.AddEdge(model.Edge{From: g.Root, To: id, Scope: l.s})
-				q = append(q, k)
-			}
-		}
+		n := p.g.Nodes[id]
+		n.Scope = minScope(n.Scope, s)
+		p.g.AddEdge(model.Edge{From: p.g.Root, To: id, Scope: s})
 	}
+}
+
+// walk adds the dependencies of the packages that were reached.
+func (p *pnpmGraph) walk() {
 	seen := map[string]bool{}
-	for len(q) > 0 {
-		k := q[0]
-		q = q[1:]
+	for ; len(p.q) > 0; p.q = p.q[1:] {
+		k := p.q[0]
 		if seen[k] {
 			continue
 		}
 		seen[k] = true
-		_, s := pkgInfo(k)
+		from, s := p.node(k), p.snapshot(k)
 		for i, deps := range []map[string]string{s.Dependencies, s.OptionalDependencies} {
-			for name, ver := range deps {
-				ck := keyOf(name, ver)
-				if ck == "" {
-					continue
+			for _, name := range sortedKeys(deps) {
+				if to := p.follow(name, deps[name], strings.TrimPrefix(from, "pkg:npm/"), i == 1); to != "" {
+					p.g.AddEdge(model.Edge{From: from, To: to})
 				}
-				if !pnpmKnown(lf, ck) {
-					if i == 0 {
-						md.add(name, ver, strings.TrimPrefix(node(k), "pkg:npm/"))
-					}
-					continue
-				}
-				g.AddEdge(model.Edge{From: node(k), To: node(ck)})
-				q = append(q, ck)
 			}
 		}
 	}
-	md.report(g)
-	g.PropagateScopes()
-	g.ComputeDepths()
-	return g, nil
 }
 
-func pnpmKnown(lf pnpmLock, k string) bool {
-	if _, ok := lf.Snapshots[k]; ok {
-		return true
+// follow returns the node of a dependency of the package by and queues it. It
+// returns "" for a local folder and for a dependency without an entry, which
+// is reported unless it is optional.
+func (p *pnpmGraph) follow(name, ver, by string, optional bool) string {
+	k := p.keys.key(name, ver)
+	if k == "" {
+		return ""
 	}
-	if _, ok := lf.Packages[k]; ok {
-		return true
+	if !p.known(k) {
+		if !optional {
+			p.md.add(name, ver, by)
+		}
+		return ""
 	}
-	_, ok := lf.Packages[stripPeers(k)]
-	return ok
+	p.q = append(p.q, k)
+	return p.node(k)
+}
+
+func (p *pnpmGraph) known(k string) bool {
+	_, snapshot := p.lf.Snapshots[k]
+	_, pkg := p.lf.Packages[k]
+	_, base := p.lf.Packages[stripPeers(k)]
+	return snapshot || pkg || base
+}
+
+// snapshot returns the entry that lists the dependencies of a package: the
+// one in "snapshots" (version 9) or in "packages".
+func (p *pnpmGraph) snapshot(k string) pnpmPkg {
+	if s, ok := p.lf.Snapshots[k]; ok {
+		return s
+	}
+	return p.lf.Packages[k]
+}
+
+// node returns the purl of a package key and adds its component.
+func (p *pnpmGraph) node(k string) string {
+	if id, ok := p.ids[k]; ok {
+		return id
+	}
+	base := k
+	if p.keys.major >= 9 {
+		base = stripPeers(k)
+	}
+	pkg := p.lf.Packages[base]
+	name, ver := p.keys.parse(k)
+	c := npmComponent(cmp.Or(pkg.Name, name), cmp.Or(pkg.Version, ver))
+	c.Source = "pnpm-lock.yaml"
+	switch r := pkg.Resolution; {
+	case r.Tarball != "":
+		c.Resolved = r.Tarball
+	case r.Repo != "":
+		c.Resolved = "git+" + r.Repo + "#" + r.Commit
+	case r.Directory != "":
+		c.Resolved = "file:" + r.Directory
+	}
+	if pkg.Resolution.Integrity != "" {
+		c.Integrity = []string{pkg.Resolution.Integrity}
+	}
+	if pkg.Dev != nil && *pkg.Dev {
+		c.Scope = model.ScopeDev
+	}
+	p.ids[k] = addNode(p.g, c).PURL
+	return p.ids[k]
 }

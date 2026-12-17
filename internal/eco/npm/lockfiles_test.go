@@ -426,3 +426,35 @@ func TestLockfileErrors(t *testing.T) {
 		}
 	}
 }
+
+// The package keys of the pnpm lockfile versions: what a reference becomes,
+// and which name and version a key has.
+func TestPNPMKeys(t *testing.T) {
+	for _, c := range []struct {
+		version        any
+		name, ref, key string
+		pkg, ver       string
+	}{
+		{5.4, "a", "1.0.0", "/a/1.0.0", "a", "1.0.0"},
+		{5.4, "@s/a", "1.0.0_c@2.0.0", "/@s/a/1.0.0_c@2.0.0", "@s/a", "1.0.0_c@2.0.0"},
+		{5.4, "alias", "/real/1.0.0", "/real/1.0.0", "real", "1.0.0"},
+		{"6.0", "a", "1.0.0", "/a@1.0.0", "a", "1.0.0"},
+		{"6.0", "@s/a", "1.0.0(c@2.0.0)", "/@s/a@1.0.0(c@2.0.0)", "@s/a", "1.0.0"},
+		{"'6.0'", "alias", "/@s/real@1.0.0", "/@s/real@1.0.0", "@s/real", "1.0.0"},
+		{"9.0", "a", "1.0.0(@s/c@2.0.0)", "a@1.0.0(@s/c@2.0.0)", "a", "1.0.0"},
+		{"9.0", "alias", "@s/real@1.0.0", "@s/real@1.0.0", "@s/real", "1.0.0"},
+		{"9.0", "git", "https://host/x/tar.gz/abc", "git@https://host/x/tar.gz/abc", "git", "https://host/x/tar.gz/abc"},
+		{"9.0", "a", "link:../a", "", "", ""},
+		{"6.0", "a", "file:../a", "", "", ""},
+		{nil, "a", "1.0.0", "/a/1.0.0", "a", "1.0.0"},
+	} {
+		v := (&pnpmLock{LockfileVersion: c.version}).keys()
+		k := v.key(c.name, c.ref)
+		if k != c.key {
+			t.Errorf("version %v: key of %s %s is %q, want %q", c.version, c.name, c.ref, k, c.key)
+		}
+		if n, ver := v.parse(k); n != c.pkg || ver != c.ver {
+			t.Errorf("version %v: %q is %q %q, want %q %q", c.version, k, n, ver, c.pkg, c.ver)
+		}
+	}
+}
