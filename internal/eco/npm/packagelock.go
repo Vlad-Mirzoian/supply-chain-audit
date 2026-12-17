@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -127,6 +128,22 @@ func prodScopes(starts []string, edges func(u string) []scopedEdge) map[string]r
 	return best
 }
 
+// requiredFrom returns every entry that a chain of dependencies reaches from
+// the start entries. npm ci installs the other entries too; they are analysed
+// and reported as extraneous.
+func requiredFrom(starts []string, next func(u string) []string) map[string]bool {
+	required := map[string]bool{}
+	for q := slices.Clone(starts); len(q) > 0; q = q[1:] {
+		for _, to := range next(q[0]) {
+			if !required[to] {
+				required[to] = true
+				q = append(q, to)
+			}
+		}
+	}
+	return required
+}
+
 type scopedEdge struct {
 	to    string
 	scope model.Scope
@@ -150,222 +167,202 @@ func checkScope(c *model.Component, flag model.Scope, r reached, ok bool, viaNam
 	c.Scope, c.LockScope, c.ScopeVia = r.scope, flag, viaName(r.via)
 }
 
+// lockV2 reads the "packages" map of a package-lock.json version 2 or 3. An
+// entry is named by its path: "" is the project, a path without node_modules
+// is a workspace member or a local package, and "node_modules/a" is an
+// installed package or a link to such a folder.
+type lockV2 struct {
+	g          *model.Graph
+	pk         map[string]lockPkg
+	includeDev bool
+	md         *missingDeps
+	derived    map[string]reached // path -> scope derived from the dependency lists
+	required   map[string]bool    // paths that some dependency list requires
+	ids        map[string]string  // path -> purl
+}
+
 func parseLockV2(g *model.Graph, pk map[string]lockPkg, m *manifest, includeDev bool, md *missingDeps) {
 	projectFromManifest(g, pk, m)
-	// links: node_modules/x -> workspace folder
-	links := map[string]string{}
-	for p, e := range pk {
-		if e.Link && e.Resolved != "" {
-			links[p] = e.Resolved
+	l := &lockV2{g: g, pk: pk, includeDev: includeDev, md: md, ids: map[string]string{}}
+	// the project and the workspace members are the start entries
+	starts := slices.DeleteFunc(sortedKeys(pk), func(p string) bool { return !l.isProject(p) })
+	l.derived = prodScopes(starts, l.prodEdges)
+	l.required = requiredFrom(starts, l.requires)
+	md.checkManifest(m, includeDev, l.locked)
+	l.checkLinks()
+	l.addNodes()
+	for _, p := range sortedKeys(pk) {
+		if l.isProject(p) { // the dependencies of a workspace member count as direct
+			l.addEdges(p, g.Root)
+		} else if id, ok := l.ids[p]; ok {
+			l.addEdges(p, id)
 		}
 	}
-	// resolve finds the lockfile path that a dependency of the package at
-	// path from resolves to (Node.js module resolution: from/node_modules/name,
-	// then the parent folders); a link resolves to its workspace folder.
-	// The folders are walked up one by one, so that a nested workspace
-	// such as apps/a/native finds apps/a/node_modules; inside node_modules the
-	// extra candidates (".../node_modules/@s/node_modules/x") never exist.
-	resolve := func(from, name string) (string, bool) {
-		dir := from
-		for {
-			cand := "node_modules/" + name
-			if dir != "" {
-				cand = dir + "/" + cand
-			}
-			if _, ok := pk[cand]; ok {
-				if t, ok := links[cand]; ok {
-					return t, true
-				}
-				return cand, true
-			}
-			if dir == "" {
-				return "", false
-			}
-			if i := strings.LastIndex(dir, "/"); i >= 0 {
-				dir = dir[:i]
-			} else {
-				dir = ""
-			}
-		}
+	attachExtraneous(g)
+}
+
+func (l *lockV2) isProject(p string) bool {
+	return p == "" || !strings.Contains(p, "node_modules/") && !l.pk[p].Link
+}
+
+// name is the package name of an entry: the folder name or, for an alias
+// ("npm:real@1.0.0"), the recorded name of the real package.
+func (l *lockV2) name(p string) string {
+	if n := l.pk[p].Name; n != "" {
+		return n
 	}
-	isProject := func(p string) bool {
-		e := pk[p]
-		return p == "" || !strings.Contains(p, "node_modules/") && !e.Link
+	return nameFromPath(p)
+}
+
+// label names an entry in a message.
+func (l *lockV2) label(p string) string {
+	if l.isProject(p) {
+		return "the project"
 	}
-	// scopes derived from the dependency lists; the project and the
-	// workspace members are the start nodes
-	starts := []string{""}
-	for p := range pk {
-		if p != "" && isProject(p) {
-			starts = append(starts, p)
+	return l.name(p) + "@" + l.pk[p].Version
+}
+
+// resolve finds the entry that a dependency of the package at path from
+// resolves to (Node.js module resolution: from/node_modules/name, then the
+// parent folders); a link resolves to its folder. The folders are walked up
+// one by one, so that a nested workspace such as apps/a/native finds
+// apps/a/node_modules; inside node_modules the extra candidates
+// (".../node_modules/@s/node_modules/x") never exist.
+func (l *lockV2) resolve(from, name string) (string, bool) {
+	for dir := from; ; {
+		p := "node_modules/" + name
+		if dir != "" {
+			p = dir + "/" + p
 		}
-	}
-	sort.Strings(starts)
-	derived := prodScopes(starts, func(u string) []scopedEdge {
-		e := pk[u]
-		var out []scopedEdge
-		add := func(m map[string]string, s model.Scope) {
-			names := make([]string, 0, len(m))
-			for n := range m {
-				names = append(names, n)
+		if e, ok := l.pk[p]; ok {
+			if e.Link && e.Resolved != "" {
+				p = e.Resolved
 			}
-			sort.Strings(names)
-			for _, n := range names {
-				if to, ok := resolve(u, n); ok {
-					out = append(out, scopedEdge{to, s})
-				}
-			}
+			return p, true
 		}
-		add(e.Dependencies, model.ScopeRuntime)
-		add(e.OptionalDependencies, model.ScopeOptional)
-		return out
-	})
-	viaName := func(p string) string {
-		if isProject(p) {
-			return "the project"
+		if dir == "" {
+			return "", false
 		}
-		e := pk[p]
-		name := nameFromPath(p)
-		if e.Name != "" {
-			name = e.Name
-		}
-		return name + "@" + e.Version
+		dir = dir[:max(strings.LastIndex(dir, "/"), 0)]
 	}
-	// entries that nothing requires, whatever the selected scopes: npm ci
-	// installs them anyway, so they are analysed and reported (extraneous)
-	required := map[string]bool{}
-	for q := append([]string{}, starts...); len(q) > 0; {
-		u := q[0]
-		q = q[1:]
-		e := pk[u]
-		lists := []map[string]string{e.Dependencies, e.OptionalDependencies, e.PeerDependencies}
-		if isProject(u) {
-			lists = append(lists, e.DevDependencies)
-		}
-		for _, l := range lists {
-			for n := range l {
-				if to, ok := resolve(u, n); ok && !required[to] {
-					required[to] = true
-					q = append(q, to)
-				}
+}
+
+// prodEdges lists the dependencies that decide the scope of an entry.
+func (l *lockV2) prodEdges(p string) []scopedEdge {
+	var out []scopedEdge
+	add := func(deps map[string]string, s model.Scope) {
+		for _, n := range sortedKeys(deps) {
+			if to, ok := l.resolve(p, n); ok {
+				out = append(out, scopedEdge{to, s})
 			}
 		}
 	}
-	// package.json must agree with the lockfile: a dependency it declares
-	// that the lockfile does not resolve is not analysed
-	for _, l := range []map[string]string{m.Dependencies, devIf(m.DevDependencies, includeDev)} {
-		for _, n := range sortedKeys(l) {
-			if _, ok := m.OptionalDependencies[n]; ok {
-				continue
-			}
-			if _, ok := resolve("", n); !ok {
-				md.add(n, l[n], "package.json")
+	add(l.pk[p].Dependencies, model.ScopeRuntime)
+	add(l.pk[p].OptionalDependencies, model.ScopeOptional)
+	return out
+}
+
+// requires lists the entries that an entry needs in any scope.
+func (l *lockV2) requires(p string) []string {
+	e := l.pk[p]
+	lists := []map[string]string{e.Dependencies, e.OptionalDependencies, e.PeerDependencies}
+	if l.isProject(p) {
+		lists = append(lists, e.DevDependencies)
+	}
+	var out []string
+	for _, deps := range lists {
+		for n := range deps {
+			if to, ok := l.resolve(p, n); ok {
+				out = append(out, to)
 			}
 		}
 	}
-	// every direct dependency must be locked inside the range of package.json
-	for _, l := range []map[string]string{m.Dependencies, m.OptionalDependencies, devIf(m.DevDependencies, includeDev)} {
-		for _, n := range sortedKeys(l) {
-			p, ok := resolve("", n)
-			if e, entry := pk[p]; ok && entry && !e.Link && strings.Contains(p, "node_modules/") && e.Version != "" {
-				md.checkRange(n, l[n], e.Version)
-			}
-		}
+	return out
+}
+
+// locked returns the version of a direct dependency of the project.
+func (l *lockV2) locked(name string) (string, bool) {
+	p, ok := l.resolve("", name)
+	if e := l.pk[p]; !e.Link && strings.Contains(p, "node_modules/") {
+		return e.Version, ok
 	}
-	// a link entry must point to a folder entry of the same lockfile (a
-	// workspace or a local package) of the same name; otherwise the
-	// dependency is satisfied by code that the lockfile does not describe
-	for _, p := range sortedKeys2(pk) {
-		e := pk[p]
+	return "", ok
+}
+
+// checkLinks checks that a link points to a folder entry of the same lockfile
+// (a workspace or a local package) of the same name; otherwise the dependency
+// is satisfied by code that the lockfile does not describe.
+func (l *lockV2) checkLinks() {
+	for p, e := range l.pk {
 		if !e.Link {
 			continue
 		}
-		t, ok := pk[e.Resolved]
+		t, ok := l.pk[e.Resolved]
 		switch {
 		case e.Resolved == "" || !ok:
-			md.badLink(p, e.Resolved, "")
+			l.md.badLink(p, e.Resolved, "")
 		case t.Name != "" && t.Name != nameFromPath(p):
-			md.badLink(p, e.Resolved, t.Name)
+			l.md.badLink(p, e.Resolved, t.Name)
 		}
 	}
-	idOf := map[string]string{} // lock path -> purl
+}
+
+// addNodes adds the installed packages of the selected scopes.
+func (l *lockV2) addNodes() {
 	var noVersion []string
-	for p, e := range pk {
-		if p == "" || e.Link || !strings.Contains(p, "node_modules/") {
+	for _, p := range sortedKeys(l.pk) {
+		e := l.pk[p]
+		if e.Link || !strings.Contains(p, "node_modules/") {
 			continue
 		}
-		name := nameFromPath(p)
-		if e.Name != "" { // npm alias "npm:real@1.0.0"
-			name = e.Name
-		}
+		r, ok := l.derived[p]
 		if e.Version == "" {
-			if r, ok := derived[p]; includeDev || scopeOf(e).Production() || ok && r.scope.Production() {
+			if l.includeDev || scopeOf(e).Production() || ok && r.scope.Production() {
 				noVersion = append(noVersion, p)
 			}
 			continue
 		}
-		c := npmComponent(name, e.Version)
-		r, ok := derived[p]
-		checkScope(c, scopeOf(e), r, ok, viaName)
-		if !includeDev && !c.Scope.Production() {
+		c := npmComponent(l.name(p), e.Version)
+		checkScope(c, scopeOf(e), r, ok, l.label)
+		if !l.includeDev && !c.Scope.Production() {
 			continue
 		}
-		c.Extraneous = !required[p]
-		c.Resolved = e.Resolved
+		c.Extraneous = !l.required[p]
+		c.Resolved, c.Source = e.Resolved, "package-lock.json"
 		if e.Integrity != "" {
 			c.Integrity = []string{e.Integrity}
 		}
-		c.Source = "package-lock.json"
 		c.Licenses = licenseList(e.License)
-		node := addNode(g, c)
-		if model.ScopeRank(c.Scope) < model.ScopeRank(node.Scope) {
-			node.Scope = c.Scope
-		}
-		idOf[p] = node.PURL
+		l.ids[p] = addScoped(l.g, c).PURL
 	}
-	reportNoVersion(g, md.file, noVersion)
-	addEdges := func(fromPath, fromID string, e lockPkg, isProject bool) {
-		type dl struct {
-			m        map[string]string
-			s        model.Scope
-			required bool // must have a lockfile entry
-		}
-		lists := []dl{{e.Dependencies, model.ScopeRuntime, true}, {e.OptionalDependencies, model.ScopeOptional, false}, {e.PeerDependencies, model.ScopeRuntime, false}}
-		if isProject && includeDev {
-			lists = append(lists, dl{e.DevDependencies, model.ScopeDev, true})
-		}
-		for _, l := range lists {
-			for name, rng := range l.m {
-				p, ok := resolve(fromPath, name)
-				if !ok {
-					// the project's own list is package.json, checked above
-					if _, opt := e.OptionalDependencies[name]; l.required && !opt && fromPath != "" {
-						md.add(name, rng, viaName(fromPath))
-					}
-					continue
+	reportNoVersion(l.g, l.md.file, noVersion)
+}
+
+// addEdges adds the dependencies of the entry at path p to the node id. Its
+// regular dependencies must have an entry; those of the project itself are
+// the list of package.json, which checkManifest compares.
+func (l *lockV2) addEdges(p, id string) {
+	e := l.pk[p]
+	add := func(deps map[string]string, s model.Scope, mustExist bool) {
+		for _, n := range sortedKeys(deps) {
+			to, ok := l.resolve(p, n)
+			if !ok {
+				if _, optional := e.OptionalDependencies[n]; mustExist && !optional && p != "" {
+					l.md.add(n, deps[n], l.label(p))
 				}
-				to, ok := idOf[p]
-				if !ok || g.Nodes[to] == nil {
-					continue
-				}
-				g.AddEdge(model.Edge{From: fromID, To: to, Range: rng, Scope: l.s})
+				continue
+			}
+			if to, ok := l.ids[to]; ok {
+				l.g.AddEdge(model.Edge{From: id, To: to, Range: deps[n], Scope: s})
 			}
 		}
 	}
-	for p, e := range pk {
-		switch {
-		case p == "":
-			addEdges("", g.Root, e, true)
-		case !strings.Contains(p, "node_modules/") && !e.Link:
-			// workspace member: its dependencies count as direct dependencies
-			addEdges(p, g.Root, e, true)
-		default:
-			if id, ok := idOf[p]; ok {
-				addEdges(p, id, e, false)
-			}
-		}
+	add(e.Dependencies, model.ScopeRuntime, true)
+	add(e.OptionalDependencies, model.ScopeOptional, false)
+	add(e.PeerDependencies, model.ScopeRuntime, false)
+	if l.includeDev && l.isProject(p) {
+		add(e.DevDependencies, model.ScopeDev, true)
 	}
-	attachExtraneous(g)
 }
 
 // reportNoVersion names the lockfile entries that cannot be identified: npm
@@ -665,16 +662,6 @@ func projectFromManifest(g *model.Graph, pk map[string]lockPkg, m *manifest) {
 	if len(diff) > 0 {
 		g.Notes = append(g.Notes, "the root entry of package-lock.json lists other dependencies than package.json, which was used (as by npm): "+strings.Join(diff, " "))
 	}
-}
-
-// sortedKeys2 returns the paths of a package-lock packages map in order.
-func sortedKeys2(m map[string]lockPkg) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 func licenseList(v any) []string {

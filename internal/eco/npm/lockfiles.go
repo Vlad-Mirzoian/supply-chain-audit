@@ -5,6 +5,7 @@ package npm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,6 +116,14 @@ func addNode(g *model.Graph, c *model.Component) *model.Component {
 	return n
 }
 
+// addScoped adds a lockfile entry whose scope is known; the strongest scope of
+// the copies is the scope of the component.
+func addScoped(g *model.Graph, c *model.Component) *model.Component {
+	n := addNode(g, c)
+	n.Scope = minScope(n.Scope, c.Scope)
+	return n
+}
+
 // betterSource orders the download locations of merged copies: a recorded
 // location beats none, one outside the registry beats the registry, and the
 // text order decides between equals.
@@ -203,6 +212,29 @@ func (md *missingDeps) add(name, rng, from string) {
 	md.seen[name+"@"+rng+" (required by "+from+")"] = true
 }
 
+// checkManifest compares package.json with the lockfile: every dependency that
+// it declares must be locked, optional ones excepted, and inside the declared
+// range. locked returns the version that the lockfile gives the project for a
+// name; an empty version (a link, a folder) is not compared.
+func (md *missingDeps) checkManifest(m *manifest, includeDev bool, locked func(name string) (version string, ok bool)) {
+	dev := devIf(m.DevDependencies, includeDev)
+	for _, l := range []map[string]string{m.Dependencies, dev} {
+		for _, n := range sortedKeys(l) {
+			_, optional := m.OptionalDependencies[n]
+			if _, ok := locked(n); !ok && !optional {
+				md.add(n, l[n], "package.json")
+			}
+		}
+	}
+	for _, l := range []map[string]string{m.Dependencies, m.OptionalDependencies, dev} {
+		for _, n := range sortedKeys(l) {
+			if v, ok := locked(n); ok && v != "" {
+				md.checkRange(n, l[n], v)
+			}
+		}
+	}
+}
+
 // checkRange records a direct dependency whose locked version is outside the
 // SemVer range of package.json. Tags, aliases, git, file, link and workspace
 // references, URLs and GitHub shorthands are not ranges and are not checked.
@@ -272,14 +304,10 @@ func (md *missingDeps) report(g *model.Graph) {
 	}
 }
 
-// sortedKeys returns the keys of a dependency list in order.
-func sortedKeys(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+// sortedKeys returns the keys of a map in order. The parsers read the maps of
+// a lockfile in this order, so that every run gives the same graph.
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
 }
 
 func minScope(a, b model.Scope) model.Scope {
