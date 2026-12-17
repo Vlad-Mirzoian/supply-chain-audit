@@ -1,6 +1,7 @@
 package vuln
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -78,23 +79,7 @@ func parseVEXTime(s, what string) (time.Time, error) {
 // not_affected statement gives no reason or an unknown justification label;
 // and when a timestamp cannot be read.
 func LoadVEX(paths []string) ([]Statement, error) {
-	type product struct {
-		ID          string `json:"@id"`
-		Identifiers struct {
-			PURL string `json:"purl"`
-		} `json:"identifiers"`
-	}
-	ref := func(p product) string {
-		if p.Identifiers.PURL != "" {
-			return p.Identifiers.PURL
-		}
-		return p.ID
-	}
 	var out []Statement
-	add := func(st Statement) {
-		st.Seq = len(out)
-		out = append(out, st)
-	}
 	for _, p := range paths {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -104,148 +89,201 @@ func LoadVEX(paths []string) ([]Statement, error) {
 		if err := json.Unmarshal(b, &probe); err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
+		load := loadCycloneDXVEX
 		if _, ok := probe["statements"]; ok {
-			var doc struct {
-				Timestamp  string `json:"timestamp"`
-				Statements []struct {
-					Vulnerability struct {
-						Name    string   `json:"name"`
-						ID      string   `json:"@id"`
-						Aliases []string `json:"aliases"`
-					} `json:"vulnerability"`
-					Products []struct {
-						product
-						Subcomponents []product `json:"subcomponents"`
-					} `json:"products"`
-					Status        string `json:"status"`
-					Justification string `json:"justification"`
-					Impact        string `json:"impact_statement"`
-					Timestamp     string `json:"timestamp"`
-				} `json:"statements"`
-			}
-			if err := json.Unmarshal(b, &doc); err != nil {
-				return nil, fmt.Errorf("%s: %w", p, err)
-			}
-			docTime, err := parseVEXTime(doc.Timestamp, p)
-			if err != nil {
-				return nil, err
-			}
-			for i, s := range doc.Statements {
-				st := Statement{Vulnerability: s.Vulnerability.Name, Aliases: s.Vulnerability.Aliases,
-					Status: s.Status, Justification: s.Justification, Source: p, Time: docTime}
-				if st.Vulnerability == "" {
-					st.Vulnerability = s.Vulnerability.ID
-				}
-				where := fmt.Sprintf("%s: statement %d (%s)", p, i+1, st.Vulnerability)
-				if st.Vulnerability == "" && len(st.Aliases) == 0 {
-					return nil, fmt.Errorf("%s names no vulnerability", where)
-				}
-				if s.Timestamp != "" {
-					if st.Time, err = parseVEXTime(s.Timestamp, where); err != nil {
-						return nil, err
-					}
-				}
-				switch {
-				case s.Status == "":
-					return nil, fmt.Errorf("%s has no status", where)
-				case !vexStatuses[s.Status]:
-					return nil, fmt.Errorf("%s has unknown status %q (want not_affected, affected, fixed or under_investigation)", where, s.Status)
-				}
-				if s.Status == "not_affected" {
-					if s.Justification == "" && strings.TrimSpace(s.Impact) == "" {
-						return nil, fmt.Errorf("%s: not_affected needs a justification or an impact_statement", where)
-					}
-					if s.Justification != "" && !openVEXJustifications[s.Justification] {
-						return nil, fmt.Errorf("%s has unknown justification %q", where, s.Justification)
-					}
-				}
-				if st.Justification == "" {
-					st.Justification = s.Impact
-				}
-				for _, pr := range s.Products {
-					st.Products = append(st.Products, ref(pr.product))
-					for _, sc := range pr.Subcomponents {
-						st.Subcomponents = append(st.Subcomponents, ref(sc))
-					}
-				}
-				if len(st.Products) == 0 {
-					return nil, fmt.Errorf("%s names no product", where)
-				}
-				add(st)
-			}
-			continue
+			load = loadOpenVEX
 		}
-		// CycloneDX VEX
-		var cdx struct {
-			Metadata struct {
-				Timestamp string `json:"timestamp"`
-			} `json:"metadata"`
-			Vulnerabilities []struct {
-				ID       string `json:"id"`
-				Updated  string `json:"updated"`
-				Analysis *struct {
-					State         string `json:"state"`
-					Justification string `json:"justification"`
-					Detail        string `json:"detail"`
-					LastUpdated   string `json:"lastUpdated"`
-				} `json:"analysis"`
-				Affects []struct {
-					Ref string `json:"ref"`
-				} `json:"affects"`
-			} `json:"vulnerabilities"`
-		}
-		if err := json.Unmarshal(b, &cdx); err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
-		}
-		docTime, err := parseVEXTime(cdx.Metadata.Timestamp, p)
+		sts, err := load(b, p)
 		if err != nil {
 			return nil, err
 		}
-		for _, v := range cdx.Vulnerabilities {
-			where := fmt.Sprintf("%s: vulnerability %s", p, v.ID)
-			// a vulnerability without an analysis (as listed by a scanner
-			// in a BOM) states nothing about exploitability
-			if v.Analysis == nil {
-				continue
-			}
-			a := v.Analysis
-			status, ok := cdxStates[a.State]
-			if !ok {
-				if a.State == "" {
-					return nil, fmt.Errorf("%s: analysis has no state", where)
-				}
-				return nil, fmt.Errorf("%s has unknown analysis state %q", where, a.State)
-			}
-			st := Statement{Vulnerability: v.ID, Status: status, Justification: a.Justification, Source: p, Time: docTime}
-			if a.Justification != "" && !cdxJustifications[a.Justification] {
-				return nil, fmt.Errorf("%s has unknown justification %q", where, a.Justification)
-			}
-			switch {
-			case a.State == "false_positive" && st.Justification == "":
-				st.Justification = "false_positive"
-			case a.State == "not_affected" && st.Justification == "":
-				if strings.TrimSpace(a.Detail) == "" {
-					return nil, fmt.Errorf("%s: not_affected needs a justification or a detail", where)
-				}
-				st.Justification = a.Detail
-			}
-			for _, t := range []string{v.Updated, a.LastUpdated} {
-				if t != "" {
-					if st.Time, err = parseVEXTime(t, where); err != nil {
-						return nil, err
-					}
-				}
-			}
-			for _, af := range v.Affects {
-				st.Products = append(st.Products, af.Ref)
-			}
-			if len(st.Products) == 0 {
-				return nil, fmt.Errorf("%s has no affects", where)
-			}
-			add(st)
-		}
+		out = append(out, sts...)
+	}
+	for i := range out {
+		out[i].Seq = i
 	}
 	return out, nil
+}
+
+type openVEXDoc struct {
+	Timestamp  string             `json:"timestamp"`
+	Statements []openVEXStatement `json:"statements"`
+}
+
+type openVEXStatement struct {
+	Vulnerability struct {
+		Name    string   `json:"name"`
+		ID      string   `json:"@id"`
+		Aliases []string `json:"aliases"`
+	} `json:"vulnerability"`
+	Products []struct {
+		openVEXProduct
+		Subcomponents []openVEXProduct `json:"subcomponents"`
+	} `json:"products"`
+	Status        string `json:"status"`
+	Justification string `json:"justification"`
+	Impact        string `json:"impact_statement"`
+	Timestamp     string `json:"timestamp"`
+}
+
+type openVEXProduct struct {
+	ID          string `json:"@id"`
+	Identifiers struct {
+		PURL string `json:"purl"`
+	} `json:"identifiers"`
+}
+
+func (p openVEXProduct) ref() string {
+	return cmp.Or(p.Identifiers.PURL, p.ID)
+}
+
+func loadOpenVEX(b []byte, file string) ([]Statement, error) {
+	var doc openVEXDoc
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	docTime, err := parseVEXTime(doc.Timestamp, file)
+	if err != nil {
+		return nil, err
+	}
+	var out []Statement
+	for i, s := range doc.Statements {
+		st := Statement{Vulnerability: cmp.Or(s.Vulnerability.Name, s.Vulnerability.ID), Aliases: s.Vulnerability.Aliases,
+			Status: s.Status, Justification: cmp.Or(s.Justification, s.Impact), Source: file, Time: docTime}
+		where := fmt.Sprintf("%s: statement %d (%s)", file, i+1, st.Vulnerability)
+		if st.Vulnerability == "" && len(st.Aliases) == 0 {
+			return nil, fmt.Errorf("%s names no vulnerability", where)
+		}
+		if st.Time, err = latestTime(docTime, where, s.Timestamp); err != nil {
+			return nil, err
+		}
+		if err := s.checkStatus(where); err != nil {
+			return nil, err
+		}
+		for _, p := range s.Products {
+			st.Products = append(st.Products, p.ref())
+			for _, sc := range p.Subcomponents {
+				st.Subcomponents = append(st.Subcomponents, sc.ref())
+			}
+		}
+		if len(st.Products) == 0 {
+			return nil, fmt.Errorf("%s names no product", where)
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// checkStatus checks the status and the reason of a not_affected statement.
+func (s openVEXStatement) checkStatus(where string) error {
+	switch {
+	case s.Status == "":
+		return fmt.Errorf("%s has no status", where)
+	case !vexStatuses[s.Status]:
+		return fmt.Errorf("%s has unknown status %q (want not_affected, affected, fixed or under_investigation)", where, s.Status)
+	case s.Status != "not_affected":
+		return nil
+	case s.Justification == "" && strings.TrimSpace(s.Impact) == "":
+		return fmt.Errorf("%s: not_affected needs a justification or an impact_statement", where)
+	case s.Justification != "" && !openVEXJustifications[s.Justification]:
+		return fmt.Errorf("%s has unknown justification %q", where, s.Justification)
+	}
+	return nil
+}
+
+// latestTime returns the time of a statement: the last of the given times
+// that is set, else the time of the document.
+func latestTime(doc time.Time, where string, times ...string) (time.Time, error) {
+	for _, s := range times {
+		if s == "" {
+			continue
+		}
+		t, err := parseVEXTime(s, where)
+		if err != nil {
+			return t, err
+		}
+		doc = t
+	}
+	return doc, nil
+}
+
+type cdxVEXDoc struct {
+	Metadata struct {
+		Timestamp string `json:"timestamp"`
+	} `json:"metadata"`
+	Vulnerabilities []struct {
+		ID       string       `json:"id"`
+		Updated  string       `json:"updated"`
+		Analysis *cdxAnalysis `json:"analysis"`
+		Affects  []struct {
+			Ref string `json:"ref"`
+		} `json:"affects"`
+	} `json:"vulnerabilities"`
+}
+
+type cdxAnalysis struct {
+	State         string `json:"state"`
+	Justification string `json:"justification"`
+	Detail        string `json:"detail"`
+	LastUpdated   string `json:"lastUpdated"`
+}
+
+func loadCycloneDXVEX(b []byte, file string) ([]Statement, error) {
+	var doc cdxVEXDoc
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	docTime, err := parseVEXTime(doc.Metadata.Timestamp, file)
+	if err != nil {
+		return nil, err
+	}
+	var out []Statement
+	for _, v := range doc.Vulnerabilities {
+		// a vulnerability without an analysis (as listed by a scanner in a
+		// BOM) states nothing about exploitability
+		if v.Analysis == nil {
+			continue
+		}
+		where := fmt.Sprintf("%s: vulnerability %s", file, v.ID)
+		st := Statement{Vulnerability: v.ID, Source: file}
+		if st.Status, st.Justification, err = v.Analysis.status(where); err != nil {
+			return nil, err
+		}
+		if st.Time, err = latestTime(docTime, where, v.Updated, v.Analysis.LastUpdated); err != nil {
+			return nil, err
+		}
+		for _, a := range v.Affects {
+			st.Products = append(st.Products, a.Ref)
+		}
+		if len(st.Products) == 0 {
+			return nil, fmt.Errorf("%s has no affects", where)
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// status translates the analysis state into an OpenVEX status and returns the
+// reason with it.
+func (a cdxAnalysis) status(where string) (status, justification string, err error) {
+	status, ok := cdxStates[a.State]
+	switch {
+	case a.State == "":
+		return "", "", fmt.Errorf("%s: analysis has no state", where)
+	case !ok:
+		return "", "", fmt.Errorf("%s has unknown analysis state %q", where, a.State)
+	case a.Justification != "" && !cdxJustifications[a.Justification]:
+		return "", "", fmt.Errorf("%s has unknown justification %q", where, a.Justification)
+	case a.Justification != "":
+		return status, a.Justification, nil
+	case a.State == "false_positive":
+		return status, "false_positive", nil
+	case a.State == "not_affected" && strings.TrimSpace(a.Detail) == "":
+		return "", "", fmt.Errorf("%s: not_affected needs a justification or a detail", where)
+	case a.State == "not_affected":
+		return status, a.Detail, nil
+	}
+	return status, "", nil
 }
 
 func stripQualifiers(p string) string {
