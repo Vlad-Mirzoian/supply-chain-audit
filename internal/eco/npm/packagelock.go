@@ -51,10 +51,14 @@ type packageLock struct {
 // of a production package: npm installs it in production (unless optional
 // packages are omitted), so it is optional, not dev.
 func scopeOf(p lockPkg) model.Scope {
+	return flagScope(p.Dev, p.Optional || p.DevOptional)
+}
+
+func flagScope(dev, optional bool) model.Scope {
 	switch {
-	case p.Dev:
+	case dev:
 		return model.ScopeDev
-	case p.Optional || p.DevOptional:
+	case optional:
 		return model.ScopeOptional
 	}
 	return model.ScopeRuntime
@@ -417,142 +421,142 @@ func attachExtraneous(g *model.Graph) {
 	}
 }
 
+// lockV1 reads the nested "dependencies" objects of a package-lock.json
+// version 1. They form a tree of package instances; an instance is named by
+// its path ("a/b" is b nested inside a, "a/@s/c" is @s/c nested inside a).
+// Scoped names contain a slash themselves, so every instance records the path
+// of its parent.
+type lockV1 struct {
+	g          *model.Graph
+	m          *manifest
+	includeDev bool
+	md         *missingDeps
+	inst       map[string]instance
+	derived    map[string]reached // path -> scope derived from package.json
+	required   map[string]bool    // paths that some dependency list requires
+	ids        map[string]string  // path -> purl
+}
+
+type instance struct {
+	lockV1Dep
+	name   string
+	parent string // "" for the top level
+}
+
 func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, includeDev bool, md *missingDeps) {
-	// the nested "dependencies" objects form a tree of package instances;
-	// an instance is named by its path ("a/b" = b nested inside a,
-	// "a/@s/c" = @s/c nested inside a); since scoped names contain a slash
-	// themselves, every instance records the path of its parent
-	type scopeNode struct {
-		deps   map[string]lockV1Dep
-		parent *scopeNode
-		paths  map[string]string // name -> instance path
-	}
-	type instance struct {
-		name   string
-		d      lockV1Dep
-		parent string // "" for the top level
-	}
-	inst := map[string]instance{}
-	reqs := map[string][]scopedEdge{}   // instance -> instances it requires
-	unresolved := map[string][]string{} // instance -> required names without an entry
-	var build func(sn *scopeNode, parent string)
-	build = func(sn *scopeNode, parent string) {
-		for name, d := range sn.deps {
-			p := name
-			if parent != "" {
-				p = parent + "/" + name
-			}
-			sn.paths[name] = p
-			inst[p] = instance{name, d, parent}
-		}
-		for name, d := range sn.deps {
-			p := sn.paths[name]
-			child := &scopeNode{deps: d.Dependencies, parent: sn, paths: map[string]string{}}
-			build(child, p)
-			reqNames := make([]string, 0, len(d.Requires))
-			for req := range d.Requires {
-				reqNames = append(reqNames, req)
-			}
-			sort.Strings(reqNames)
-			for _, req := range reqNames {
-				found := false
-				for s := child; s != nil; s = s.parent {
-					if to, ok := s.paths[req]; ok {
-						reqs[p] = append(reqs[p], scopedEdge{to, model.ScopeRuntime})
-						found = true
-						break
-					}
-				}
-				if !found {
-					unresolved[p] = append(unresolved[p], req)
-				}
-			}
-		}
-	}
-	root := &scopeNode{deps: deps, paths: map[string]string{}}
-	build(root, "")
-	// scopes derived from the manifest: "" is the project
-	derived := prodScopes([]string{""}, func(u string) []scopedEdge {
-		if u != "" {
-			return reqs[u]
-		}
-		var out []scopedEdge
-		for _, l := range []struct {
-			m map[string]string
-			s model.Scope
-		}{{m.Dependencies, model.ScopeRuntime}, {m.OptionalDependencies, model.ScopeOptional}} {
-			names := make([]string, 0, len(l.m))
-			for n := range l.m {
-				names = append(names, n)
-			}
-			sort.Strings(names)
-			for _, n := range names {
-				if p, ok := root.paths[n]; ok {
-					out = append(out, scopedEdge{p, l.s})
-				}
-			}
-		}
-		return out
+	l := &lockV1{g: g, m: m, includeDev: includeDev, md: md, inst: map[string]instance{}, ids: map[string]string{}}
+	l.addInstances(deps, "")
+	l.derived = prodScopes([]string{""}, l.prodEdges)
+	l.required = requiredFrom([]string{""}, l.requires)
+	l.addNodes()
+	l.addEdges()
+	attachExtraneous(g)
+	md.checkManifest(m, includeDev, func(name string) (string, bool) {
+		d, ok := deps[name]
+		return d.Version, ok
 	})
-	viaName := func(p string) string {
-		if p == "" {
-			return "the project"
-		}
-		return inst[p].name + "@" + inst[p].d.Version
+}
+
+func (l *lockV1) addInstances(deps map[string]lockV1Dep, parent string) {
+	for name, d := range deps {
+		p := joinPath(parent, name)
+		l.inst[p] = instance{d, name, parent}
+		l.addInstances(d.Dependencies, p)
 	}
-	// instances that nothing requires (extraneous), whatever the selected
-	// scopes; npm ci installs them anyway
-	required := map[string]bool{}
-	{
-		var q []string
-		for _, l := range []map[string]string{m.Dependencies, m.OptionalDependencies, m.DevDependencies} {
-			for n := range l {
-				if p, ok := root.paths[n]; ok && !required[p] {
-					required[p] = true
-					q = append(q, p)
-				}
+}
+
+func joinPath(parent, name string) string {
+	if parent == "" {
+		return name
+	}
+	return parent + "/" + name
+}
+
+// resolve finds the instance that a dependency of the instance from resolves
+// to: one nested inside it, else one next to it or to one of its parents. The
+// project ("") has the top level.
+func (l *lockV1) resolve(from, name string) (string, bool) {
+	for {
+		p := joinPath(from, name)
+		if _, ok := l.inst[p]; ok || from == "" {
+			return p, ok
+		}
+		from = l.inst[from].parent
+	}
+}
+
+// prodEdges lists the dependencies that decide the scope of an instance; "" is
+// the project with the lists of package.json.
+func (l *lockV1) prodEdges(p string) []scopedEdge {
+	var out []scopedEdge
+	add := func(deps map[string]string, s model.Scope) {
+		for _, n := range sortedKeys(deps) {
+			if to, ok := l.resolve(p, n); ok {
+				out = append(out, scopedEdge{to, s})
 			}
 		}
-		for len(q) > 0 {
-			u := q[0]
-			q = q[1:]
-			for _, e := range reqs[u] {
-				if !required[e.to] {
-					required[e.to] = true
-					q = append(q, e.to)
-				}
+	}
+	if p == "" {
+		add(l.m.Dependencies, model.ScopeRuntime)
+		add(l.m.OptionalDependencies, model.ScopeOptional)
+	} else {
+		add(l.inst[p].Requires, model.ScopeRuntime)
+	}
+	return out
+}
+
+// requires lists the instances that an instance needs in any scope.
+func (l *lockV1) requires(p string) []string {
+	lists := []map[string]string{l.inst[p].Requires}
+	if p == "" {
+		lists = []map[string]string{l.m.Dependencies, l.m.OptionalDependencies, l.m.DevDependencies}
+	}
+	var out []string
+	for _, deps := range lists {
+		for n := range deps {
+			if to, ok := l.resolve(p, n); ok {
+				out = append(out, to)
 			}
 		}
 	}
-	ids := map[string]string{}   // instance path -> purl
+	return out
+}
+
+// label names an instance in a message.
+func (l *lockV1) label(p string) string {
+	if p == "" {
+		return "the project"
+	}
+	return l.inst[p].name + "@" + l.inst[p].Version
+}
+
+// identity is the name and version of an instance; an alias ("npm:real@1.0.0")
+// is the real package.
+func (i instance) identity() (name, version string) {
+	real, alias := strings.CutPrefix(i.Version, "npm:")
+	if !alias {
+		return i.name, i.Version
+	}
+	if at := strings.LastIndex(real, "@"); at > 0 {
+		return real[:at], real[at+1:]
+	}
+	return real, ""
+}
+
+// addNodes adds the instances of the selected scopes.
+func (l *lockV1) addNodes() {
+	hasDeps := len(l.m.Dependencies)+len(l.m.OptionalDependencies)+len(l.m.DevDependencies) > 0
 	skipped := map[string]bool{} // instances outside the selected scopes
 	var noVersion []string
-	paths := make([]string, 0, len(inst))
-	for p := range inst {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	for _, p := range paths {
-		name, d := inst[p].name, inst[p].d
-		version := d.Version
-		if real, ok := strings.CutPrefix(version, "npm:"); ok { // alias
-			name, version = real, ""
-			if at := strings.LastIndex(real, "@"); at > 0 {
-				name, version = real[:at], real[at+1:]
-			}
-		}
+	for _, p := range sortedKeys(l.inst) {
+		d := l.inst[p]
+		name, version := d.identity()
 		c := npmComponent(name, version)
-		flag := model.ScopeRuntime
-		if d.Dev {
-			flag = model.ScopeDev
-		} else if d.Optional {
-			flag = model.ScopeOptional
-		}
-		r, ok := derived[p]
-		checkScope(c, flag, r, ok, viaName)
+		r, ok := l.derived[p]
+		checkScope(c, flagScope(d.Dev, d.Optional), r, ok, l.label)
 		// the instances inside a skipped development package are skipped too
 		// (paths sort before the paths nested in them, so the parent is done)
-		if !includeDev && !c.Scope.Production() || skipped[inst[p].parent] {
+		if !l.includeDev && !c.Scope.Production() || skipped[d.parent] {
 			skipped[p] = true
 			continue
 		}
@@ -560,7 +564,7 @@ func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, include
 			noVersion = append(noVersion, p)
 			continue
 		}
-		c.Extraneous = !required[p] && len(m.Dependencies)+len(m.OptionalDependencies)+len(m.DevDependencies) > 0
+		c.Extraneous = hasDeps && !l.required[p]
 		c.Resolved, c.Source = d.Resolved, "package-lock.json"
 		if c.Resolved == "" && sourceSpec(d.Version) {
 			c.Resolved = d.Version
@@ -568,60 +572,39 @@ func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, include
 		if d.Integrity != "" {
 			c.Integrity = []string{d.Integrity}
 		}
-		node := addNode(g, c)
-		if model.ScopeRank(c.Scope) < model.ScopeRank(node.Scope) {
-			node.Scope = c.Scope
-		}
-		ids[p] = node.PURL
+		l.ids[p] = addScoped(l.g, c).PURL
 	}
-	reportNoVersion(g, md.file, noVersion)
-	for _, p := range paths {
-		from, ok := ids[p]
-		if !ok {
-			continue
-		}
-		// v1 "requires" does not tell optional dependencies apart; npm 6
-		// writes them for every platform (flagged "optional"), so a required
-		// name without an entry means that the lockfile is out of sync
-		for _, req := range unresolved[p] {
-			md.add(req, inst[p].d.Requires[req], viaName(p))
-		}
-		for _, e := range reqs[p] {
-			if to, ok := ids[e.to]; ok {
-				g.AddEdge(model.Edge{From: from, To: to, Range: inst[p].d.Requires[inst[e.to].name]})
+	reportNoVersion(l.g, l.md.file, noVersion)
+}
+
+// addEdges adds the dependencies of the instances and of the project. Version
+// 1 does not tell optional dependencies apart in "requires"; npm 6 writes them
+// for every platform (flagged "optional"), so a required name without an entry
+// means that the lockfile is out of sync.
+func (l *lockV1) addEdges() {
+	for _, p := range sortedKeys(l.ids) {
+		deps := l.inst[p].Requires
+		for _, n := range sortedKeys(deps) {
+			if _, ok := l.resolve(p, n); !ok {
+				l.md.add(n, deps[n], l.label(p))
 			}
 		}
+		l.link(p, l.ids[p], deps, "")
 	}
-	link := func(deps map[string]string, s model.Scope) {
-		for name, rng := range deps {
-			if p, ok := root.paths[name]; ok {
-				if id, ok := ids[p]; ok {
-					g.AddEdge(model.Edge{From: g.Root, To: id, Range: rng, Scope: s})
-				}
-			}
-		}
+	l.link("", l.g.Root, l.m.Dependencies, model.ScopeRuntime)
+	l.link("", l.g.Root, l.m.OptionalDependencies, model.ScopeOptional)
+	if l.includeDev {
+		l.link("", l.g.Root, l.m.DevDependencies, model.ScopeDev)
 	}
-	link(m.Dependencies, model.ScopeRuntime)
-	link(m.OptionalDependencies, model.ScopeOptional)
-	if includeDev {
-		link(m.DevDependencies, model.ScopeDev)
-	}
-	attachExtraneous(g)
-	for _, l := range []map[string]string{m.Dependencies, devIf(m.DevDependencies, includeDev)} {
-		for _, n := range sortedKeys(l) {
-			if _, opt := m.OptionalDependencies[n]; opt {
-				continue
-			}
-			if _, ok := root.paths[n]; !ok {
-				md.add(n, l[n], "package.json")
-			}
-		}
-	}
-	for _, l := range []map[string]string{m.Dependencies, m.OptionalDependencies, devIf(m.DevDependencies, includeDev)} {
-		for _, n := range sortedKeys(l) {
-			if d, ok := deps[n]; ok && d.Version != "" {
-				md.checkRange(n, l[n], d.Version)
-			}
+}
+
+// link adds the edges from the node id, the instance at path p, to the
+// instances that its dependencies resolve to.
+func (l *lockV1) link(p, id string, deps map[string]string, s model.Scope) {
+	for _, n := range sortedKeys(deps) {
+		to, _ := l.resolve(p, n)
+		if to, ok := l.ids[to]; ok {
+			l.g.AddEdge(model.Edge{From: id, To: to, Range: deps[n], Scope: s})
 		}
 	}
 }
