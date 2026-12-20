@@ -1,0 +1,174 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/maven"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/policy"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/report"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/risk"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/vuln"
+)
+
+// mavenWorld is a fake Maven Central with deps.dev and empty vulnerability
+// databases. poms maps g:a:v to the body of its POM, released the release
+// dates of g:a by version; failing lists paths that answer with HTTP 403.
+type mavenWorld struct {
+	poms     map[string]string
+	released map[string]map[string]string
+	failing  []string
+}
+
+func (w mavenWorld) start(t *testing.T) {
+	t.Helper()
+	mux := http.NewServeMux()
+	answer := func(path string, v any) {
+		mux.HandleFunc(path, func(rw http.ResponseWriter, _ *http.Request) { json.NewEncoder(rw).Encode(v) })
+	}
+	answer("/epss", map[string]any{"data": []any{}})
+	answer("/kev", map[string]any{"vulnerabilities": []any{}})
+	mux.HandleFunc("/osv/querybatch", func(rw http.ResponseWriter, r *http.Request) {
+		var req struct{ Queries []any }
+		json.NewDecoder(r.Body).Decode(&req)
+		res := make([]map[string]any, len(req.Queries))
+		for i := range res {
+			res[i] = map[string]any{"vulns": []any{}}
+		}
+		json.NewEncoder(rw).Encode(map[string]any{"results": res})
+	})
+	for name, versions := range w.released {
+		var vs []map[string]any
+		for v, d := range versions {
+			vs = append(vs, map[string]any{"versionKey": map[string]string{"version": v}, "publishedAt": d + "T00:00:00Z"})
+		}
+		answer("/depsdev/systems/maven/packages/"+name, map[string]any{"versions": vs})
+	}
+	list := map[string][]string{}
+	for gav, body := range w.poms {
+		f := strings.Split(gav, ":")
+		dir := "/central/" + strings.ReplaceAll(f[0], ".", "/") + "/" + f[1]
+		list[dir] = append(list[dir], "<version>"+f[2]+"</version>")
+		pom := fmt.Sprintf("<project><groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version>%s</project>", f[0], f[1], f[2], body)
+		mux.HandleFunc(dir+"/"+f[2]+"/"+f[1]+"-"+f[2]+".pom", func(rw http.ResponseWriter, _ *http.Request) { fmt.Fprint(rw, pom) })
+	}
+	for dir, vs := range list {
+		mux.HandleFunc(dir+"/maven-metadata.xml", func(rw http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(rw, "<metadata><versioning><versions>"+strings.Join(vs, "")+"</versions></versioning></metadata>")
+		})
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		for _, p := range w.failing {
+			if strings.Contains(r.URL.Path, p) {
+				http.Error(rw, "forbidden", http.StatusForbidden)
+				return
+			}
+		}
+		mux.ServeHTTP(rw, r)
+	}))
+	old := []string{maven.Central, risk.DepsDev, vuln.API, vuln.EPSSURL, vuln.KEVURL}
+	maven.Central, risk.DepsDev, vuln.API, vuln.EPSSURL, vuln.KEVURL = srv.URL+"/central", srv.URL+"/depsdev", srv.URL+"/osv", srv.URL+"/epss", srv.URL+"/kev"
+	t.Cleanup(func() {
+		srv.Close()
+		maven.Central, risk.DepsDev, vuln.API, vuln.EPSSURL, vuln.KEVURL = old[0], old[1], old[2], old[3], old[4]
+	})
+}
+
+func mvnDeps(gavs ...string) string {
+	var b strings.Builder
+	for _, gav := range gavs {
+		f := strings.Split(gav, ":")
+		fmt.Fprintf(&b, "<dependency><groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version></dependency>", f[0], f[1], f[2])
+	}
+	return "<dependencies>" + b.String() + "</dependencies>"
+}
+
+// scanMaven scans a project whose pom.xml has the given body on 1 December
+// 2026 with the built-in policy, extended by pol.
+func scanMaven(t *testing.T, body, pol string) *report.Report {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{"pom.xml": "<project><groupId>com.acme</groupId><artifactId>app</artifactId><version>1.0-SNAPSHOT</version>" + body + "</project>",
+		"policy.yaml": "extends: builtin\n" + pol}
+	for name, s := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := policy.Load(filepath.Join(dir, "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, _, err := Scan(context.Background(), Options{Dir: dir, Net: netx.New("", false), Policy: p,
+		Now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+func component(t *testing.T, rep *report.Report, name string) *model.Component {
+	t.Helper()
+	for _, c := range rep.Components {
+		if c.FullName() == name {
+			return c
+		}
+	}
+	t.Fatalf("no component %s", name)
+	return nil
+}
+
+// An internal artifact that Maven Central has blocks the build, unless the
+// POM declares the organisation's repository.
+func TestScanMavenDependencyConfusion(t *testing.T) {
+	mavenWorld{poms: map[string]string{"com.acme.core:billing:1.0": "", "org.x:lib:1.0": ""}}.start(t)
+	const pol = "internal:\n  scopes: [com.acme]\n  registry: https://nexus.acme.example/maven/\n"
+	body := mvnDeps("com.acme.core:billing:1.0", "org.x:lib:1.0")
+	rep := scanMaven(t, body, pol)
+	if len(rep.Findings) != 1 || rep.Findings[0].ID != "SSCA-DEP-CONFUSION" || rep.Findings[0].Component != "pkg:maven/com.acme.core/billing@1.0" || rep.Decision.ExitCode != 1 {
+		t.Errorf("exit %d, findings %+v", rep.Decision.ExitCode, rep.Findings)
+	}
+	const repo = "<repositories><repository><url>https://nexus.acme.example/maven</url></repository></repositories>"
+	if rep := scanMaven(t, repo+body, pol); len(rep.Findings) != 0 || rep.Decision.ExitCode != 0 {
+		t.Errorf("internal repository declared: exit %d, findings %+v", rep.Decision.ExitCode, rep.Findings)
+	}
+	if rep := scanMaven(t, body, ""); len(rep.Findings) != 0 {
+		t.Errorf("no internal packages in the policy: %+v", rep.Findings)
+	}
+}
+
+// Versions that the POMs do not fix: the policy can make them an incomplete
+// analysis. The project's own SNAPSHOT version is not one of them.
+func TestScanMavenFloatingVersions(t *testing.T) {
+	mavenWorld{poms: map[string]string{"org.x:lib:1.0": mvnDeps("org.x:deep:[1.0,2.0)"), "org.x:deep:1.0": "", "org.x:deep:1.4": "",
+		"org.x:snap:2.0-SNAPSHOT": "", "org.x:exact:1.0": ""}}.start(t)
+	const fail = "thresholds:\n  unpinned_dependencies: fail\n"
+	body := mvnDeps("org.x:lib:1.0", "org.x:snap:2.0-SNAPSHOT", "org.x:exact:[1.0]")
+	rep := scanMaven(t, body, "")
+	if len(rep.Incomplete) != 0 || rep.Decision.ExitCode != 0 {
+		t.Errorf("default (warn): exit %d, incomplete %v", rep.Decision.ExitCode, rep.Incomplete)
+	}
+	if got, want := FloatingText(Floating(rep.Components)), "2 Maven dependency versions are not fixed in the POMs (org.x:deep [1.0,2.0), org.x:snap 2.0-SNAPSHOT)"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if v := component(t, rep, "org.x:deep").Version; v != "1.4" {
+		t.Errorf("deep %s", v)
+	}
+	rep = scanMaven(t, body, fail)
+	if rep.Decision.ExitCode != 2 || len(rep.Incomplete) != 1 || !strings.Contains(rep.Incomplete[0], "org.x:deep [1.0,2.0)") || !strings.Contains(rep.Incomplete[0], "unpinned_dependencies: fail") {
+		t.Errorf("fail: exit %d, incomplete %v", rep.Decision.ExitCode, rep.Incomplete)
+	}
+	if rep := scanMaven(t, mvnDeps("org.x:exact:1.0"), fail); rep.Decision.ExitCode != 0 || len(rep.Incomplete) != 0 {
+		t.Errorf("exact versions: exit %d, incomplete %v", rep.Decision.ExitCode, rep.Incomplete)
+	}
+}

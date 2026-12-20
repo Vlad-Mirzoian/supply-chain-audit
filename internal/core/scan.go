@@ -186,9 +186,13 @@ func (s *scan) describeInput() {
 	// PyPI dependencies without a lockfile are a valid input, but their
 	// versions are resolved at this run and their hashes are not pinned; the
 	// policy can make that an incomplete analysis (npm without a lockfile
-	// always is one)
+	// always is one). The same holds for Maven versions that the POMs leave
+	// open.
 	if s.Policy.Thresholds.UnpinnedDependencies != "fail" {
 		return
+	}
+	if f := Floating(s.comps); len(f) > 0 {
+		s.incomplete = append(s.incomplete, FloatingText(f)+", so each build chooses them (thresholds.unpinned_dependencies: fail)")
 	}
 	if n := Unlocked(s.g.Inputs, s.comps)[model.PyPI]; n > 0 {
 		verb := "versions are"

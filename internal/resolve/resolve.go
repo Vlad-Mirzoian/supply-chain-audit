@@ -118,7 +118,9 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 				}
 			}
 			selected[name] = appendUnique(selected[name], v)
-			node := addResolved(g, src.Component(name, v), scope)
+			c := src.Component(name, v)
+			c.Declared = d.Range
+			node := addResolved(g, c, scope)
 			g.AddEdge(model.Edge{From: it.parent, To: node.PURL, Range: d.Range, Scope: scope})
 			key := node.PURL + "[" + strings.Join(d.Extras, ",") + "]"
 			if es, ok := expanded[key]; ok && scopeRank(scope) >= scopeRank(es) {

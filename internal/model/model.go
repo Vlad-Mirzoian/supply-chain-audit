@@ -90,6 +90,9 @@ type Component struct {
 	// its order, up to the one that the POM was read from (Maven has no
 	// lockfile that records a download URL). Empty when no POM was read.
 	Sources []string `json:"-"`
+	// Declared is the version or range in the project files or in the
+	// metadata of a package that selected the version (resolved graphs only).
+	Declared string `json:"-"`
 	// HashCheck is the outcome of the M3 comparison of Integrity with the
 	// registry (integrity.Hash* values).
 	HashCheck string   `json:"hash_check,omitempty"`

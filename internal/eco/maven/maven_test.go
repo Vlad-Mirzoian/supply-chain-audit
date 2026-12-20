@@ -584,3 +584,43 @@ func TestSources(t *testing.T) {
 		}
 	}
 }
+
+// Which declared versions leave the choice to the build.
+func TestFloating(t *testing.T) {
+	for v, want := range map[string]bool{
+		"1.0": false, "[1.0]": false, "33.0.0-jre": false, "1.0-RC1": false, "": false,
+		"[1.0,2.0)": true, "(,1.5]": true, "[1.0,)": true, "LATEST": true, "RELEASE": true, "2.0-SNAPSHOT": true, "[2.0-SNAPSHOT]": true,
+	} {
+		if got := Floating(v); got != want {
+			t.Errorf("%q: floating = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// The version that a range selected stays floating when another module names
+// the same version exactly; the SNAPSHOT versions of the project's modules
+// do not count, because the modules are not components.
+func TestFloatingInReactor(t *testing.T) {
+	central(t)
+	for _, order := range [][2]string{{"1.5", "[1.0,2.0)"}, {"[1.0,2.0)", "1.5"}} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "pom.xml"), `<project><groupId>com.acme</groupId><artifactId>root</artifactId><version>1-SNAPSHOT</version>
+<packaging>pom</packaging><modules><module>one</module><module>two</module></modules></project>`)
+		for i, name := range []string{"one", "two"} {
+			ds := []string{dep("org.example", "ranged", order[i], "")}
+			if name == "two" {
+				ds = append(ds, dep("com.acme", "one", "1-SNAPSHOT", ""))
+			}
+			writeFile(t, filepath.Join(dir, name, "pom.xml"), pom("com.acme", name, "1-SNAPSHOT", deps(ds...)))
+		}
+		var got []string
+		for _, c := range load(t, dir, false).Components() {
+			if Floating(c.Declared) {
+				got = append(got, c.FullName()+"@"+c.Version)
+			}
+		}
+		if strings.Join(got, " ") != "org.example:ranged@1.5" {
+			t.Errorf("modules %v: floating %v", order, got)
+		}
+	}
+}

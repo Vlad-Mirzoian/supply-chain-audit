@@ -321,6 +321,9 @@ func mergeGraph(dst, src *model.Graph) {
 			if rank(c.Scope) < rank(old.Scope) {
 				old.Scope = c.Scope
 			}
+			if Floating(c.Declared) {
+				old.Declared = c.Declared // one module fixes the version, another does not
+			}
 			for _, ev := range c.Evicted {
 				if !contains(old.Evicted, ev) {
 					old.Evicted = append(old.Evicted, ev)
@@ -469,7 +472,19 @@ func (s *source) Deps(ctx context.Context, name, version string, _ []string) ([]
 
 func (s *source) Satisfies(v, r string) bool { return Satisfies(v, r) }
 
-func (s *source) Pinned(r string) (string, bool) {
+// Floating reports whether a declared version does not fix what a build gets:
+// a range, LATEST, RELEASE or a SNAPSHOT (a new build can replace it).
+func Floating(declared string) bool {
+	if strings.TrimSpace(declared) == "" {
+		return false
+	}
+	v, ok := pinned(declared)
+	return !ok || v == "LATEST" || v == "RELEASE" || strings.HasSuffix(strings.ToUpper(v), "-SNAPSHOT")
+}
+
+func (s *source) Pinned(r string) (string, bool) { return pinned(r) }
+
+func pinned(r string) (string, bool) {
 	r = strings.TrimSpace(r)
 	if r != "" && !strings.ContainsAny(r, "[(,") {
 		return r, true

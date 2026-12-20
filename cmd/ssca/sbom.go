@@ -147,9 +147,10 @@ func cmdSBOM(args []string) int {
 // manifests without a lockfile (core.Unlocked). Without a lockfile npm
 // marks the graph incomplete; PyPI does not (a requirements file is a valid
 // input) unless the policy sets thresholds.unpinned_dependencies: fail, so
-// for PyPI this warning is otherwise the only hint. Maven has no lockfile
-// and is not named. consequence is added for the command (sbom: the SBOM
-// records only registry hashes).
+// for PyPI this warning is otherwise the only hint. Maven has no lockfile;
+// its versions that the POMs do not fix are named (core.Floating).
+// consequence is added for the command (sbom: the SBOM records only
+// registry hashes).
 func unlockedWarnings(inputs []string, comps []*model.Component, consequence string) []string {
 	unpinned := core.Unlocked(inputs, comps)
 	advice := map[string]string{
@@ -165,6 +166,9 @@ func unlockedWarnings(inputs []string, comps []*model.Component, consequence str
 				"installation gets%s; pin versions and hashes with a lockfile (%s)",
 				label[eco], count(unpinned[eco], "package version is", "package versions are"), consequence, advice[eco]))
 		}
+	}
+	if f := core.Floating(comps); len(f) > 0 {
+		out = append(out, core.FloatingText(f)+": Maven chooses a range, LATEST, RELEASE or a SNAPSHOT anew at each build, so it can differ from what is analysed here; declare exact release versions")
 	}
 	return out
 }

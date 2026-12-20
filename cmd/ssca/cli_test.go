@@ -243,7 +243,8 @@ func TestCacheCommand(t *testing.T) {
 // sbom, graph and scan warn when the npm or PyPI dependencies come without a
 // lockfile: their hashes are not pinned and the versions not pinned exactly
 // are resolved at the run. A lockfile, or a requirements file that pins every
-// hash, gives no warning; Maven, which has no lockfile, gives none either.
+// hash, gives no warning. Maven has no lockfile: only the versions that the
+// POMs do not fix are named.
 func TestUnlockedWarnings(t *testing.T) {
 	mk := func(inputs []string, comps ...*model.Component) *model.Graph {
 		g := model.NewGraph(model.NewComponent(model.PyPI, "", "app", "1.0"))
@@ -273,6 +274,12 @@ func TestUnlockedWarnings(t *testing.T) {
 		if w := warn(g); len(w) != 0 {
 			t.Errorf("%s: unexpected warning %v", name, w)
 		}
+	}
+	floating := model.NewComponent(model.Maven, "org.x", "ranged", "1.5")
+	floating.Declared = "[1.0,2.0)"
+	if w := warn(mk([]string{"pom.xml"}, mvn, floating)); len(w) != 1 ||
+		!strings.HasPrefix(w[0], "1 Maven dependency version is not fixed in the POMs (org.x:ranged [1.0,2.0)): ") || !strings.HasSuffix(w[0], "declare exact release versions") {
+		t.Errorf("Maven range: %v", w)
 	}
 }
 
