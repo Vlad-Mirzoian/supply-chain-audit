@@ -29,7 +29,7 @@ const (
 )
 
 // Version of the suite, set at build time with -ldflags.
-var Version = "1.2.2"
+var Version = "1.3.0"
 
 type global struct {
 	cacheDir string

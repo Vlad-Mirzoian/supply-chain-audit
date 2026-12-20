@@ -122,8 +122,13 @@ PyPI the warning is the only sign, unless the policy of `scan` sets
 `thresholds.unpinned_dependencies: fail`, which makes it an incomplete analysis
 as well. A lockfile pins both (`uv lock`, `poetry lock`,
 `pip-compile --generate-hashes`, `npm install --package-lock-only`); a
-requirements file that pins every package with `--hash` counts as locked. Maven
-has no lockfile and is not named.
+requirements file that pins every package with `--hash` counts as locked.
+
+Maven has no lockfile, but an exact version in a POM always gives the same
+artifact. The same commands name the Maven dependencies, transitive ones
+included, whose version the POMs leave open: a range (`[1.0,2.0)`), `LATEST`,
+`RELEASE` or a `-SNAPSHOT`. `unpinned_dependencies: fail` makes them an
+incomplete analysis too. The modules of the project itself do not count.
 
 `--now T` (RFC 3339) is the creation time of the SBOMs instead of the time of
 the run. The serial number of the CycloneDX document and the namespace of the
@@ -351,6 +356,25 @@ Central, so each one outside Central is an integrity finding of the project
 the internal registry; one over plain HTTP is critical in every case, and ssca
 itself does not download from it.
 
+**Internal packages (dependency confusion).** The policy names the packages of
+the organisation and the registry that they must come from:
+
+    internal:
+      scopes: ["@acme", com.acme]        # npm scope, Maven groupId
+      names: [acme-utils, "net.other:lib"]
+      registry: https://nexus.acme.example/
+
+A Maven groupId covers the groups below it (`com.acme.core:billing`), but not
+`com.acmeother`. A package that comes from elsewhere is
+`SSCA-DEP-CONFUSION` (critical). For npm the lockfile says where a package is
+downloaded from. For Maven the finding means that a repository known to ssca,
+usually Maven Central, has an artifact with the internal name, and that no POM of
+the project declares `internal.registry`: Maven asks the declared repositories
+first, so with the declaration the artifact comes from there. Repositories and
+mirrors of `settings.xml` are not part of the project and ssca does not see them;
+if the organisation sets its repository only there, declare it in the POM as
+well or add an exception.
+
 **Sigstore.** npm provenance and PEP 740 attestations are verified against the
 Sigstore trusted root. An online run gets the root through TUF and saves a copy
 in the data snapshot. If TUF is unavailable the copy is not used: signatures
@@ -419,7 +443,8 @@ could otherwise hide vulnerabilities silently.
 
 Registry metadata (deps.dev, the npm registry and download counts, PyPI) gives
 the release history, publishers, maintainers, install scripts, attestations
-and new dependencies of each component. From these the suite computes
+and new dependencies of each component; for Maven the POMs on Maven Central
+give the dependencies and a relocation. From these the suite computes
 malicious-package indicators (e.g. publisher changed, install script added,
 provenance regression, young new dependency, dependency confusion) that enter
 the composite risk score. Metadata that could not be read for some components
@@ -427,6 +452,20 @@ makes the analysis incomplete, with one reason per source, and
 `meta.unavailable` per component. Without the release history of deps.dev, the
 history and the previous version come from the npm registry or the PyPI Simple
 API.
+
+A *young new dependency* is one that the previous version of the package did not
+have and that was first published less than `cooldown_days` (default 7) before the
+release that adds it. For Maven the compile and runtime dependencies that are not
+optional are compared, parent POMs and BOMs included; dependencies with the same
+groupId are skipped, because projects publish a new module together with the
+release that needs it. If a POM of the previous version cannot be read, the
+analysis is incomplete. *Deprecated* is the notice of the npm registry or, for
+Maven, a POM that relocates the artifact to other coordinates: the old name gets no
+further releases.
+
+Maven Central has no install scripts, no publisher in its API and no provenance,
+so these indicators do not exist for Maven, and ssca has no dictionary of popular
+Maven names for the typosquatting check. PGP signatures are not verified.
 
 A typosquat match is dismissed for an established package: first release at
 least two years before the evaluation time, at least five releases, spread over
@@ -556,7 +595,9 @@ attestations are verified, also against `--provenance` on the command line
 from manifests without a lockfile (versions resolved at the run, no hashes
 pinned by the project; see [sbom](#sbom)): `warn` (default) only warns on
 standard error, `fail` makes the analysis incomplete (exit code 2 under
-`incomplete_analysis: fail`), as npm without a lockfile always is.
+`incomplete_analysis: fail`), as npm without a lockfile always is. It also
+decides about Maven versions that the POMs do not fix (ranges, `LATEST`,
+`RELEASE`, snapshots).
 
 Other keys: risk weights and thresholds, `registries` (mirrors),
 `internal.registry`, `trusted_builders`, `dev_heuristics`, `vex:` (relative

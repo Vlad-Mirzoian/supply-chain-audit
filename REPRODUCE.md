@@ -5,8 +5,13 @@ Chains* (Section 4) is based on 84 stored ssca runs. All data they use (advisori
 KEV, the Sigstore trusted root) was collected on one day, 25 November 2026, into one *data snapshot*, which was
 then sealed. Each run can be repeated **offline** on that snapshot and gives the same result as in the thesis.
 The thesis used ssca 1.0.5 to 1.2.0; a later version may change a run on purpose, and `expected.json` then
-lists the change under `known_differences` of that run (since ssca 1.2.2: in `c3/npm` a release built on a
-GitLab.com runner is no longer reported as built by an untrusted builder).
+lists the change under `known_differences` of that run:
+
+- since ssca 1.2.2, in `c3/npm` a release built on a GitLab.com runner is no longer reported as built by an untrusted
+  builder;
+- since ssca 1.3.0, the 19 runs of Maven projects also read the previous versions of the packages, which the snapshot
+  does not contain. They need a [supplement](#the-supplement-for-ssca-130); their results are the same, only the ID
+  of the data snapshot differs.
 
 This folder contains what is needed to repeat them:
 
@@ -83,7 +88,7 @@ issue in this repository. Its SHA-256, which `replay.py` checks:
 The snapshot is sealed (`ssca cache seal`, seal `sha256:186cb252091b7c7047a4acb21ec9007e`): an offline run on it
 stops with exit code 4 if any file was changed.
 
-**4. Replay.** Put the archive into a directory and run:
+**4. Replay.** Put the archive (for ssca 1.3.0 or later also the supplement) into a directory and run:
 
     python3 reproduce/replay.py --ssca ./ssca --snapshots snapshots/ --work work/
 
@@ -92,6 +97,22 @@ also be repeated by hand with the command, working directory and snapshot given 
 
     SSCA_CACHE=snapshots/ssca-snapshot-2026-11-25 ssca scan --offline --now=2026-11-25T00:00:00Z --out out corpus/a/NodeGoat
     python3 reproduce/check.py a/NodeGoat out/report.json
+
+### The supplement for ssca 1.3.0
+
+Since 1.3.0 ssca compares the dependencies of a Maven release with those of its previous version. The thesis used
+earlier versions, and the snapshot of 25 November 2026 has no POMs of previous versions. They were downloaded later:
+
+| Archive | Downloaded | Content | SHA-256 |
+|---|---|---|---|
+| ssca-snapshot-2026-11-25-maven.tar.gz (3.7 MB) | 20 December 2026 | 1 409 POMs of Maven Central, 1 answer of deps.dev | `91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c` |
+
+Maven Central does not change a published POM: by their `Last-Modified` dates all 1 409 files were there before the
+snapshot (the newest is of 18 October 2026). Of the deps.dev answer only the date of the first release is used. The
+archive is available on request, like the snapshot, and is never mixed with it: `replay.py` joins the two in a third
+directory, `ssca-snapshot-2026-11-25+maven` (hard links, seal `sha256:e3a2ceb3a0dc74ec38a7cdfb43978b8e`), and uses it only for
+the Maven runs with ssca 1.3.0 or later. To repeat the results of the thesis with the version that it used, the
+supplement is not needed.
 
 ## Other tools and analysis
 

@@ -1,7 +1,8 @@
 {
  "description": "Expected results of every stored ssca run of the thesis, Section 4. Run each command in cwd with SSCA_CACHE pointing at the extracted snapshot; reproduce/check.py compares a report.json with the entry. known_differences lists the changes that a later version of ssca makes on purpose.",
  "snapshots_sha256": {
-  "ssca-snapshot-2026-11-25.tar.gz": "cb643ef42ed3ca03407ab7aa86060342a6243a1548ab2ff968aa1ac5f25978e9"
+  "ssca-snapshot-2026-11-25.tar.gz": "cb643ef42ed3ca03407ab7aa86060342a6243a1548ab2ff968aa1ac5f25978e9",
+  "ssca-snapshot-2026-11-25-maven.tar.gz": "91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c"
  },
  "runs": [
   {
@@ -68,7 +69,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:cf3a688261d5650e4d55d52412f3a856"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:b8d208419cdc94fa61115ede90ff74c5"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "a/clients",
@@ -125,7 +136,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:0605b31e1832d819d8a401a234e12460"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:a29105c0bc08871c628f681d3c8fd2d0"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "a/excalidraw",
@@ -423,7 +444,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:3c2a1cd3b2d3a52ad006edcf371bbf7e"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:d22d4c36439f88daff6b722616e8cff2"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "a/strapi",
@@ -550,7 +581,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:ed6e8c1b33df1b86872eb8675885730c"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:7227a313b72350814bcffeb8cb445822"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/clients",
@@ -609,7 +650,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:69f83513737edb29151199289ef1d377"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:c5faeff0b61c57ffa3944c859281c4c4"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/excalidraw",
@@ -916,7 +967,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:37ee8710f4e301028e3abd92aa6cbaac"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:df4ffa11600b0e4731f49e7d698143eb"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/strapi",
@@ -1077,7 +1138,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:4fb65ae0e38849dbc270a682155cf776"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:d5344e12025c45fa114e385d628a3c83"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-1-direct",
@@ -1109,7 +1180,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:fa1ea5303bcf391d7240e077e946059e"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:428c8621fe09b936eb49ff81eb9f8f0f"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-10-deep",
@@ -1141,7 +1222,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:595eb140380deab5c78e45f35789ce79"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:f9692ebb12f1601ab6132600284169c6"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-2-transitive",
@@ -1173,7 +1264,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:41640f21713d9015a249081257f48c6b"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:f7b96845014778226f56e52de6f8e7e5"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-3-parent-managed",
@@ -1205,7 +1306,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:7607e9a3398230d9efac8fc82b047d82"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:428ac0dc3888ac6724f952adb0a20d47"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-4-property-override",
@@ -1231,7 +1342,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:2479f912b5c8e8d747044d65f78063a2"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:7b0eaf87a7a08440b5b3d80a7b9532a9"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-5-depmgmt-override",
@@ -1257,7 +1378,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:edec1227dd639224aa7225fd404d8dbd"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:d7e0555ce69ec219b5d956ab0ecfceb4"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-6-exclusion",
@@ -1283,7 +1414,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:7bd68258e0467493f9b9f3d7107d8e88"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:4338acf6443d42a6d1e990aeb0bdc02e"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-7-nearest-wins",
@@ -1309,7 +1450,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:2968995e8490511d5eaf2b0a1b0eacb2"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:82e7fe3404d720ddf33664c5474146ae"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-8-test-scope",
@@ -1335,7 +1486,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:c5edc79816830fc2c1c249c3ac39527f"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:1e83ce85c24ea0c4564d1febeee30183"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/l4s-9-bom-import",
@@ -1367,7 +1528,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:ed75bb40efdb6a2d04a06145c8d706b6"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:e4130363f65288e104c0e9119e5b2e85"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "b/nodejs-goof",
@@ -1651,7 +1822,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:2bd7e2da084eff7232ce6d961f16159d"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:7cd6bfa6d909a212cb568008982474e8"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "a-prime/mall",
@@ -1685,7 +1866,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:612d0d97821331e76d74b8fb6fe07ffd"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.3.0",
+     "supplement": "ssca-snapshot-2026-11-25-maven.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:9b0d2f1aceebd893e695ab7db48ac288"
+     },
+     "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    }
+   ]
   },
   {
    "run": "a-prime/mem0",

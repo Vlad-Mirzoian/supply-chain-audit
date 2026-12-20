@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Compare the report.json of a re-run with the expected result in reproduce/expected.json.
 
-    python3 reproduce/check.py RUN REPORT_JSON     e.g.  check.py a_default/NodeGoat out/report.json
+    python3 reproduce/check.py RUN REPORT_JSON     e.g.  check.py a/NodeGoat out/report.json
     python3 reproduce/check.py --list              lists the runs
 
 Compared: verdict and exit code, number of components and findings, vulnerability findings
 per severity, violated rules, number of reasons of incompleteness and the data snapshot ID.
 A later version of ssca may differ from the thesis in a few runs on purpose: the run then
-lists the difference under known_differences (since which version, the changed fields, why),
+lists the difference under known_differences (since which version, the changed fields, why, and
+the supplement of the snapshot that the run needs, if any),
 and the report of such a version is compared with the changed expectation.
 """
 import json, os, sys
@@ -34,14 +35,18 @@ def version_key(v):
         return ()
 
 
+def known(run, version):
+    """The known differences of a run that apply to an ssca version."""
+    return [k for k in run.get('known_differences', []) if version_key(version) >= version_key(k['since'])]
+
+
 def expectation(run, version):
     """The expected summary of a run for the ssca version that wrote the report, and the
     known differences that apply to that version."""
     want, notes = dict(run['expected']), []
-    for k in run.get('known_differences', []):
-        if version_key(version) >= version_key(k['since']):
-            want.update(k['expected'])
-            notes.append(f"since ssca {k['since']}: {k['reason']}")
+    for k in known(run, version):
+        want.update(k['expected'])
+        notes.append(f"since ssca {k['since']}: {k['reason']}")
     return want, notes
 
 

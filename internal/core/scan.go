@@ -192,7 +192,7 @@ func (s *scan) describeInput() {
 		return
 	}
 	if f := Floating(s.comps); len(f) > 0 {
-		s.incomplete = append(s.incomplete, FloatingText(f)+", so each build chooses them (thresholds.unpinned_dependencies: fail)")
+		s.incomplete = append(s.incomplete, FloatingText(f)+" and chosen again at each build (thresholds.unpinned_dependencies: fail)")
 	}
 	if n := Unlocked(s.g.Inputs, s.comps)[model.PyPI]; n > 0 {
 		verb := "versions are"

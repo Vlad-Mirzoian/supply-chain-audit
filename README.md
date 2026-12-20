@@ -123,7 +123,7 @@ flags with `-h` (or `ssca help COMMAND`); all details are in
 |---|---|
 | 0 | passed |
 | 1 | policy violation: the build is blocked |
-| 2 | analysis incomplete (data missing, lockfile out of sync, PyPI without a lockfile under `unpinned_dependencies: fail`, …): not reported as a pass unless the policy sets `incomplete_analysis: warn` |
+| 2 | analysis incomplete (data missing, lockfile out of sync, PyPI without a lockfile or open Maven versions under `unpinned_dependencies: fail`, …): not reported as a pass unless the policy sets `incomplete_analysis: warn` |
 | 3 | usage error: bad or misplaced flag (flags go before the directory), wrong directory, invalid policy or VEX document |
 | 4 | self-check failure: a sealed data snapshot was modified |
 
