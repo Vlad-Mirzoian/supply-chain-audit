@@ -8,8 +8,10 @@ pinned commit; constructed inputs (source=included) are copied from reproduce/in
 file is checked against the SHA-256 recorded in corpus.json. --sources also checks out the
 full source tree of the projects used for reachability (git, depth 1) into corpus/src.
 The layout under DEST is the one the stored runs scanned (corpus/a/NodeGoat, ...).
+GitHub limits the number of downloads (HTTP 429): the script then waits and goes on. After an
+interruption run the same command again; files that are already there are not downloaded twice.
 """
-import argparse, hashlib, json, os, shutil, subprocess, sys, urllib.request
+import argparse, hashlib, json, os, shutil, subprocess, sys, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -18,14 +20,31 @@ def sha256(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def fetch(url, tries=3):
-    for i in range(tries):
+def fetch(url):
+    failed = limited = 0
+    while True:
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'ssca-reproduce'}), timeout=60) as r:
                 return r.read()
         except Exception as e:  # noqa: BLE001 - report the last error
-            err = e
-    raise RuntimeError(f'{url}: {err}')
+            if isinstance(e, urllib.error.HTTPError) and e.code == 429 and limited < 8:
+                after = e.headers.get('Retry-After') or ''
+                wait = min(int(after) + 1 if after.isdigit() else 60 * 2 ** limited, 900)
+                limited += 1
+                print(f'    GitHub limits the downloads (HTTP 429), next try in {wait} s', file=sys.stderr)
+                time.sleep(wait)
+                continue
+            failed += 1
+            if failed == 3 or limited == 8:
+                sys.exit(f'{url}: {e}\nRun the command again: files that are already there are not downloaded twice.')
+
+
+def present(path, want):
+    """The content of a file that an earlier run has downloaded, or None."""
+    if not os.path.isfile(path):
+        return None
+    data = open(path, 'rb').read()
+    return data if sha256(data) == want else None
 
 
 def main():
@@ -44,7 +63,9 @@ def main():
         for rel, want in p['files'].items():
             dst = os.path.join(base, rel)
             if p['source'] == 'github':
-                data = fetch(f"https://raw.githubusercontent.com/{p['repo']}/{p['commit']}/{rel}")
+                data = present(dst, want)
+                if data is None:
+                    data = fetch(f"https://raw.githubusercontent.com/{p['repo']}/{p['commit']}/{rel}")
             else:
                 data = open(os.path.join(HERE, 'inputs', p['path'], rel), 'rb').read()
             os.makedirs(os.path.dirname(dst), exist_ok=True)
