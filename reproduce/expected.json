@@ -1435,16 +1435,16 @@
    }
   },
   {
-   "run": "d/pipenv",
+   "run": "pipfile/pipenv",
    "used_in": "RQ1, RQ2",
-   "what": "corpus (d), Pipfile.lock",
+   "what": "additional check of the Pipfile.lock format",
    "cwd": ".",
    "command": [
     "ssca",
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/d/pipenv"
+    "corpus/pipfile/pipenv"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1459,16 +1459,16 @@
    }
   },
   {
-   "run": "d/sales-lead-qualifier",
+   "run": "pipfile/sales-lead-qualifier",
    "used_in": "RQ1, RQ2",
-   "what": "corpus (d), Pipfile.lock",
+   "what": "additional check of the Pipfile.lock format",
    "cwd": ".",
    "command": [
     "ssca",
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/d/sales-lead-qualifier"
+    "corpus/pipfile/sales-lead-qualifier"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1491,7 +1491,7 @@
    }
   },
   {
-   "run": "a2/ComfyUI",
+   "run": "a-prime/ComfyUI",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1500,7 +1500,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/ComfyUI"
+    "corpus/a-prime/ComfyUI"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1515,7 +1515,7 @@
    }
   },
   {
-   "run": "a2/awesome-python",
+   "run": "a-prime/awesome-python",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1524,7 +1524,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/awesome-python"
+    "corpus/a-prime/awesome-python"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1539,7 +1539,7 @@
    }
   },
   {
-   "run": "a2/freeCodeCamp",
+   "run": "a-prime/freeCodeCamp",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1548,7 +1548,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/freeCodeCamp"
+    "corpus/a-prime/freeCodeCamp"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1570,7 +1570,7 @@
    }
   },
   {
-   "run": "a2/hermes-agent",
+   "run": "a-prime/hermes-agent",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1579,7 +1579,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/hermes-agent"
+    "corpus/a-prime/hermes-agent"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1594,7 +1594,7 @@
    }
   },
   {
-   "run": "a2/iptv",
+   "run": "a-prime/iptv",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1603,7 +1603,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/iptv"
+    "corpus/a-prime/iptv"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1621,7 +1621,7 @@
    }
   },
   {
-   "run": "a2/java-design-patterns",
+   "run": "a-prime/java-design-patterns",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1630,7 +1630,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/java-design-patterns"
+    "corpus/a-prime/java-design-patterns"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1654,7 +1654,7 @@
    }
   },
   {
-   "run": "a2/mall",
+   "run": "a-prime/mall",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1663,7 +1663,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/mall"
+    "corpus/a-prime/mall"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1688,7 +1688,7 @@
    }
   },
   {
-   "run": "a2/mem0",
+   "run": "a-prime/mem0",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1697,7 +1697,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/mem0"
+    "corpus/a-prime/mem0"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1719,7 +1719,7 @@
    }
   },
   {
-   "run": "a2/rea",
+   "run": "a-prime/rea",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1728,7 +1728,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/rea"
+    "corpus/a-prime/rea"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1745,7 +1745,7 @@
    }
   },
   {
-   "run": "a2/storybook",
+   "run": "a-prime/storybook",
    "used_in": "RQ1, calibration",
    "what": "hold-out corpus (a')",
    "cwd": ".",
@@ -1754,7 +1754,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/a2/storybook"
+    "corpus/a-prime/storybook"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1777,16 +1777,16 @@
    }
   },
   {
-   "run": "c/mal-npm",
+   "run": "c1/mal-npm",
    "used_in": "RQ4",
-   "what": "known malicious versions",
+   "what": "corpus (c1), known malicious versions",
    "cwd": ".",
    "command": [
     "ssca",
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/c/mal-npm"
+    "corpus/c1/mal-npm"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1809,16 +1809,16 @@
    }
   },
   {
-   "run": "c/mal-pypi",
+   "run": "c1/mal-pypi",
    "used_in": "RQ4",
-   "what": "known malicious versions",
+   "what": "corpus (c1), known malicious versions",
    "cwd": ".",
    "command": [
     "ssca",
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/c/mal-pypi"
+    "corpus/c1/mal-pypi"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1842,9 +1842,9 @@
    }
   },
   {
-   "run": "c2/mal-npm-dev-runtime-only",
+   "run": "c1/mal-npm-dev-runtime-only",
    "used_in": "RQ4",
-   "what": "known malicious versions as dev dependencies",
+   "what": "corpus (c1), known malicious versions as dev dependencies",
    "cwd": ".",
    "command": [
     "ssca",
@@ -1852,7 +1852,7 @@
     "--offline",
     "--now=2026-11-25T00:00:00Z",
     "--runtime-only",
-    "corpus/c2/mal-npm-dev"
+    "corpus/c1/mal-npm-dev"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1872,16 +1872,16 @@
    }
   },
   {
-   "run": "c2/mal-npm-dev",
+   "run": "c1/mal-npm-dev",
    "used_in": "RQ4",
-   "what": "known malicious versions as dev dependencies",
+   "what": "corpus (c1), known malicious versions as dev dependencies",
    "cwd": ".",
    "command": [
     "ssca",
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/c2/mal-npm-dev"
+    "corpus/c1/mal-npm-dev"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1903,16 +1903,16 @@
    }
   },
   {
-   "run": "fresh/npm",
+   "run": "c3/npm",
    "used_in": "RQ4",
-   "what": "fresh legitimate releases",
+   "what": "corpus (c3), fresh legitimate releases",
    "cwd": ".",
    "command": [
     "ssca",
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/fresh/2026-11-25/npm"
+    "corpus/c3/2026-11-25/npm"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1936,16 +1936,16 @@
    ]
   },
   {
-   "run": "fresh/pypi",
+   "run": "c3/pypi",
    "used_in": "RQ4",
-   "what": "fresh legitimate releases",
+   "what": "corpus (c3), fresh legitimate releases",
    "cwd": ".",
    "command": [
     "ssca",
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/fresh/2026-11-25/pypi"
+    "corpus/c3/2026-11-25/pypi"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1962,7 +1962,7 @@
    }
   },
   {
-   "run": "nfr01/joplin",
+   "run": "timing/joplin",
    "used_in": "RQ6 (NFR-01)",
    "what": "two projects of ~5 000 components",
    "cwd": ".",
@@ -1971,7 +1971,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/nfr01/joplin"
+    "corpus/timing/joplin"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {
@@ -1994,7 +1994,7 @@
    }
   },
   {
-   "run": "nfr01/novu",
+   "run": "timing/novu",
    "used_in": "RQ6 (NFR-01)",
    "what": "two projects of ~5 000 components",
    "cwd": ".",
@@ -2003,7 +2003,7 @@
     "scan",
     "--offline",
     "--now=2026-11-25T00:00:00Z",
-    "corpus/nfr01/novu"
+    "corpus/timing/novu"
    ],
    "snapshot": "ssca-snapshot-2026-11-25.tar.gz",
    "expected": {

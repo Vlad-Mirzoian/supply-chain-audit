@@ -159,7 +159,7 @@ func TestPolicySchemaAndShippedPolicies(t *testing.T) {
 	if _, err := load(t, src); err != nil {
 		t.Fatalf("schema field rejected: %v", err)
 	}
-	for _, f := range []string{"../../../casestudy/acme-orders-api/.ssca/policy.yaml", "../../../corpus/c/zeroday/ssca-policy.yaml"} {
+	for _, f := range []string{"../../../casestudy/acme-orders-api/.ssca/policy.yaml", "../../../corpus/c2/zeroday/ssca-policy.yaml"} {
 		if _, err := os.Stat(f); err != nil {
 			continue // thesis material not checked out next to the module
 		}

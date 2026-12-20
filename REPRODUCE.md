@@ -5,7 +5,7 @@ Chains* (Section 4) is based on 84 stored ssca runs. All data they use (advisori
 KEV, the Sigstore trusted root) was collected on one day, 25 November 2026, into one *data snapshot*, which was
 then sealed. Each run can be repeated **offline** on that snapshot and gives the same result as in the thesis.
 The thesis used ssca 1.0.5 to 1.2.0; a later version may change a run on purpose, and `expected.json` then
-lists the change under `known_differences` of that run (since ssca 1.2.2: in `fresh/npm` a release built on a
+lists the change under `known_differences` of that run (since ssca 1.2.2: in `c3/npm` a release built on a
 GitLab.com runner is no longer reported as built by an untrusted builder).
 
 This folder contains what is needed to repeat them:
@@ -22,20 +22,29 @@ This folder contains what is needed to repeat them:
 
 ## What is reproduced
 
+The runs, and the folders below `corpus/` and `reproduce/inputs/`, have the names that the corpora have in the
+thesis (Section 4.3):
+
 | Thesis result | Runs (`expected.json`) |
 |---|---|
-| RQ1 inventory and transitive coverage, comparison with Trivy, Grype, OSV-Scanner; default mode, scan time (RQ6), calibration of the risk score | `a/*` (16) |
-| RQ1 and RQ6 with `--runtime-only` | `a_runtime_only/*` (16) |
-| Hold-out corpus (a′) | `a2/*` (10) |
-| RQ2 precision and recall, Log4Shell cases | `b/*` (15) |
-| Pipfile.lock projects | `d/*` (2) |
+| Corpus (a): RQ1 inventory and transitive coverage, comparison with Trivy, Grype, OSV-Scanner; default mode, scan time (RQ6), calibration of the risk score | `a/*` (16) |
+| Corpus (a): RQ1 and RQ6 with `--runtime-only` | `a_runtime_only/*` (16) |
+| Corpus (a′): hold-out projects | `a-prime/*` (10) |
+| Corpus (b): RQ2 precision and recall, Log4Shell cases | `b/*` (15) |
 | RQ3 scope, reachability and VEX filtering | `reach/*` (12) |
-| RQ4 known malicious versions (runtime and development dependencies) | `c/*` (2), `c2/*` (2) |
-| RQ4 fresh legitimate releases (sample of 25 November 2026) | `fresh/*` (2) |
-| RQ6: scan time of two projects of about 5 000 components (performance requirement) | `nfr01/*` (2) |
+| Corpus (c1): RQ4 known malicious versions, as runtime and as development dependencies | `c1/*` (4) |
+| Corpus (c3): RQ4 fresh legitimate releases (sample of 25 November 2026) | `c3/*` (2) |
+| RQ6: scan time of two projects of about 5 000 components (performance requirement) | `timing/*` (2) |
 | Case study (CI/CD pipeline, Section 4.5) | `casestudy/*` (5) |
+| Additional check of the Pipfile.lock format (not a corpus of the thesis) | `pipfile/*` (2) |
+
+Corpora (c2) and (c4) have no runs here (see [below](#other-tools-and-analysis)).
 
 All runs use `--now=2026-11-25T00:00:00Z`.
+
+The releases up to 1.2.2 contain this package with other names: `a2` is now `a-prime`, `c` and `c2/mal-npm-dev`
+are `c1`, `c/zeroday` is `c2/zeroday`, `fresh` is `c3`, `nfr01` is `timing` and `d` is `pipfile`. The inputs and the
+expected results are the same.
 
 The case study is also published as a live demo:
 [supply-chain-audit-demo](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo), where every attack
@@ -100,8 +109,8 @@ Not reproducible offline from the published material:
 
 - OSV-Scanner resolves manifests without a lockfile (`pom.xml`, `requirements.txt`) through the online service
   deps.dev, so its inventory of such projects can change over time.
-- The zero-day scenarios of RQ4 need a mock registry that serves the constructed package metadata; it is not
-  published.
+- The zero-day scenarios of RQ4, corpus (c2), need a mock registry that serves the constructed package metadata; it
+  is not published (the project itself is in `reproduce/inputs/corpus/c2/zeroday`).
 - Scan times depend on the machine (measured on 8 virtual cores and 8 GB of memory).
-- The typosquatting evaluation (RQ5) uses a labelled data set of 23 134 package names that is not part of this
-  repository.
+- The typosquatting evaluation (RQ5) uses corpus (c4), a labelled data set of 23 134 package names that is not part
+  of this repository.
