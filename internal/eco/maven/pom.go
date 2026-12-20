@@ -166,7 +166,8 @@ type Repo struct {
 	mu    sync.Mutex
 	poms  map[string]*pomResult
 	effs  map[string]*effResult
-	local map[string]*POM // reactor modules by g:a:v
+	local map[string]*POM   // reactor modules by g:a:v
+	from  map[string]string // the repository that has the POM, by g:a:v
 }
 
 type pomResult struct {
@@ -183,7 +184,7 @@ type effResult struct {
 
 // NewRepo creates a repository client for Maven Central.
 func NewRepo(n *netx.Client) *Repo {
-	return &Repo{Net: n, URLs: []string{Central}, poms: map[string]*pomResult{}, effs: map[string]*effResult{}, local: map[string]*POM{}}
+	return &Repo{Net: n, URLs: []string{Central}, poms: map[string]*pomResult{}, effs: map[string]*effResult{}, local: map[string]*POM{}, from: map[string]string{}}
 }
 
 func gav(g, a, v string) string { return g + ":" + a + ":" + v }
@@ -211,6 +212,9 @@ func (r *Repo) Fetch(ctx context.Context, g, a, v string) (*POM, error) {
 				lastErr = err
 				continue
 			}
+			r.mu.Lock()
+			r.from[k] = base
+			r.mu.Unlock()
 			res.p, res.err = parsePOM(b)
 			if res.err != nil {
 				res.err = fmt.Errorf("%s: %w", k, res.err)
@@ -220,6 +224,14 @@ func (r *Repo) Fetch(ctx context.Context, g, a, v string) (*POM, error) {
 		res.err = fmt.Errorf("POM %s: %w", k, lastErr)
 	})
 	return res.p, res.err
+}
+
+// Origin returns the repository from which Fetch read the POM of g:a:v, or ""
+// when it was not fetched or no repository has it.
+func (r *Repo) Origin(g, a, v string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.from[gav(g, a, v)]
 }
 
 // Versions lists the published versions of g:a from maven-metadata.xml.

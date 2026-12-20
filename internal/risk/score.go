@@ -3,6 +3,7 @@ package risk
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,10 +52,15 @@ type Internal struct {
 	Registry string   `yaml:"registry"`
 }
 
-// IsInternal reports whether a package name belongs to the organisation.
+// IsInternal reports whether a package name belongs to the organisation: an
+// npm scope ("@acme" covers @acme/billing) or a Maven groupId with the groups
+// below it ("com.acme" covers com.acme:billing and com.acme.core:api, but not
+// com.acmeother:x), or a full name.
 func (in Internal) IsInternal(name string) bool {
+	group, _, maven := strings.Cut(name, ":")
 	for _, s := range in.Scopes {
-		if strings.HasPrefix(name, strings.TrimSuffix(s, "/")+"/") {
+		s = strings.TrimSuffix(s, "/")
+		if strings.HasPrefix(name, s+"/") || maven && (group == s || strings.HasPrefix(group, s+".")) {
 			return true
 		}
 	}
@@ -64,6 +70,31 @@ func (in Internal) IsInternal(name string) bool {
 		}
 	}
 	return false
+}
+
+// confusion returns the reason why an internal package does not come from the
+// organisation's registry, or "". The lockfile of npm names the source of a
+// package. Maven has none: it asks the repositories that the POMs declare
+// before Maven Central, so an internal artifact that Central (or another
+// repository) has is a confusion when no POM declares the internal one.
+func (in Internal) confusion(c *model.Component) string {
+	if in.Registry == "" || !in.IsInternal(c.FullName()) {
+		return ""
+	}
+	if c.Resolved != "" && !within(c.Resolved, in.Registry) {
+		return fmt.Sprintf("internal package resolved from %s instead of %s", host(c.Resolved), host(in.Registry))
+	}
+	if n := len(c.Sources); n > 0 && !slices.ContainsFunc(c.Sources, func(u string) bool { return within(u, in.Registry) }) {
+		return fmt.Sprintf("internal package found in %s, and no POM of the project declares the repository %s", host(c.Sources[n-1]), host(in.Registry))
+	}
+	return ""
+}
+
+// within reports whether the URL u is base or a resource below it. The scheme
+// counts: Maven does not use a plain-HTTP repository (blocked since 3.8.1).
+func within(u, base string) bool {
+	u, base = strings.ToLower(u), strings.TrimRight(strings.ToLower(base), "/")
+	return u == base || strings.HasPrefix(u, base+"/")
 }
 
 // Signals computes the malicious-indicator signals m_j of one component.
@@ -87,9 +118,8 @@ func Signals(c *model.Component, ix *Index, w Weights, in Internal, now time.Tim
 				fmt.Sprintf("name similar to popular package %q (%s, similarity %.2f)", s.Target, s.Class, s.Similarity))
 		}
 	}
-	if in.IsInternal(c.FullName()) && in.Registry != "" && c.Resolved != "" && !strings.HasPrefix(c.Resolved, in.Registry) {
-		add("dependency_confusion", w.sig("dependency_confusion"),
-			fmt.Sprintf("internal package resolved from %s instead of %s", host(c.Resolved), host(in.Registry)))
+	if why := in.confusion(c); why != "" {
+		add("dependency_confusion", w.sig("dependency_confusion"), why)
 	}
 	m := c.Meta
 	if m == nil {

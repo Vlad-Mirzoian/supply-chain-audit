@@ -246,8 +246,26 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		collapseReactor(g, reactor)
 		mergeGraph(merged, g)
 	}
+	setSources(merged, repo)
 	merged.ComputeDepths()
 	return merged, nil
+}
+
+// setSources records where Maven looks for each component: in the
+// repositories that the POMs of the project declare and then, for a POM that
+// none of them is known to have, in the one it was read from.
+func setSources(g *model.Graph, repo *Repo) {
+	var declared []string
+	for _, r := range g.Repositories {
+		if !r.Plugin {
+			declared = append(declared, r.URL)
+		}
+	}
+	for id, c := range g.Nodes {
+		if from := repo.Origin(c.Namespace, c.Name, c.Version); from != "" && id != g.Root {
+			c.Sources = append(declared[:len(declared):len(declared)], from)
+		}
+	}
 }
 
 // collapseReactor removes the reactor modules that a module reached through

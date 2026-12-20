@@ -139,3 +139,65 @@ func TestHealthAloneIsMedium(t *testing.T) {
 		t.Errorf("H %.2f CRS %.1f band %s, want 1, 40, medium", s.H, s.CRS, s.Band)
 	}
 }
+
+// internal.scopes holds npm scopes and Maven groupIds. A groupId covers the
+// groups below it, but not a group that only starts with the same letters.
+func TestIsInternal(t *testing.T) {
+	in := Internal{Scopes: []string{"@acme", "com.acme", "org.tools/"}, Names: []string{"acme-utils", "net.other:lib"}}
+	for name, want := range map[string]bool{
+		"@acme/billing": true, "@acme-evil/billing": false, "acme-utils": true, "acme": false,
+		"com.acme:billing": true, "com.acme.core:api": true, "com.acmeother:x": false, "com:acme": false,
+		"org.tools:cli": true, "net.other:lib": true, "net.other:lib2": false,
+	} {
+		if got := in.IsInternal(name); got != want {
+			t.Errorf("%s: internal = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// Where an internal package may come from: npm from the URL in the lockfile,
+// Maven from the repositories that its POMs declare, before Maven Central.
+func TestDependencyConfusion(t *testing.T) {
+	const central, nexus = "https://repo1.maven.org/maven2", "https://nexus.acme.example/maven"
+	in := Internal{Scopes: []string{"@acme", "com.acme"}, Registry: nexus + "/"}
+	mvn := func(group string, sources ...string) *model.Component {
+		c := model.NewComponent(model.Maven, group, "billing", "1.0")
+		c.Sources = sources
+		return c
+	}
+	npmFrom := func(url string) *model.Component {
+		c := model.NewComponent(model.NPM, "@acme", "billing", "1.0.0")
+		c.Resolved = url
+		return c
+	}
+	for _, tc := range []struct {
+		name, want string // want: part of the reason, or "" for no signal
+		c          *model.Component
+		in         Internal
+	}{
+		{"on Central, not declared", "found in repo1.maven.org, and no POM of the project declares the repository nexus.acme.example", mvn("com.acme", central), in},
+		{"another repository declared", "found in repo1.maven.org", mvn("com.acme.core", "https://jitpack.io", central), in},
+		{"found in another repository", "found in jitpack.io", mvn("com.acme", "https://jitpack.io", "https://jitpack.io"), in},
+		{"a host that starts alike", "found in repo1.maven.org", mvn("com.acme", "https://nexus.acme.example.evil.example/maven", central), in},
+		{"declared over plain HTTP", "found in repo1.maven.org", mvn("com.acme", "http://nexus.acme.example/maven", central), in},
+		{"internal repository declared", "", mvn("com.acme", nexus, central), in},
+		{"a repository below it", "", mvn("com.acme", "https://Nexus.acme.example/maven/releases", central), in},
+		{"not found anywhere", "", mvn("com.acme"), in},
+		{"not internal", "", mvn("org.slf4j", central), in},
+		{"no registry in the policy", "", mvn("com.acme", central), Internal{Scopes: in.Scopes}},
+		{"npm, public registry", "resolved from registry.npmjs.org instead of nexus.acme.example", npmFrom("https://registry.npmjs.org/@acme/billing/-/billing-1.0.0.tgz"), in},
+		{"npm, a host that starts alike", "resolved from nexus.acme.example.evil.example", npmFrom("https://nexus.acme.example.evil.example/billing-1.0.0.tgz"), Internal{Scopes: in.Scopes, Registry: "https://nexus.acme.example"}},
+		{"npm, internal registry", "", npmFrom(nexus + "/@acme/billing/-/billing-1.0.0.tgz"), in},
+	} {
+		sigs, _ := Signals(tc.c, nil, DefaultWeights(), tc.in, time.Now())
+		got := ""
+		for _, s := range sigs {
+			if s.Name == "dependency_confusion" {
+				got = s.Reason
+			}
+		}
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: reason %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

@@ -551,3 +551,36 @@ func TestUndefinedProperty(t *testing.T) {
 		t.Errorf("notes %q do not list the left-out dependency", notes)
 	}
 }
+
+// Every component knows where Maven looks for it: the repositories that the
+// POMs of the project declare (not those of plugins), then the one that has it.
+func TestSources(t *testing.T) {
+	srv, _ := central(t)
+	body := func(repos string) string {
+		return `<project><modelVersion>4.0.0</modelVersion><groupId>com.acme</groupId><artifactId>app</artifactId><version>1.0</version>` + repos +
+			deps(dep("org.example", "starter", "1.0", ""), dep("org.example", "only-elsewhere", "1.0", "")) + `</project>`
+	}
+	for repos, want := range map[string]string{
+		"": srv.URL,
+		`<repositories><repository><url>http://nexus.acme.example/maven</url></repository></repositories>
+<pluginRepositories><pluginRepository><url>https://jitpack.io</url></pluginRepository></pluginRepositories>`: "http://nexus.acme.example/maven " + srv.URL,
+	} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "pom.xml"), body(repos))
+		g := load(t, dir, false)
+		n := 0
+		for _, c := range g.Components() {
+			got, w := strings.Join(c.Sources, " "), want
+			if c.Name == "only-elsewhere" {
+				w = "" // no repository has its POM
+			}
+			if got != w {
+				t.Errorf("%s: sources %q, want %q", c.FullName(), got, w)
+			}
+			n++
+		}
+		if n < 4 {
+			t.Errorf("%d components", n)
+		}
+	}
+}

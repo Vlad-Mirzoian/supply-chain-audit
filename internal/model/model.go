@@ -86,6 +86,10 @@ type Component struct {
 	// or "sha256:..." (PyPI). Empty for Maven, which has no lockfile.
 	Integrity []string `json:"integrity,omitempty"`
 	Resolved  string   `json:"resolved,omitempty"` // download URL recorded in the lockfile
+	// Sources are the repositories in which Maven looks for the artifact, in
+	// its order, up to the one that the POM was read from (Maven has no
+	// lockfile that records a download URL). Empty when no POM was read.
+	Sources []string `json:"-"`
 	// HashCheck is the outcome of the M3 comparison of Integrity with the
 	// registry (integrity.Hash* values).
 	HashCheck string   `json:"hash_check,omitempty"`
