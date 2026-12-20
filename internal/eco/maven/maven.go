@@ -377,6 +377,17 @@ func scopeOf(s string) (model.Scope, bool) {
 	return "", false // system, import
 }
 
+// transitiveScope returns the scope of a dependency that a package passes on
+// to the project that uses it; test, provided and optional dependencies and
+// those that are not jars are not passed on.
+func transitiveScope(d pomDep) (model.Scope, bool) {
+	s, ok := scopeOf(d.Scope)
+	if !ok || s == model.ScopeTest || s == model.ScopeProvided || strings.TrimSpace(d.Optional) == "true" {
+		return "", false
+	}
+	return s, d.Type == "" || d.Type == "jar" || d.Type == "bundle"
+}
+
 func depOf(d pomDep, s model.Scope) resolve.Dep {
 	var ex []string
 	for _, x := range d.Exclusions {
@@ -451,14 +462,8 @@ func (s *source) Deps(ctx context.Context, name, version string, _ []string) ([]
 	}
 	var out []resolve.Dep
 	for _, d := range e.Deps {
-		sc, ok := scopeOf(d.Scope)
-		if !ok || sc == model.ScopeTest || sc == model.ScopeProvided {
-			continue // not transitive
-		}
-		if strings.TrimSpace(d.Optional) == "true" {
-			continue // optional dependencies are not transitive
-		}
-		if d.Type != "" && d.Type != "jar" && d.Type != "bundle" {
+		sc, ok := transitiveScope(d)
+		if !ok {
 			continue
 		}
 		if strings.Contains(d.GroupID+d.ArtifactID+d.Version, "${") {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -147,6 +148,13 @@ type Effective struct {
 	RepoDecls                    []model.Repository // Repos and the plugin repositories, with the POM that declares each
 	SCM                          string
 	Problems                     []string
+	missing                      []error // the parent POMs and BOMs behind Problems
+}
+
+// problem records a parent POM or BOM that could not be read.
+func (e *Effective) problem(what string, err error) {
+	e.Problems = append(e.Problems, what+": "+err.Error())
+	e.missing = append(e.missing, err)
 }
 
 func parsePOM(b []byte) (*POM, error) {
@@ -244,6 +252,32 @@ func (r *Repo) RelocatedTo(ctx context.Context, g, a, v string) (string, error) 
 		to += ": " + msg
 	}
 	return "relocated to " + to, nil
+}
+
+// Dependencies returns the names (g:a) of the dependencies that a project
+// gets with g:a:v: compile and runtime scope, not optional, as in the
+// resolution. A parent POM or BOM that cannot be read is an error, because
+// the list would lack the dependencies declared there.
+func (r *Repo) Dependencies(ctx context.Context, g, a, v string) ([]string, error) {
+	e, err := r.Effective(ctx, g, a, v)
+	if err != nil {
+		return nil, err
+	}
+	if len(e.missing) > 0 {
+		for _, err := range e.missing {
+			if !errors.Is(err, netx.ErrNotFound) {
+				return nil, err
+			}
+		}
+		return nil, e.missing[0]
+	}
+	var out []string
+	for _, d := range e.Deps {
+		if _, ok := transitiveScope(d); ok && !strings.Contains(d.GroupID+d.ArtifactID, "${") {
+			out = append(out, d.GroupID+":"+d.ArtifactID)
+		}
+	}
+	return out, nil
 }
 
 // Origin returns the repository from which Fetch read the POM of g:a:v, or ""
@@ -426,11 +460,11 @@ func (r *Repo) raw(ctx context.Context, p *POM, depth int) (*Effective, error) {
 	}
 	e := &Effective{Props: map[string]string{}}
 	if pp, err := r.parentOf(ctx, p); err != nil {
-		e.Problems = append(e.Problems, "parent: "+err.Error())
+		e.problem("parent", err)
 	} else if pp != nil {
 		pe, err := r.raw(ctx, pp, depth+1)
 		if err != nil {
-			e.Problems = append(e.Problems, "parent: "+err.Error())
+			e.problem("parent", err)
 		} else {
 			for k, v := range pe.Props {
 				e.Props[k] = v
@@ -443,6 +477,7 @@ func (r *Repo) raw(ctx context.Context, p *POM, depth int) (*Effective, error) {
 			e.SCM = pe.SCM
 			e.GroupID, e.Version = pe.GroupID, pe.Version
 			e.Problems = append(e.Problems, pe.Problems...)
+			e.missing = append(e.missing, pe.missing...)
 		}
 	}
 	if p.Parent != nil {
@@ -554,7 +589,7 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 		if m.Scope == "import" && (m.Type == "pom") {
 			be, err := r.Effective(ctx, m.GroupID, m.ArtifactID, m.Version)
 			if err != nil {
-				e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+err.Error())
+				e.problem("BOM "+m.GroupID+":"+m.ArtifactID, err)
 				continue
 			}
 			final = append(final, be.Managed...)

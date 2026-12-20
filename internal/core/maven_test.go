@@ -213,3 +213,83 @@ func TestScanMavenRelocation(t *testing.T) {
 		t.Errorf("exit %d, incomplete %v", rep.Decision.ExitCode, rep.Incomplete)
 	}
 }
+
+// A dependency that the previous release did not have and that was first
+// published days before the release is a signal. One that has existed for
+// years, a new module of the same project and dependencies that a project
+// does not get are none.
+func TestScanMavenNewDependency(t *testing.T) {
+	const lib = "pkg:maven/org.x/lib@1.1.0"
+	const parent = "<parent><groupId>org.x</groupId><artifactId>parent</artifactId><version>1</version></parent>"
+	scope := func(name, s string) string {
+		return strings.Replace(mvnDeps(name), "</version>", "</version>"+s, 1)
+	}
+	inner := func(s string) string {
+		return strings.TrimSuffix(strings.TrimPrefix(s, "<dependencies>"), "</dependencies>")
+	}
+	world := func(added string) mavenWorld {
+		w := mavenWorld{poms: map[string]string{"org.x:parent:1": mvnDeps("org.kept:base:1.0"),
+			"org.x:lib:1.0.0": parent,
+			"org.x:lib:1.1.0": "<dependencies>" + inner(mvnDeps("org.kept:base:1.0")) + added + "</dependencies>"},
+			released: map[string]map[string]string{"org.x:lib": {"1.0.0": "2024-05-01", "1.1.0": "2026-11-10"},
+				"com.evil:payload": {"1.0": "2026-11-08"}, "org.old:util": {"0.9": "2015-01-01", "1.0": "2026-11-09"}, "org.x:module": {"1.0": "2026-11-10"}}}
+		for _, n := range []string{"org.kept:base", "com.evil:payload", "org.old:util", "org.x:module"} {
+			w.poms[n+":1.0"] = ""
+		}
+		return w
+	}
+	evil := inner(mvnDeps("com.evil:payload:1.0"))
+	run := func(w mavenWorld) (*report.Report, string) {
+		w.start(t)
+		rep := scanMaven(t, mvnDeps("org.x:lib:1.1.0"), "")
+		return rep, signal(rep, lib, "young_new_dependency")
+	}
+	rep, got := run(world(evil + inner(mvnDeps("org.old:util:1.0", "org.x:module:1.0"))))
+	if want := "new dependency com.evil:payload, org.old:util is 2.0 days old"; got != want || len(rep.Incomplete) != 0 {
+		t.Errorf("young dependency: %q, want %q; incomplete %v", got, want, rep.Incomplete)
+	}
+	if d := component(t, rep, "org.x:lib").Meta.NewDependencies; strings.Join(d, " ") != "com.evil:payload org.old:util" {
+		t.Errorf("new dependencies %v", d)
+	}
+	for name, added := range map[string]string{
+		"exists for years":   inner(mvnDeps("org.old:util:1.0")),
+		"module of the same": inner(mvnDeps("org.x:module:1.0")),
+		"test scope":         inner(scope("com.evil:payload:1.0", "<scope>test</scope>")),
+		"optional":           inner(scope("com.evil:payload:1.0", "<optional>true</optional>")),
+		"not in deps.dev":    inner(mvnDeps("org.kept:other:1.0")),
+	} {
+		w := world(added)
+		w.poms["org.kept:other:1.0"] = ""
+		if rep, got := run(w); got != "" || len(rep.Incomplete) != 0 {
+			t.Errorf("%s: signal %q, incomplete %v", name, got, rep.Incomplete)
+		}
+	}
+
+	// the parent POM of the previous release declares a part of its
+	// dependencies: without it nothing can be compared
+	w := world(evil)
+	delete(w.poms, "org.x:parent:1")
+	if rep, got := run(w); got != "" || len(rep.Incomplete) != 0 {
+		t.Errorf("no repository has the parent: signal %q, incomplete %v", got, rep.Incomplete)
+	}
+	w = world(evil)
+	w.failing = []string{"lib-1.0.0.pom"}
+	if rep, got := run(w); got != "" || len(rep.Incomplete) != 1 || !strings.Contains(rep.Incomplete[0], "Maven Central") || rep.Decision.ExitCode != 2 {
+		t.Errorf("previous release cannot be read: signal %q, exit %d, incomplete %v", got, rep.Decision.ExitCode, rep.Incomplete)
+	}
+	const boms = `<dependencyManagement><dependencies>
+<dependency><groupId>org.x</groupId><artifactId>gone-bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+<dependency><groupId>org.x</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+</dependencies></dependencyManagement>`
+	for failing, body := range map[string]string{
+		"parent-1.pom": parent, "grand-1.pom": parent, "bom-1.pom": boms, // after a BOM that does not exist
+	} {
+		w = world(evil)
+		w.poms["org.x:parent:1"] = "<parent><groupId>org.x</groupId><artifactId>grand</artifactId><version>1</version></parent>"
+		w.poms["org.x:grand:1"], w.poms["org.x:bom:1"], w.poms["org.x:lib:1.0.0"] = "", "", body
+		w.failing = []string{"/" + failing}
+		if rep, got := run(w); got != "" || len(rep.Incomplete) != 1 || !strings.Contains(rep.Incomplete[0], "Maven Central") {
+			t.Errorf("%s of the previous release cannot be read: signal %q, incomplete %v", failing, got, rep.Incomplete)
+		}
+	}
+}

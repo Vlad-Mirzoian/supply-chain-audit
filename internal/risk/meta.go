@@ -8,6 +8,7 @@ import (
 	"errors"
 	"mime"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -243,7 +244,7 @@ func (c *Collector) collectOne(ctx context.Context, comp *model.Component) *mode
 	case model.PyPI:
 		c.pypiMeta(ctx, comp, m, prev, history)
 	case model.Maven:
-		c.mavenMeta(ctx, comp, m)
+		c.mavenMeta(ctx, comp, m, prev)
 	}
 	if m.HasProvenance {
 		m.AnyProvenance = true
@@ -518,10 +519,11 @@ func (c *Collector) pypiMeta(ctx context.Context, comp *model.Component, m *mode
 }
 
 // mavenMeta collects what the POMs on Maven Central say about an artifact: its
-// producer and a relocation to other coordinates. Maven Central has no install
-// scripts and no publisher identity in the API; its PGP signatures are not verified (out of
+// producer, a relocation to other coordinates and the dependencies that the
+// previous version did not have. Maven Central has no install scripts and no
+// publisher identity in the API; its PGP signatures are not verified (out of
 // scope, Section 3.3.1), so Maven components carry no provenance signals.
-func (c *Collector) mavenMeta(ctx context.Context, comp *model.Component, m *model.PackageMeta) {
+func (c *Collector) mavenMeta(ctx context.Context, comp *model.Component, m *model.PackageMeta, prev string) {
 	g, a := comp.Namespace, comp.Name
 	m.Supplier, m.SupplierOrg = c.maven.Supplier(ctx, g, a, comp.Version)
 	if c.ArtifactHashes {
@@ -530,6 +532,36 @@ func (c *Collector) mavenMeta(ctx context.Context, comp *model.Component, m *mod
 	var err error
 	m.Deprecated, err = c.maven.RelocatedTo(ctx, g, a, comp.Version)
 	unavailable(m, "Maven Central", err)
+	if prev == "" {
+		return
+	}
+	cur, err := c.maven.Dependencies(ctx, g, a, comp.Version)
+	unavailable(m, "Maven Central", err)
+	old, oldErr := c.maven.Dependencies(ctx, g, a, prev)
+	unavailable(m, "Maven Central", oldErr)
+	if err != nil || oldErr != nil {
+		return // a part of the dependencies is not known: nothing to compare
+	}
+	for _, dep := range cur {
+		// a new module of the same project is published together with the
+		// release that first needs it, by the owner of the same groupId
+		if !slices.Contains(old, dep) && !strings.HasPrefix(dep, g+":") {
+			m.NewDependencies = append(m.NewDependencies, dep)
+		}
+	}
+	sort.Strings(m.NewDependencies)
+	newDepAge(m, func(dep string) []time.Time {
+		p, err := c.ddPackage(ctx, model.Maven, dep)
+		unavailable(m, "deps.dev", err)
+		if err != nil {
+			return nil
+		}
+		var ts []time.Time
+		for _, v := range p.Versions {
+			ts = append(ts, v.PublishedAt)
+		}
+		return ts
+	})
 }
 
 // registryTimes completes the release dates from the registry's record when
