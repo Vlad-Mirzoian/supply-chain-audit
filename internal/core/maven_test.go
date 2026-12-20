@@ -172,3 +172,44 @@ func TestScanMavenFloatingVersions(t *testing.T) {
 		t.Errorf("exact versions: exit %d, incomplete %v", rep.Decision.ExitCode, rep.Incomplete)
 	}
 }
+
+// signal returns the reason of a malicious-package signal of a component, or
+// "" when it has none.
+func signal(rep *report.Report, purl, name string) string {
+	for _, s := range rep.Scores {
+		if s.PURL == purl {
+			for _, sg := range s.Signals {
+				if sg.Name == name {
+					return sg.Reason
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// An artifact whose POM relocates it is an old name that gets no further
+// releases: a weak signal, like a deprecated npm package.
+func TestScanMavenRelocation(t *testing.T) {
+	reloc := func(s string) string {
+		return "<distributionManagement><relocation>" + s + "</relocation></distributionManagement>"
+	}
+	mavenWorld{poms: map[string]string{
+		"org.x:old:1.0":   reloc("<groupId>org.y</groupId><message>Moved to\n  org.y</message>") + mvnDeps("org.x:dep:1.0"),
+		"org.y:old:1.0":   "",
+		"org.x:dep:1.0":   "",
+		"org.x:self:1.0":  reloc("<artifactId>self</artifactId>"),
+		"org.x:named:1.0": reloc("<artifactId>renamed</artifactId><version>2.0</version>"), "org.x:renamed:2.0": "",
+	}}.start(t)
+	rep := scanMaven(t, mvnDeps("org.x:old:1.0", "org.x:self:1.0", "org.x:named:1.0"), "")
+	for name, want := range map[string]string{
+		"old": "deprecated: relocated to org.y:old:1.0: Moved to org.y", "named": "deprecated: relocated to org.x:renamed:2.0", "self": "",
+	} {
+		if got := signal(rep, "pkg:maven/org.x/"+name+"@1.0", "deprecated"); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	if rep.Decision.ExitCode != 0 || len(rep.Incomplete) != 0 {
+		t.Errorf("exit %d, incomplete %v", rep.Decision.ExitCode, rep.Incomplete)
+	}
+}

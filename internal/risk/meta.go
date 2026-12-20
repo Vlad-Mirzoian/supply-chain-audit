@@ -243,13 +243,7 @@ func (c *Collector) collectOne(ctx context.Context, comp *model.Component) *mode
 	case model.PyPI:
 		c.pypiMeta(ctx, comp, m, prev, history)
 	case model.Maven:
-		// Maven Central has no install scripts and no publisher identity in
-		// the API; its PGP signatures are not verified (out of scope, Section
-		// 3.3.1), so Maven components carry no provenance signals.
-		m.Supplier, m.SupplierOrg = c.maven.Supplier(ctx, comp.Namespace, comp.Name, comp.Version)
-		if c.ArtifactHashes {
-			m.RepoSHA1 = c.maven.JarSHA1(ctx, comp.Namespace, comp.Name, comp.Version)
-		}
+		c.mavenMeta(ctx, comp, m)
 	}
 	if m.HasProvenance {
 		m.AnyProvenance = true
@@ -521,6 +515,21 @@ func (c *Collector) pypiMeta(ctx context.Context, comp *model.Component, m *mode
 		}
 		return ts
 	})
+}
+
+// mavenMeta collects what the POMs on Maven Central say about an artifact: its
+// producer and a relocation to other coordinates. Maven Central has no install
+// scripts and no publisher identity in the API; its PGP signatures are not verified (out of
+// scope, Section 3.3.1), so Maven components carry no provenance signals.
+func (c *Collector) mavenMeta(ctx context.Context, comp *model.Component, m *model.PackageMeta) {
+	g, a := comp.Namespace, comp.Name
+	m.Supplier, m.SupplierOrg = c.maven.Supplier(ctx, g, a, comp.Version)
+	if c.ArtifactHashes {
+		m.RepoSHA1 = c.maven.JarSHA1(ctx, g, a, comp.Version)
+	}
+	var err error
+	m.Deprecated, err = c.maven.RelocatedTo(ctx, g, a, comp.Version)
+	unavailable(m, "Maven Central", err)
 }
 
 // registryTimes completes the release dates from the registry's record when

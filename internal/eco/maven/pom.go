@@ -123,6 +123,7 @@ type POM struct {
 			GroupID    string `xml:"groupId"`
 			ArtifactID string `xml:"artifactId"`
 			Version    string `xml:"version"`
+			Message    string `xml:"message"`
 		} `xml:"relocation"`
 	} `xml:"distributionManagement"`
 	SCM struct {
@@ -224,6 +225,25 @@ func (r *Repo) Fetch(ctx context.Context, g, a, v string) (*POM, error) {
 		res.err = fmt.Errorf("POM %s: %w", k, lastErr)
 	})
 	return res.p, res.err
+}
+
+// RelocatedTo describes the relocation that the POM of g:a:v declares, for
+// example "relocated to com.mysql:mysql-connector-j:8.0.33: MySQL Connector/J
+// artifacts moved", or "" when the artifact has not moved.
+func (r *Repo) RelocatedTo(ctx context.Context, g, a, v string) (string, error) {
+	p, err := r.Fetch(ctx, g, a, v)
+	if err != nil || p.Distribution.Relocation == nil {
+		return "", err
+	}
+	rl := p.Distribution.Relocation
+	to := gav(or(rl.GroupID, g), or(rl.ArtifactID, a), or(rl.Version, v))
+	if to == gav(g, a, v) {
+		return "", nil
+	}
+	if msg := strings.Join(strings.Fields(rl.Message), " "); msg != "" {
+		to += ": " + msg
+	}
+	return "relocated to " + to, nil
 }
 
 // Origin returns the repository from which Fetch read the POM of g:a:v, or ""
