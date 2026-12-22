@@ -47,7 +47,7 @@ are `c1`, `c/zeroday` is `c2/zeroday`, `fresh` is `c3`, `nfr01` is `timing` and 
 expected results are the same.
 
 The case study is also published as a live demo:
-[supply-chain-audit-demo](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo), where every attack
+[supply-chain-audit-demo-npm](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm), where every attack
 scenario is a pull request that ssca blocks. The stored runs are the scans of `main`, s2, s3, s4 and s6. Scenario
 s5 (an unsafe workflow) is stopped before the scan, by the CI audit, which needs no data snapshot: in a checkout of
 the branch `s5-unsafe-ci-workflow`, `ssca ci-audit .` reports one critical finding and exits with code 1.

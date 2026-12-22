@@ -12,8 +12,9 @@ be repeated offline from a frozen data snapshot.
 It is a research prototype developed for the master's thesis *A Study of
 Security and Transparency Issues in Software Supply Chains*. How to repeat the
 experiments of the thesis offline is described in [REPRODUCE.md](REPRODUCE.md);
-a live demo of the CI gate is
-[supply-chain-audit-demo](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo).
+live demos of the CI gate are
+[supply-chain-audit-demo-npm](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm)
+and [supply-chain-audit-demo-python](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-python).
 
 ## Features
 
@@ -184,17 +185,17 @@ SARIF report goes to code scanning); `ssca ci-audit` finds nothing in them.
 by a GitLab.com pipeline (keyless signing with Sigstore).
 
 The case study runs on both platforms, on GitHub with one
-[pull request](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo/pulls)
-per attack scenario. Its
-[GitLab.com copy](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo)
+[pull request](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/pulls)
+per attack scenario. The same repository
+[on GitLab.com](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm)
 was run on 15 December 2026 with ssca 1.2.2:
-[`main`](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/pipelines/3204027300)
+[`main`](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/pipelines/3204027300)
 passed the audit, was signed and accepted by the release gate; the merge
-requests [!2](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/2),
-[!3](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/3),
-[!4](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/4),
-[!5](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/5) and
-[!6](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo/-/merge_requests/6)
+requests [!2](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/merge_requests/2),
+[!3](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/merge_requests/3),
+[!4](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/merge_requests/4),
+[!5](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/merge_requests/5) and
+[!6](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/merge_requests/6)
 with the five attack scenarios (s2 to s6) were stopped by the audit. There the
 package carries a plain signature (signer, project and runner are checked), on
 GitHub a SLSA build provenance.

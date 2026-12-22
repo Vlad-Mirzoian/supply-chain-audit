@@ -8,7 +8,7 @@
 --work       working directory with the inputs made by fetch_corpus.py (corpus/..., corpus/src for the
              reachability runs); default: the current directory
 --only       run only the runs whose name contains TEXT (e.g. a/, b/l4s, casestudy)
-The case-study runs check out the branches of github.com/Vlad-Mirzoian/supply-chain-audit-demo (git).
+The case-study runs check out the branches of github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm (git).
 Prints one line per run and a total; the exit code is 1 if any run differs. A run that a later
 version of ssca changes on purpose (known_differences in expected.json) is compared with the
 changed expectation and printed as "known".
@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from check import expectation, summary  # noqa: E402
 
-DEMO = 'https://github.com/Vlad-Mirzoian/supply-chain-audit-demo.git'
+DEMO = 'https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm.git'
 
 
 def sha256(path):
