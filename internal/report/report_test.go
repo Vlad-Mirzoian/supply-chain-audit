@@ -4,8 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"html"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -221,5 +224,122 @@ func TestMarkdownEscaping(t *testing.T) {
 	}
 	if !strings.Contains(row, "`pkg:npm/a%7Cb@1.0.0\\|xy`") || strings.Contains(md, "line\nbreak") {
 		t.Errorf("code span or line break: %s", row)
+	}
+}
+
+// fullReport fills every section of the reports.
+func fullReport() *Report {
+	c := model.NewComponent(model.NPM, "", "body-parser", "1.20.3")
+	dev := model.NewComponent(model.NPM, "", "lint", "1.0.0")
+	dev.Scope = model.ScopeDev
+	score := &model.Score{PURL: c.PURL, Scope: c.Scope, C: 0.8, V: 0.31, CRS: 62.1, Band: model.SevHigh, Subtree: 62.1, WorstPath: []string{"pkg:npm/express@4.21.2", c.PURL}}
+	r := &Report{Tool: "ssca", Version: "test", Project: Project{Root: "pkg:npm/app@1.0.0", Ecosystem: "npm"}, Snapshot: "sha256:00",
+		Stats:           Stats{Components: 2, Direct: 1, MaxDepth: 3, ByBand: map[string]int{"high": 1, "low": 1}},
+		HashCheck:       map[string]int{"verified": 2},
+		TrustedRootCopy: &integrity.RootCopy{Fetched: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC), AgeDays: 3},
+		Components:      []*model.Component{c, dev}, Scores: []*model.Score{score}, TopDirect: []*model.Score{score},
+		Findings:   []*model.Finding{{ID: "GHSA-1", Kind: model.KindVulnerability, Component: c.PURL, Severity: model.SevHigh, Title: "flaw", Vuln: &model.Vulnerability{ID: "GHSA-1", Reachable: "yes"}}},
+		Updates:    []model.Update{{PURL: c.PURL, Version: "1.20.9", Fixes: []string{"GHSA-1"}}},
+		CRA:        []CRACandidate{{Component: c.PURL, Vuln: "GHSA-1", CVEs: "CVE-2026-1", Reachable: "yes"}},
+		Incomplete: []string{"vulnerability data: reason of the gap"}, Notes: []string{"a note"}}
+	r.Decision = policy.Decision{Verdict: "FAIL",
+		Violations: []policy.Violation{{Rule: "critical-reachable-cve", Component: c.PURL, Finding: "GHSA-1", Message: "flaw"}},
+		Warnings:   []policy.Violation{{Rule: "band-high", Component: c.PURL, Message: "CRS 62.1 (high)"}},
+		Excepted:   []policy.Violation{{Rule: "cooldown", Component: dev.PURL, Excepted: "accepted until upgrade (SEC-1)"}}}
+	return r
+}
+
+// report.html has every section of summary.md, under the same heading and in
+// the same order, so that the two do not drift apart again.
+func TestHTMLHasSectionsOfSummary(t *testing.T) {
+	r := fullReport()
+	b, err := r.HTML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, page := r.Markdown(), html.UnescapeString(string(b))
+	var heads []string
+	for _, l := range strings.Split(md, "\n") {
+		if h, ok := strings.CutPrefix(l, "### "); ok {
+			heads = append(heads, h)
+		}
+	}
+	want := []string{"Policy violations (build blocked)", "Warnings (1)", "Accepted by exceptions of the policy (1)",
+		"Updates that fix the reported advisories", "Direct dependencies with the highest subtree risk",
+		"Development and test dependencies", "CRA Article 14 candidates (actively exploited)"}
+	if !slices.Equal(heads, want) {
+		t.Errorf("sections of summary.md: %q\nwant %q", heads, want)
+	}
+	pos := 0
+	for _, h := range append(heads, "Highest composite risk scores", "Findings", "Notes") {
+		i := strings.Index(page[pos:], "<h2>"+h+"</h2>")
+		if i < 0 {
+			t.Fatalf("report.html: section %q is missing or out of order", h)
+		}
+		pos += i
+	}
+	// the texts outside the sections, and the content of the shared ones
+	for _, s := range []string{"ssca supply-chain audit: FAIL", "(npm), 2 components (1 direct, max depth 3), scanned in",
+		"saved copy fetched 2026-11-06", "Policy: built-in default policy", "2 of 2 components verified", "CRS 62.1 (high)",
+		"accepted until upgrade (SEC-1)", "1.20.9", "1 of 1", "transitive", "pkg:npm/express@4.21.2 → pkg:npm/body-parser@1.20.3",
+		"(CVE-2026-1), reachable: yes", "incomplete: vulnerability data: reason of the gap", "No findings and no component above the low band."} {
+		if !strings.Contains(md, s) {
+			t.Errorf("summary.md lacks %q", s)
+		}
+		if !strings.Contains(page, s) {
+			t.Errorf("report.html lacks %q", s)
+		}
+	}
+	for _, band := range bands {
+		row := fmt.Sprintf("<td class=\"%s\">%s</td><td>%d</td>", band, band, r.Stats.ByBand[band])
+		if !strings.Contains(page, row) {
+			t.Errorf("report.html lacks the band row %q", row)
+		}
+	}
+	// the component table names the update as well
+	if scores := page[strings.Index(page, "Highest composite risk scores"):]; !strings.Contains(scores[:strings.Index(scores, "</table>")], "<td>1.20.9</td>") {
+		t.Error("no update in the table of component scores")
+	}
+}
+
+// Sections without content are left out of both reports.
+func TestEmptySectionsLeftOut(t *testing.T) {
+	r := &Report{Decision: policy.Decision{Verdict: "PASS"}}
+	b, err := r.HTML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"Policy violations", "Warnings", "Accepted by exceptions", "Updates that fix", "Direct dependencies", "CRA Article", "incomplete:", "Notes", "more in report.json"} {
+		if strings.Contains(r.Markdown(), s) || strings.Contains(string(b), s) {
+			t.Errorf("section %q in an empty report", s)
+		}
+	}
+}
+
+// The new tables escape text like the others; a component without a named fix
+// says so, long lists of advisories are cut, and so are long tables.
+func TestUpdatesAndExceptionsRendering(t *testing.T) {
+	r := &Report{Updates: []model.Update{{PURL: "pkg:npm/a@1|x", Direct: true, Remaining: []string{"G-1", "G-2", "G-3", "<b>", "G-5"}}}}
+	r.Decision.Excepted = []policy.Violation{{Rule: "r", Component: "pkg:npm/a@1", Excepted: "<img src=x> line\nbreak | pipe"}}
+	md := r.Markdown()
+	for _, s := range []string{"| `pkg:npm/a@1\\|x` | direct | no fixed version named | 0 of 5 | G-1, G-2, G-3 and 2 more |", "&lt;img src=x&gt; line break \\| pipe |"} {
+		if !strings.Contains(md, s) {
+			t.Errorf("summary.md lacks %q:\n%s", s, md)
+		}
+	}
+	b, err := r.HTML()
+	if err != nil || strings.Contains(string(b), "<img") || !strings.Contains(string(b), "no fixed version named") {
+		t.Errorf("HTML (%v): %s", err, b)
+	}
+	for i := range 45 {
+		p := fmt.Sprintf("pkg:npm/p%d@1", i)
+		r.Updates = append(r.Updates, model.Update{PURL: p, Version: "2"})
+		r.Scores = append(r.Scores, &model.Score{PURL: p})
+	}
+	if md := r.Markdown(); strings.Count(md, "| transitive | 2 |") != 9 || !strings.Contains(md, "| … 36 more |") {
+		t.Errorf("table of updates not cut:\n%s", md)
+	}
+	if b, err := r.HTML(); err != nil || strings.Count(string(b), "<td>transitive</td>") != 45 || !strings.Contains(string(b), "… 5 more in report.json") {
+		t.Errorf("HTML (%v): not all updates, or the cut of the scores is not named", err)
 	}
 }

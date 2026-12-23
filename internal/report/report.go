@@ -265,6 +265,64 @@ func fingerprint(parts ...string) string {
 	return hex.EncodeToString(h[:12])
 }
 
+// ------------------------------------------- parts of summary.md and HTML
+
+// Headings of the sections that summary.md and report.html share. The HTML
+// report has every section of the summary, in the same order, and adds the
+// tables of scores and findings and the notes.
+const (
+	headViolations = "Policy violations (build blocked)"
+	headWarnings   = "Warnings (%d)"
+	headExcepted   = "Accepted by exceptions of the policy (%d)"
+	headUpdates    = "Updates that fix the reported advisories"
+	headDirect     = "Direct dependencies with the highest subtree risk"
+	headCRA        = "CRA Article 14 candidates (actively exploited)"
+)
+
+// updatesNote keeps the version from being read as a promise of a lower score.
+const updatesNote = "The lowest fixed version named in the advisories that closes the most of them. " +
+	"The scan has not checked that version itself: it can have advisories and risk signals of its own, so scan again after the update."
+
+var bands = []string{model.SevCritical, model.SevHigh, model.SevMedium, model.SevLow}
+
+// highDirect returns the direct dependencies that the reports list: at most
+// five, with a subtree risk of the medium band or higher.
+func (r *Report) highDirect() []*model.Score {
+	for i, s := range r.TopDirect {
+		if i == 5 || s.Subtree < 25 {
+			return r.TopDirect[:i]
+		}
+	}
+	return r.TopDirect
+}
+
+// updateRow is one row of the table of updates.
+type updateRow struct{ Component, Dependency, Version, Fixes, Remaining string }
+
+func (r *Report) updateRows() []updateRow {
+	var rows []updateRow
+	for _, u := range r.Updates {
+		row := updateRow{Component: u.PURL, Dependency: "transitive", Version: u.Version, Remaining: firstOf(u.Remaining, 3),
+			Fixes: fmt.Sprintf("%d of %d", len(u.Fixes), len(u.Fixes)+len(u.Remaining))}
+		if u.Direct {
+			row.Dependency = "direct"
+		}
+		if u.Version == "" {
+			row.Version = "no fixed version named"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// firstOf joins the first n items and says how many follow.
+func firstOf(items []string, n int) string {
+	if len(items) <= n {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(items[:n], ", "), len(items)-n)
+}
+
 // ---------------------------------------------------------------- Markdown
 
 // Markdown renders a short summary for pull requests and CI job summaries.
@@ -279,20 +337,20 @@ func (r *Report) Markdown() string {
 	}
 	fmt.Fprintf(&b, "Policy: %s.\n\n", r.Policy.Describe())
 	fmt.Fprintf(&b, "| Band | Components |\n|---|---|\n")
-	for _, band := range []string{"critical", "high", "medium", "low"} {
+	for _, band := range bands {
 		fmt.Fprintf(&b, "| %s | %d |\n", band, r.Stats.ByBand[band])
 	}
 	if h := r.HashSummary(); h != "" {
 		b.WriteString("\n" + h + "\n")
 	}
 	if len(r.Decision.Violations) > 0 {
-		b.WriteString("\n### Policy violations (build blocked)\n\n| Rule | Component | Finding | Message |\n|---|---|---|---|\n")
+		b.WriteString("\n### " + headViolations + "\n\n| Rule | Component | Finding | Message |\n|---|---|---|---|\n")
 		for _, v := range r.Decision.Violations {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", esc(ruleName(v)), code(v.Component), esc(v.Finding), esc(v.Message))
 		}
 	}
 	if len(r.Decision.Warnings) > 0 {
-		fmt.Fprintf(&b, "\n### Warnings (%d)\n\n", len(r.Decision.Warnings))
+		fmt.Fprintf(&b, "\n### "+headWarnings+"\n\n", len(r.Decision.Warnings))
 		for i, v := range r.Decision.Warnings {
 			if i == 15 {
 				fmt.Fprintf(&b, "- … %d more\n", len(r.Decision.Warnings)-15)
@@ -301,18 +359,35 @@ func (r *Report) Markdown() string {
 			fmt.Fprintf(&b, "- **%s** %s %s\n", esc(v.Rule), code(v.Component), esc(v.Message))
 		}
 	}
-	if len(r.TopDirect) > 0 {
-		b.WriteString("\n### Direct dependencies with the highest subtree risk\n\n| Direct dependency | Subtree risk | Worst path |\n|---|---|---|\n")
-		for i, s := range r.TopDirect {
-			if i == 5 || s.Subtree < 25 {
+	if len(r.Decision.Excepted) > 0 {
+		fmt.Fprintf(&b, "\n### "+headExcepted+"\n\n| Rule | Component | Finding | Reason |\n|---|---|---|---|\n", len(r.Decision.Excepted))
+		for i, v := range r.Decision.Excepted {
+			if i == 15 {
+				fmt.Fprintf(&b, "| … %d more | | | |\n", len(r.Decision.Excepted)-15)
 				break
 			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", esc(ruleName(v)), code(v.Component), esc(v.Finding), esc(v.Excepted))
+		}
+	}
+	if rows := r.updateRows(); len(rows) > 0 {
+		b.WriteString("\n### " + headUpdates + "\n\n" + updatesNote + "\n\n| Component | Dependency | Update to | Fixes | Still open |\n|---|---|---|---|---|\n")
+		for i, u := range rows {
+			if i == 10 {
+				fmt.Fprintf(&b, "| … %d more | | | | |\n", len(rows)-10)
+				break
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", code(u.Component), u.Dependency, esc(u.Version), u.Fixes, esc(u.Remaining))
+		}
+	}
+	if len(r.TopDirect) > 0 {
+		b.WriteString("\n### " + headDirect + "\n\n| Direct dependency | Subtree risk | Worst path |\n|---|---|---|\n")
+		for _, s := range r.highDirect() {
 			fmt.Fprintf(&b, "| %s | %.1f | %s |\n", code(s.PURL), s.Subtree, esc(strings.Join(s.WorstPath, " → ")))
 		}
 	}
 	b.WriteString(r.devMarkdown())
 	if len(r.CRA) > 0 {
-		b.WriteString("\n### CRA Article 14 candidates (actively exploited)\n\n")
+		b.WriteString("\n### " + headCRA + "\n\n")
 		for _, c := range r.CRA {
 			fmt.Fprintf(&b, "- %s %s (%s), reachable: %s\n", code(c.Component), esc(c.Vuln), esc(c.CVEs), esc(c.Reachable))
 		}
@@ -485,34 +560,90 @@ var mdCode = strings.NewReplacer("|", "\\|", "`", "", "\r\n", " ", "\n", " ", "\
 
 // ---------------------------------------------------------------- HTML
 
+// scoreRows is the number of component scores that the HTML report lists.
+const scoreRows = 40
+
 var page = template.Must(template.New("r").Funcs(template.FuncMap{
 	"join": strings.Join, "f1": func(x float64) string { return fmt.Sprintf("%.1f", x) },
-}).Parse(`<!doctype html><html><head><meta charset="utf-8"><title>ssca report</title>
+	"rule": ruleName, "count": func(format string, v []policy.Violation) string { return fmt.Sprintf(format, len(v)) },
+}).Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ssca report: {{.Decision.Verdict}}</title>
 <style>body{font:14px system-ui,sans-serif;margin:24px;color:#222}table{border-collapse:collapse;margin:8px 0 20px}td,th{border:1px solid #ccc;padding:4px 8px;text-align:left;vertical-align:top}
-th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c75300}.medium{color:#8a6d00}.low{color:#555}</style></head><body>
-<h1>Supply-chain audit: {{.Decision.Verdict}}</h1>
-<p>{{.Project.Root}} — {{.Stats.Components}} components, {{.Stats.Edges}} edges, max depth {{.Stats.MaxDepth}}; snapshot {{.Snapshot}}; {{f1 .DurationSec}} s.</p>
-{{with .TrustedRootCopy}}<p>Sigstore trusted root: {{.}} (--offline, not refreshed through TUF)</p>{{end}}
-<p>Policy: {{.Policy.Describe}}</p>
-<p>{{.HashSummary}}</p>
-<h2>Policy violations</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Message</th></tr>
-{{range .Decision.Violations}}<tr><td>{{.Rule}}{{if .Baseline}} (baseline){{end}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>{{end}}</table>
-<h2>Highest composite risk scores</h2><table><tr><th>Component</th><th>Scope</th><th>CRS</th><th>c</th><th>V</th><th>H</th><th>M</th><th>Signals</th></tr>
-{{range $i, $s := .Scores}}{{if lt $i 40}}<tr><td>{{$s.PURL}}</td><td>{{$s.Scope}}</td><td class="{{$s.Band}}">{{f1 $s.CRS}}</td><td>{{f1 $s.C}}</td><td>{{printf "%.2f" $s.V}}</td><td>{{printf "%.2f" $s.H}}</td><td>{{printf "%.2f" $s.M}}</td>
-<td>{{range $s.Signals}}{{.Reason}}<br>{{end}}{{$s.Override}}</td></tr>{{end}}{{end}}</table>
+th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c75300}.medium{color:#8a6d00}.low{color:#555}.incomplete{border-left:4px solid #c75300;padding-left:8px}</style></head><body>
+<h1>ssca supply-chain audit: {{.Decision.Verdict}}</h1>
+<p>Project <code>{{.Project.Root}}</code> ({{.Project.Ecosystem}}), {{.Stats.Components}} components ({{.Stats.Direct}} direct, max depth {{.Stats.MaxDepth}}), scanned in {{f1 .DurationSec}} s. Data snapshot <code>{{.Snapshot}}</code>.</p>
+{{with .TrustedRootCopy}}<p>Sigstore trusted root: {{.}} (--offline, not refreshed through TUF).</p>{{end}}
+<p>Policy: {{.Policy.Describe}}.</p>
+<table><tr><th>Band</th><th>Components</th></tr>
+{{range .Bands}}<tr><td class="{{.}}">{{.}}</td><td>{{index $.Stats.ByBand .}}</td></tr>
+{{end}}</table>
+{{with .HashSummary}}<p>{{.}}</p>{{end}}
+{{with .Decision.Violations}}<h2>{{$.Head.Violations}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Message</th></tr>
+{{range .}}<tr><td>{{rule .}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
+{{end}}</table>{{end}}
+{{with .Decision.Warnings}}<h2>{{count $.Head.Warnings .}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Message</th></tr>
+{{range .}}<tr><td>{{.Rule}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
+{{end}}</table>{{end}}
+{{with .Decision.Excepted}}<h2>{{count $.Head.Excepted .}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Reason</th></tr>
+{{range .}}<tr><td>{{rule .}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Excepted}}</td></tr>
+{{end}}</table>{{end}}
+{{with .UpdateRows}}<h2>{{$.Head.Updates}}</h2><p>{{$.Head.UpdatesNote}}</p><table><tr><th>Component</th><th>Dependency</th><th>Update to</th><th>Fixes</th><th>Still open</th></tr>
+{{range .}}<tr><td>{{.Component}}</td><td>{{.Dependency}}</td><td>{{.Version}}</td><td>{{.Fixes}}</td><td>{{.Remaining}}</td></tr>
+{{end}}</table>{{end}}
+{{if .TopDirect}}<h2>{{.Head.Direct}}</h2><table><tr><th>Direct dependency</th><th>Subtree risk</th><th>Worst path</th></tr>
+{{range .HighDirect}}<tr><td>{{.PURL}}</td><td>{{f1 .Subtree}}</td><td>{{join .WorstPath " → "}}</td></tr>
+{{end}}</table>{{end}}
 {{with .Dev}}<h2>{{.Heading}}</h2><p>{{.Note}}</p>
-{{if .Findings}}<table><tr><th>Severity</th><th>ID</th><th>Component</th><th>Title</th></tr>
-{{range .Findings}}<tr><td class="{{.Severity}}">{{.Severity}}</td><td>{{.ID}}</td><td>{{.Component}}</td><td>{{.Title}}</td></tr>{{end}}</table>{{end}}
-{{if .Scores}}<table><tr><th>Component</th><th>Scope</th><th>CRS</th><th>Signals</th></tr>
-{{range .Scores}}<tr><td>{{.PURL}}</td><td>{{.Scope}}</td><td class="{{.Band}}">{{f1 .CRS}}</td><td>{{range .Signals}}{{.Reason}}<br>{{end}}{{.Override}}</td></tr>{{end}}</table>{{end}}{{end}}
+{{if .Findings}}<table><tr><th>Severity</th><th>Finding</th><th>Component</th><th>Title</th></tr>
+{{range .Findings}}<tr><td class="{{.Severity}}">{{.Severity}}</td><td>{{.ID}}</td><td>{{.Component}}</td><td>{{.Title}}</td></tr>
+{{end}}</table>{{end}}
+{{if .Scores}}<table><tr><th>Component</th><th>Scope</th><th>CRS</th><th>Band</th><th>Signals</th></tr>
+{{range .Scores}}<tr><td>{{.PURL}}</td><td>{{.Scope}}</td><td class="{{.Band}}">{{f1 .CRS}}</td><td>{{.Band}}</td><td>{{range .Signals}}{{.Reason}}<br>{{end}}{{.Override}}</td></tr>
+{{end}}</table>{{end}}
+{{if not (or .Findings .Scores)}}<p>No findings and no component above the low band.</p>{{end}}{{end}}
+{{with .CRA}}<h2>{{$.Head.CRA}}</h2><ul>
+{{range .}}<li>{{.Component}} {{.Vuln}} ({{.CVEs}}), reachable: {{.Reachable}}</li>
+{{end}}</ul>{{end}}
+{{range .IncompleteLines}}<p class="incomplete">incomplete: {{.}}</p>
+{{end}}
+<h2>Highest composite risk scores</h2><table><tr><th>Component</th><th>Scope</th><th>CRS</th><th>c</th><th>V</th><th>H</th><th>M</th><th>Signals</th><th>Update to</th></tr>
+{{range .TopScores}}<tr><td>{{.PURL}}</td><td>{{.Scope}}</td><td class="{{.Band}}">{{f1 .CRS}}</td><td>{{f1 .C}}</td><td>{{printf "%.2f" .V}}</td><td>{{printf "%.2f" .H}}</td><td>{{printf "%.2f" .M}}</td>
+<td>{{range .Signals}}{{.Reason}}<br>{{end}}{{.Override}}</td><td>{{index $.UpdateTo .PURL}}</td></tr>
+{{end}}</table>
+{{with .MoreScores}}<p>… {{.}} more in report.json</p>{{end}}
 <h2>Findings</h2><table><tr><th>Severity</th><th>ID</th><th>Component / file</th><th>Title</th><th>Status</th></tr>
-{{range .Findings}}<tr><td class="{{.Severity}}">{{.Severity}}</td><td>{{.ID}}</td><td>{{.Component}}{{.File}}</td><td>{{.Title}}</td><td>{{if .Suppressed}}suppressed: {{.Reason}}{{end}}{{if .Vuln}} reachable: {{.Vuln.Reachable}}{{end}}</td></tr>{{end}}</table>
+{{range .Findings}}<tr><td class="{{.Severity}}">{{.Severity}}</td><td>{{.ID}}</td><td>{{.Component}}{{.File}}</td><td>{{.Title}}</td><td>{{if .Suppressed}}suppressed: {{.Reason}}{{end}}{{if .Vuln}} reachable: {{.Vuln.Reachable}}{{end}}</td></tr>
+{{end}}</table>
+{{with .Notes}}<h2>Notes</h2><ul>
+{{range .}}<li>{{.}}</li>
+{{end}}</ul>{{end}}
 </body></html>`))
+
+// htmlView gives the template the parts that Markdown computes itself.
+type htmlView struct {
+	*Report
+	Head                   headings
+	Bands, IncompleteLines []string
+	UpdateRows             []updateRow
+	HighDirect, TopScores  []*model.Score
+	MoreScores             int
+	UpdateTo               map[string]string
+}
+
+type headings struct{ Violations, Warnings, Excepted, Updates, UpdatesNote, Direct, CRA string }
 
 // HTML renders a static HTML report.
 func (r *Report) HTML() ([]byte, error) {
+	n := min(len(r.Scores), scoreRows)
+	v := htmlView{Report: r, Bands: bands, UpdateRows: r.updateRows(), HighDirect: r.highDirect(),
+		TopScores: r.Scores[:n], MoreScores: len(r.Scores) - n, UpdateTo: map[string]string{},
+		IncompleteLines: CompactIncomplete(r.Incomplete, 5),
+		Head: headings{Violations: headViolations, Warnings: headWarnings, Excepted: headExcepted,
+			Updates: headUpdates, UpdatesNote: updatesNote, Direct: headDirect, CRA: headCRA}}
+	for _, u := range r.Updates {
+		v.UpdateTo[u.PURL] = u.Version
+	}
 	var b bytes.Buffer
-	err := page.Execute(&b, r)
+	err := page.Execute(&b, v)
 	return b.Bytes(), err
 }
 

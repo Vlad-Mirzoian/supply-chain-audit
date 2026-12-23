@@ -43,7 +43,8 @@ composition `incomplete` of the root plus `ssca:incomplete` properties, the
 SPDX creation comment). The printed summary and `summary.md` list the reasons
 in a compact form: duplicates (one per Maven module) are dropped and data
 missing from the offline snapshot is folded into one line that names the first
-packages; `report.json` and `graph --json` keep every reason.
+packages; `report.html` has the same lines, and `report.json` and `graph --json`
+keep every reason.
 
 Causes of an incomplete analysis include: registry or metadata sources that
 could not be read (one reason per source with the number of components), a
@@ -636,12 +637,24 @@ online runs refresh the cache and ignore the seal.
 
 | File | Content |
 |---|---|
-| `summary.md` | the printed summary: decision, bands, violations, reasons of incompleteness |
-| `report.json` | full machine-readable report: components, findings, scores, decision |
-| `report.html` | the same as a standalone HTML page |
+| `summary.md` | the printed summary: decision, bands, violations, warnings, accepted exceptions, updates, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; long tables are cut |
+| `report.json` | full machine-readable report: components, findings, scores, updates, decision |
+| `report.html` | standalone HTML page: the sections of the summary in the same order without the cuts, then the 40 highest scores with their parts, all findings and the notes |
 | `findings.sarif` | findings for GitHub code scanning |
 | `sbom.cdx.json`, `sbom.spdx.json` | CycloneDX 1.6 and SPDX 2.3 SBOMs |
 | `manifest.json` | evidence bundle: SHA-256 of every output, tool version, policy, data snapshot ID |
+
+**Updates.** For every component with reported advisories the reports name the
+version to update to (`updates` in `report.json`: `update_to`, `fixes`,
+`remaining`). The candidates are the later versions of the package that the
+advisories name as fixed; the one that closes the most of the reported
+advisories is taken, and of several the lowest. Findings suppressed by VEX do
+not count. The version follows from the advisories alone. The scan does not
+check it: it can have advisories, risk signals and a health score of its own,
+so a lower CRS is not promised. For a transitive dependency the version is
+usually reached through its parent or an override of the package manager. In
+`vuln.fixed` a finding lists all fixed versions of the package, one per
+release line.
 
 Each scan removes the outputs of an earlier run from `--out` before writing the
 new ones, so `manifest.json` covers every ssca file in the directory. With
