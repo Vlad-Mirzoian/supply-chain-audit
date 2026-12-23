@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -158,6 +159,12 @@ func TestScanEndToEnd(t *testing.T) {
 	}
 	if rep.Decision.ExitCode != 1 || len(rep.CRA) != 1 {
 		t.Errorf("exit %d, CRA %v", rep.Decision.ExitCode, rep.CRA)
+	}
+	// the highest score first; the malicious e@1.0.0 has no fixed version
+	wantUp := []model.Update{{PURL: "pkg:npm/e@1.0.0", Remaining: []string{"MAL-2026-0001"}},
+		{PURL: "pkg:npm/a@1.2.0", Direct: true, Version: "1.3.0", Fixes: []string{"GHSA-test-0001"}}}
+	if !reflect.DeepEqual(rep.Updates, wantUp) {
+		t.Errorf("updates %+v, want %+v", rep.Updates, wantUp)
 	}
 	// malicious e@1.0.0 is reached through the d<->e cycle: risk must propagate to b
 	var bRisk float64
@@ -643,6 +650,9 @@ func TestScanSignalsAndVEX(t *testing.T) {
 	}
 	if fmt.Sprint(ids) != fmt.Sprint(want) {
 		t.Errorf("findings\n%q\nwant\n%q", ids, want)
+	}
+	if len(r.Updates) != 0 {
+		t.Errorf("update for a finding that the VEX statement suppresses: %+v", r.Updates)
 	}
 	if c := r.Counters; c["vex_suppressed"] != 1 || c["suppressed"] != 1 || c["findings_vulnerability"] != 1 || c["findings_dependency-confusion"] != 1 || len(r.CRA) != 0 {
 		t.Errorf("counters %v, CRA %v", c, r.CRA)

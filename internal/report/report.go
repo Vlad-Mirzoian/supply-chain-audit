@@ -46,11 +46,14 @@ type Report struct {
 	Findings        []*model.Finding    `json:"findings"`
 	Scores          []*model.Score      `json:"scores"`
 	TopDirect       []*model.Score      `json:"top_direct_dependencies"`
-	Incomplete      []string            `json:"incomplete,omitempty"`
-	Notes           []string            `json:"notes,omitempty"`
-	Decision        policy.Decision     `json:"decision"`
-	CRA             []CRACandidate      `json:"cra_article14_candidates"`
-	Counters        map[string]int      `json:"counters"`
+	// Updates names for the components with reported advisories the version
+	// that fixes them, the highest score first.
+	Updates    []model.Update  `json:"updates,omitempty"`
+	Incomplete []string        `json:"incomplete,omitempty"`
+	Notes      []string        `json:"notes,omitempty"`
+	Decision   policy.Decision `json:"decision"`
+	CRA        []CRACandidate  `json:"cra_article14_candidates"`
+	Counters   map[string]int  `json:"counters"`
 	// HashCheck counts the components by outcome of the lockfile hash check
 	// (integrity.Hash* values), so that unchecked components are visible.
 	HashCheck  map[string]int     `json:"hash_check"`

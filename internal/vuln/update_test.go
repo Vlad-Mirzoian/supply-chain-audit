@@ -68,3 +68,69 @@ func TestCoversWithoutEntry(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdates(t *testing.T) {
+	npm := func(id, events string) string {
+		return `{"id":"` + id + `","affected":[{"package":{"ecosystem":"npm","name":"a"},"ranges":[` + events + `]}]}`
+	}
+	rng := func(introduced, end, version string) string {
+		return `{"type":"SEMVER","events":[{"introduced":"` + introduced + `"},{"` + end + `":"` + version + `"}]}`
+	}
+	// fixed in 1.20.9 and 2.4.0
+	branches := npm("GHSA-branches", rng("0", "fixed", "1.20.9")+","+rng("2.0.0", "fixed", "2.4.0"))
+	for _, tc := range []struct {
+		name     string
+		records  []string
+		suppress string
+		want     model.Update
+	}{
+		{"lowest fix of the own release line", []string{branches}, "",
+			model.Update{Version: "1.20.9", Fixes: []string{"GHSA-branches"}}},
+		{"one version fixes both", []string{npm("GHSA-1", rng("0", "fixed", "1.10.0")), npm("GHSA-2", rng("0", "fixed", "1.9.0"))}, "",
+			model.Update{Version: "1.10.0", Fixes: []string{"GHSA-1", "GHSA-2"}}},
+		// 2.3.0, the highest of the lowest fixes, is still covered by GHSA-branches
+		{"a fix covered by another advisory", []string{branches, npm("GHSA-2", rng("0", "fixed", "2.3.0"))}, "",
+			model.Update{Version: "2.4.0", Fixes: []string{"GHSA-branches", "GHSA-2"}}},
+		{"no fix for one of two", []string{npm("GHSA-1", rng("0", "fixed", "1.9.0")), npm("GHSA-open", `{"type":"SEMVER","events":[{"introduced":"0"}]}`)}, "",
+			model.Update{Version: "1.9.0", Fixes: []string{"GHSA-1"}, Remaining: []string{"GHSA-open"}}},
+		{"last affected version only", []string{npm("GHSA-last", rng("0", "last_affected", "1.6.0"))}, "",
+			model.Update{Remaining: []string{"GHSA-last"}}},
+		// 1.9.0 is no fix of GHSA-last, but it is later than the last affected version
+		{"last affected version and a fix", []string{npm("GHSA-last", rng("0", "last_affected", "1.6.0")), npm("GHSA-1", rng("0", "fixed", "1.9.0"))}, "",
+			model.Update{Version: "1.9.0", Fixes: []string{"GHSA-last", "GHSA-1"}}},
+		// 1.4.0 is a fix of the 1.4 line, lower than the version in use
+		{"only an earlier fix", []string{npm("GHSA-1", rng("1.3.0", "fixed", "1.4.0")+`,{"type":"SEMVER","events":[{"introduced":"1.5.0"}]}`)}, "",
+			model.Update{Remaining: []string{"GHSA-1"}}},
+		{"suppressed finding", []string{npm("GHSA-1", rng("0", "fixed", "1.9.0")), npm("GHSA-vex", rng("0", "fixed", "3.0.0"))}, "GHSA-vex",
+			model.Update{Version: "1.9.0", Fixes: []string{"GHSA-1"}}},
+	} {
+		m := NewMatcher(nil)
+		c := model.NewComponent(model.NPM, "", "a", "1.5.0")
+		c.Direct = true
+		var fs []*model.Finding
+		for _, s := range tc.records {
+			r := advisory(t, s)
+			if !r.covers(c, c.Version) {
+				t.Fatalf("%s: %s does not cover 1.5.0", tc.name, r.ID)
+			}
+			m.cache[r.ID] = r
+			f := m.finding(c, r)
+			f.Suppressed = r.ID == tc.suppress
+			fs = append(fs, f)
+		}
+		tc.want.PURL, tc.want.Direct = c.PURL, true
+		got := m.Updates([]*model.Component{model.NewComponent(model.NPM, "", "b", "1.0.0"), c}, fs)
+		if !reflect.DeepEqual(got, []model.Update{tc.want}) {
+			t.Errorf("%s:\ngot  %+v\nwant %+v", tc.name, got, tc.want)
+		}
+	}
+	m := NewMatcher(nil)
+	c := model.NewComponent(model.NPM, "", "a", "1.5.0")
+	r := advisory(t, branches)
+	m.cache[r.ID] = r
+	f := m.finding(c, r)
+	f.Suppressed = true
+	if got := m.Updates([]*model.Component{c}, []*model.Finding{f}); got != nil {
+		t.Errorf("all findings suppressed: %+v", got)
+	}
+}

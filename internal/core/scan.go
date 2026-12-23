@@ -136,6 +136,7 @@ type scan struct {
 	comps     []*model.Component
 	heurComps []*model.Component // components that get registry metadata and malicious-package signals
 
+	matcher    *vuln.Matcher // keeps the advisories of the run
 	findings   []*model.Finding
 	signals    map[string][]model.Signal // by purl
 	incomplete []string                  // reasons, in the order of the steps
@@ -208,6 +209,7 @@ func (s *scan) describeInput() {
 // need the metadata.
 func (s *scan) collect(ctx context.Context) (vulnFs, ciFs []*model.Finding) {
 	matcher := vuln.NewMatcher(s.Net)
+	s.matcher = matcher
 	if !s.IncludeDev {
 		matcher.VulnScope = func(c *model.Component) bool { return c.Scope.Production() }
 	}
@@ -442,6 +444,11 @@ func (s *scan) decide() {
 			return a.CRS > b.CRS
 		}
 		return a.PURL < b.PURL
+	})
+	// after the VEX statements and in the order of the scores
+	s.r.Updates = s.matcher.Updates(s.comps, s.findings)
+	sort.SliceStable(s.r.Updates, func(i, j int) bool {
+		return scores[s.r.Updates[i].PURL].CRS > scores[s.r.Updates[j].PURL].CRS
 	})
 	s.r.TopDirect = risk.TopDirect(s.g, scores)
 	s.r.Notes = append(append([]string{}, s.g.Notes...), s.reachNotes...)

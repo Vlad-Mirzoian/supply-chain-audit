@@ -448,6 +448,22 @@ type Vulnerability struct {
 	LocallyConfirmed bool   `json:"locally_confirmed"`
 }
 
+// Update names the version of a vulnerable component that fixes the reported
+// advisories. It is derived from the advisories alone: the version can have
+// advisories of its own, which the scan has not asked for, and its health and
+// malicious-package indicators are not known, so that a lower score does not
+// follow.
+type Update struct {
+	PURL   string `json:"purl"`
+	Direct bool   `json:"direct"`
+	// Version is empty when the advisories name no version that fixes any.
+	Version string `json:"update_to,omitempty"`
+	// Fixes and Remaining are the reported advisories that do not and that
+	// still do cover Version.
+	Fixes     []string `json:"fixes,omitempty"`
+	Remaining []string `json:"remaining,omitempty"`
+}
+
 // CVEs returns the CVE identifiers among the ID and aliases.
 func (v *Vulnerability) CVEs() []string {
 	var out []string
