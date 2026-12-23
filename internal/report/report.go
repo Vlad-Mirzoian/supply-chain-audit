@@ -46,14 +46,14 @@ type Report struct {
 	Findings        []*model.Finding    `json:"findings"`
 	Scores          []*model.Score      `json:"scores"`
 	TopDirect       []*model.Score      `json:"top_direct_dependencies"`
-	// Updates names for the components with reported advisories the version
-	// that fixes them, the highest score first.
-	Updates    []model.Update  `json:"updates,omitempty"`
-	Incomplete []string        `json:"incomplete,omitempty"`
-	Notes      []string        `json:"notes,omitempty"`
-	Decision   policy.Decision `json:"decision"`
-	CRA        []CRACandidate  `json:"cra_article14_candidates"`
-	Counters   map[string]int  `json:"counters"`
+	// FixedVersions names for the components with reported advisories the
+	// version that fixes them, the highest score first.
+	FixedVersions []model.FixedVersion `json:"fixed_versions,omitempty"`
+	Incomplete    []string             `json:"incomplete,omitempty"`
+	Notes         []string             `json:"notes,omitempty"`
+	Decision      policy.Decision      `json:"decision"`
+	CRA           []CRACandidate       `json:"cra_article14_candidates"`
+	Counters      map[string]int       `json:"counters"`
 	// HashCheck counts the components by outcome of the lockfile hash check
 	// (integrity.Hash* values), so that unchecked components are visible.
 	HashCheck  map[string]int     `json:"hash_check"`
@@ -274,14 +274,17 @@ const (
 	headViolations = "Policy violations (build blocked)"
 	headWarnings   = "Warnings (%d)"
 	headExcepted   = "Accepted by exceptions of the policy (%d)"
-	headUpdates    = "Updates that fix the reported advisories"
+	headFixed      = "Fixed versions of vulnerable components"
 	headDirect     = "Direct dependencies with the highest subtree risk"
 	headCRA        = "CRA Article 14 candidates (actively exploited)"
 )
 
-// updatesNote keeps the version from being read as a promise of a lower score.
-const updatesNote = "The lowest fixed version named in the advisories that closes the most of them. " +
-	"The scan has not checked that version itself: it can have advisories and risk signals of its own, so scan again after the update."
+// fixedNote says how far the table of fixed versions can be relied on: it
+// repeats the advisories and is no instruction to install the version.
+const fixedNote = "The lowest version that fixes the most reported vulnerabilities, according to the advisories. " +
+	"Compatibility with the project is not checked. For a transitive component, first look for a newer version of the dependency " +
+	"that brings it in; override its version only if there is none. Update modules of one product together. " +
+	"Test the project and scan it again afterwards."
 
 var bands = []string{model.SevCritical, model.SevHigh, model.SevMedium, model.SevLow}
 
@@ -296,19 +299,25 @@ func (r *Report) highDirect() []*model.Score {
 	return r.TopDirect
 }
 
-// updateRow is one row of the table of updates.
-type updateRow struct{ Component, Dependency, Version, Fixes, Remaining string }
+// fixedRow is one row of the table of fixed versions.
+type fixedRow struct{ Component, BroughtInBy, Version, Fixes, Remaining string }
 
-func (r *Report) updateRows() []updateRow {
-	var rows []updateRow
-	for _, u := range r.Updates {
-		row := updateRow{Component: u.PURL, Dependency: "transitive", Version: u.Version, Remaining: firstOf(u.Remaining, 3),
-			Fixes: fmt.Sprintf("%d of %d", len(u.Fixes), len(u.Fixes)+len(u.Remaining))}
-		if u.Direct {
-			row.Dependency = "direct"
+// fixedRows builds the rows; format sets a package name (name@version) for
+// the report at hand.
+func (r *Report) fixedRows(format func(string) string) []fixedRow {
+	var rows []fixedRow
+	for _, f := range r.FixedVersions {
+		row := fixedRow{Component: format(purlName(f.PURL)), BroughtInBy: "direct", Version: f.Version, Remaining: firstOf(f.Remaining, 3),
+			Fixes: fmt.Sprintf("%d of %d", len(f.Fixes), len(f.Fixes)+len(f.Remaining))}
+		if !f.Direct {
+			var names []string
+			for _, p := range f.BroughtInBy {
+				names = append(names, format(purlName(p)))
+			}
+			row.BroughtInBy = firstOf(names, 1)
 		}
-		if u.Version == "" {
-			row.Version = "no fixed version named"
+		if f.Version == "" {
+			row.Version = "none named"
 		}
 		rows = append(rows, row)
 	}
@@ -369,14 +378,14 @@ func (r *Report) Markdown() string {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", esc(ruleName(v)), code(v.Component), esc(v.Finding), esc(v.Excepted))
 		}
 	}
-	if rows := r.updateRows(); len(rows) > 0 {
-		b.WriteString("\n### " + headUpdates + "\n\n" + updatesNote + "\n\n| Component | Dependency | Update to | Fixes | Still open |\n|---|---|---|---|---|\n")
+	if rows := r.fixedRows(code); len(rows) > 0 {
+		b.WriteString("\n### " + headFixed + "\n\n" + fixedNote + "\n\n| Component | Brought in by | Fixed in | Fixes | Still open |\n|---|---|---|---|---|\n")
 		for i, u := range rows {
 			if i == 10 {
 				fmt.Fprintf(&b, "| … %d more | | | | |\n", len(rows)-10)
 				break
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", code(u.Component), u.Dependency, esc(u.Version), u.Fixes, esc(u.Remaining))
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", u.Component, u.BroughtInBy, esc(u.Version), u.Fixes, esc(u.Remaining))
 		}
 	}
 	if len(r.TopDirect) > 0 {
@@ -586,8 +595,8 @@ th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c7530
 {{with .Decision.Excepted}}<h2>{{count $.Head.Excepted .}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Reason</th></tr>
 {{range .}}<tr><td>{{rule .}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Excepted}}</td></tr>
 {{end}}</table>{{end}}
-{{with .UpdateRows}}<h2>{{$.Head.Updates}}</h2><p>{{$.Head.UpdatesNote}}</p><table><tr><th>Component</th><th>Dependency</th><th>Update to</th><th>Fixes</th><th>Still open</th></tr>
-{{range .}}<tr><td>{{.Component}}</td><td>{{.Dependency}}</td><td>{{.Version}}</td><td>{{.Fixes}}</td><td>{{.Remaining}}</td></tr>
+{{with .FixedRows}}<h2>{{$.Head.Fixed}}</h2><p>{{$.Head.FixedNote}}</p><table><tr><th>Component</th><th>Brought in by</th><th>Fixed in</th><th>Fixes</th><th>Still open</th></tr>
+{{range .}}<tr><td>{{.Component}}</td><td>{{.BroughtInBy}}</td><td>{{.Version}}</td><td>{{.Fixes}}</td><td>{{.Remaining}}</td></tr>
 {{end}}</table>{{end}}
 {{if .TopDirect}}<h2>{{.Head.Direct}}</h2><table><tr><th>Direct dependency</th><th>Subtree risk</th><th>Worst path</th></tr>
 {{range .HighDirect}}<tr><td>{{.PURL}}</td><td>{{f1 .Subtree}}</td><td>{{join .WorstPath " → "}}</td></tr>
@@ -605,9 +614,9 @@ th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c7530
 {{end}}</ul>{{end}}
 {{range .IncompleteLines}}<p class="incomplete">incomplete: {{.}}</p>
 {{end}}
-<h2>Highest composite risk scores</h2><table><tr><th>Component</th><th>Scope</th><th>CRS</th><th>c</th><th>V</th><th>H</th><th>M</th><th>Signals</th><th>Update to</th></tr>
+<h2>Highest composite risk scores</h2><table><tr><th>Component</th><th>Scope</th><th>CRS</th><th>c</th><th>V</th><th>H</th><th>M</th><th>Signals</th><th>Fixed in</th></tr>
 {{range .TopScores}}<tr><td>{{.PURL}}</td><td>{{.Scope}}</td><td class="{{.Band}}">{{f1 .CRS}}</td><td>{{f1 .C}}</td><td>{{printf "%.2f" .V}}</td><td>{{printf "%.2f" .H}}</td><td>{{printf "%.2f" .M}}</td>
-<td>{{range .Signals}}{{.Reason}}<br>{{end}}{{.Override}}</td><td>{{index $.UpdateTo .PURL}}</td></tr>
+<td>{{range .Signals}}{{.Reason}}<br>{{end}}{{.Override}}</td><td>{{index $.FixedIn .PURL}}</td></tr>
 {{end}}</table>
 {{with .MoreScores}}<p>… {{.}} more in report.json</p>{{end}}
 <h2>Findings</h2><table><tr><th>Severity</th><th>ID</th><th>Component / file</th><th>Title</th><th>Status</th></tr>
@@ -623,24 +632,24 @@ type htmlView struct {
 	*Report
 	Head                   headings
 	Bands, IncompleteLines []string
-	UpdateRows             []updateRow
+	FixedRows              []fixedRow
 	HighDirect, TopScores  []*model.Score
 	MoreScores             int
-	UpdateTo               map[string]string
+	FixedIn                map[string]string
 }
 
-type headings struct{ Violations, Warnings, Excepted, Updates, UpdatesNote, Direct, CRA string }
+type headings struct{ Violations, Warnings, Excepted, Fixed, FixedNote, Direct, CRA string }
 
 // HTML renders a static HTML report.
 func (r *Report) HTML() ([]byte, error) {
 	n := min(len(r.Scores), scoreRows)
-	v := htmlView{Report: r, Bands: bands, UpdateRows: r.updateRows(), HighDirect: r.highDirect(),
-		TopScores: r.Scores[:n], MoreScores: len(r.Scores) - n, UpdateTo: map[string]string{},
+	v := htmlView{Report: r, Bands: bands, FixedRows: r.fixedRows(func(s string) string { return s }), HighDirect: r.highDirect(),
+		TopScores: r.Scores[:n], MoreScores: len(r.Scores) - n, FixedIn: map[string]string{},
 		IncompleteLines: CompactIncomplete(r.Incomplete, 5),
 		Head: headings{Violations: headViolations, Warnings: headWarnings, Excepted: headExcepted,
-			Updates: headUpdates, UpdatesNote: updatesNote, Direct: headDirect, CRA: headCRA}}
-	for _, u := range r.Updates {
-		v.UpdateTo[u.PURL] = u.Version
+			Fixed: headFixed, FixedNote: fixedNote, Direct: headDirect, CRA: headCRA}}
+	for _, f := range r.FixedVersions {
+		v.FixedIn[f.PURL] = f.Version
 	}
 	var b bytes.Buffer
 	err := page.Execute(&b, v)

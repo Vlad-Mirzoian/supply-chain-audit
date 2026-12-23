@@ -346,6 +346,33 @@ func (g *Graph) PropagateScopes() {
 	}
 }
 
+// BroughtInBy returns the direct dependencies from which the component can be
+// reached, in the order of their purls; it includes the component itself if
+// that is a direct dependency.
+func (g *Graph) BroughtInBy(purl string) []string {
+	parents := map[string][]string{}
+	for from, es := range g.Out {
+		for _, e := range es {
+			parents[e.To] = append(parents[e.To], from)
+		}
+	}
+	var out []string
+	seen := map[string]bool{purl: true, g.Root: true}
+	for q := []string{purl}; len(q) > 0; q = q[1:] {
+		for _, p := range parents[q[0]] {
+			if p == g.Root {
+				out = append(out, q[0])
+			}
+			if !seen[p] {
+				seen[p] = true
+				q = append(q, p)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ProductionView returns the part of g that the application ships: the root,
 // the components of a production scope (Scope.Production) and the edges among
 // them. Nodes are shared with g. Analyses that only concern shipped code, such
@@ -438,7 +465,7 @@ type Vulnerability struct {
 	EPSS       float64  `json:"epss"`
 	KEV        bool     `json:"kev"`
 	// Fixed are the versions of this package that the advisory names as fixed,
-	// one per release line; Report.Updates names the one to update to.
+	// one per release line; Report.FixedVersions names one per component.
 	Fixed []string `json:"fixed,omitempty"`
 	// Reachable is "yes", "no" or "unknown" (package-level import reachability).
 	Reachable string `json:"reachable"`
@@ -448,16 +475,18 @@ type Vulnerability struct {
 	LocallyConfirmed bool   `json:"locally_confirmed"`
 }
 
-// Update names the version of a vulnerable component that fixes the reported
-// advisories. It is derived from the advisories alone: the version can have
-// advisories of its own, which the scan has not asked for, and its health and
-// malicious-package indicators are not known, so that a lower score does not
-// follow.
-type Update struct {
+// FixedVersion names the version in which the reported advisories of a
+// component are fixed. It is derived from the advisories alone: whether the
+// version is compatible with the project, has advisories of its own or has a
+// lower score is not known, so it is information and not an instruction.
+type FixedVersion struct {
 	PURL   string `json:"purl"`
 	Direct bool   `json:"direct"`
+	// BroughtInBy are the direct dependencies through which a transitive
+	// component comes into the project.
+	BroughtInBy []string `json:"brought_in_by,omitempty"`
 	// Version is empty when the advisories name no version that fixes any.
-	Version string `json:"update_to,omitempty"`
+	Version string `json:"fixed_in,omitempty"`
 	// Fixes and Remaining are the reported advisories that do not and that
 	// still do cover Version.
 	Fixes     []string `json:"fixes,omitempty"`

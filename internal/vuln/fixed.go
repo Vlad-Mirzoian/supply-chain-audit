@@ -6,30 +6,30 @@ import (
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
-// Updates names for every component with reported advisories the version to
-// update to. The candidates are the later versions that the advisories name
+// FixedVersions names for every component with reported advisories the version
+// that fixes them. The candidates are the later versions that the advisories name
 // as fixed; the one that the fewest advisories still cover is taken, and of
 // several the lowest. The advisories are compared with each other because the
 // fix of one can be covered by another (fixed in 1.9 and 2.4, the other one
 // only in 2.3). Suppressed findings do not count. The records come from
-// Match; nothing is fetched. The updates are in the order of comps.
-func (m *Matcher) Updates(comps []*model.Component, findings []*model.Finding) []model.Update {
+// Match; nothing is fetched. The result is in the order of comps.
+func (m *Matcher) FixedVersions(comps []*model.Component, findings []*model.Finding) []model.FixedVersion {
 	reported := map[string][]*model.Finding{}
 	for _, f := range findings {
 		if f.Vuln != nil && !f.Suppressed {
 			reported[f.Component] = append(reported[f.Component], f)
 		}
 	}
-	var out []model.Update
+	var out []model.FixedVersion
 	for _, c := range comps {
 		if fs := reported[c.PURL]; len(fs) > 0 {
-			out = append(out, m.update(c, fs))
+			out = append(out, m.fixedVersion(c, fs))
 		}
 	}
 	return out
 }
 
-func (m *Matcher) update(c *model.Component, fs []*model.Finding) model.Update {
+func (m *Matcher) fixedVersion(c *model.Component, fs []*model.Finding) model.FixedVersion {
 	var candidates []string
 	for _, f := range fs {
 		for _, v := range f.Vuln.Fixed {
@@ -39,9 +39,9 @@ func (m *Matcher) update(c *model.Component, fs []*model.Finding) model.Update {
 		}
 	}
 	slices.SortStableFunc(candidates, func(a, b string) int { return Compare(c.Ecosystem, a, b) })
-	// at builds the update to version v; the version in use fixes nothing
-	at := func(v string) model.Update {
-		u := model.Update{PURL: c.PURL, Direct: c.Direct, Version: v}
+	// at is the result for version v; the version in use fixes nothing
+	at := func(v string) model.FixedVersion {
+		u := model.FixedVersion{PURL: c.PURL, Direct: c.Direct, Version: v}
 		for _, f := range fs {
 			if r := m.cache[f.ID]; v == "" || r == nil || r.covers(c, v) {
 				u.Remaining = append(u.Remaining, f.ID)

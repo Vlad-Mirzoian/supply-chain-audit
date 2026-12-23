@@ -446,10 +446,7 @@ func (s *scan) decide() {
 		return a.PURL < b.PURL
 	})
 	// after the VEX statements and in the order of the scores
-	s.r.Updates = s.matcher.Updates(s.comps, s.findings)
-	sort.SliceStable(s.r.Updates, func(i, j int) bool {
-		return scores[s.r.Updates[i].PURL].CRS > scores[s.r.Updates[j].PURL].CRS
-	})
+	s.r.FixedVersions = s.fixedVersions(scores)
 	s.r.TopDirect = risk.TopDirect(s.g, scores)
 	s.r.Notes = append(append([]string{}, s.g.Notes...), s.reachNotes...)
 	for _, d := range s.dismissed {
@@ -457,6 +454,26 @@ func (s *scan) decide() {
 	}
 	s.r.Stats = stats(s.g, s.comps, scores)
 	s.countFindings()
+}
+
+// fixedVersions names the fixed version of every component with reported
+// advisories, the highest score first. A shipped component is traced to the
+// direct dependencies of the shipped application only.
+func (s *scan) fixedVersions(scores map[string]*model.Score) []model.FixedVersion {
+	fixed := s.matcher.FixedVersions(s.comps, s.findings)
+	sort.SliceStable(fixed, func(i, j int) bool { return scores[fixed[i].PURL].CRS > scores[fixed[j].PURL].CRS })
+	prod := s.g.ProductionView()
+	for i, f := range fixed {
+		if f.Direct {
+			continue
+		}
+		g := s.g
+		if g.Nodes[f.PURL].Scope.Production() {
+			g = prod
+		}
+		fixed[i].BroughtInBy = g.BroughtInBy(f.PURL)
+	}
+	return fixed
 }
 
 func stats(g *model.Graph, comps []*model.Component, scores map[string]*model.Score) report.Stats {

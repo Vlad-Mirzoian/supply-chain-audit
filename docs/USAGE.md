@@ -637,24 +637,31 @@ online runs refresh the cache and ignore the seal.
 
 | File | Content |
 |---|---|
-| `summary.md` | the printed summary: decision, bands, violations, warnings, accepted exceptions, updates, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; long tables are cut |
-| `report.json` | full machine-readable report: components, findings, scores, updates, decision |
+| `summary.md` | the printed summary: decision, bands, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; long tables are cut |
+| `report.json` | full machine-readable report: components, findings, scores, fixed versions, decision |
 | `report.html` | standalone HTML page: the sections of the summary in the same order without the cuts, then the 40 highest scores with their parts, all findings and the notes |
 | `findings.sarif` | findings for GitHub code scanning |
 | `sbom.cdx.json`, `sbom.spdx.json` | CycloneDX 1.6 and SPDX 2.3 SBOMs |
 | `manifest.json` | evidence bundle: SHA-256 of every output, tool version, policy, data snapshot ID |
 
-**Updates.** For every component with reported advisories the reports name the
-version to update to (`updates` in `report.json`: `update_to`, `fixes`,
-`remaining`). The candidates are the later versions of the package that the
-advisories name as fixed; the one that closes the most of the reported
-advisories is taken, and of several the lowest. Findings suppressed by VEX do
-not count. The version follows from the advisories alone. The scan does not
-check it: it can have advisories, risk signals and a health score of its own,
-so a lower CRS is not promised. For a transitive dependency the version is
-usually reached through its parent or an override of the package manager. In
-`vuln.fixed` a finding lists all fixed versions of the package, one per
-release line.
+**Fixed versions.** For every component with reported advisories the reports
+name the version in which they are fixed and the direct dependency that brings
+the component in (`fixed_versions` in `report.json`: `fixed_in`,
+`brought_in_by`, `fixes`, `remaining`). The candidates are the later versions
+of the package that the advisories name as fixed; the one that fixes the most
+of the reported advisories is taken, and of several the lowest. Findings
+suppressed by VEX do not count.
+
+The table repeats what the advisories say and is no instruction to install the
+version. The scan does not check whether it is compatible with the project,
+and it can have advisories and risk signals of its own, so a lower CRS is not
+promised. A transitive component is best updated through a newer version of
+the dependency that brings it in. If there is none, its version can be
+overridden (Maven `dependencyManagement`, npm `overrides`, Yarn `resolutions`,
+uv `override-dependencies`) at the risk that the dependency does not work with
+it. Every component is looked at on its own, so modules of one product can
+have different versions in the table; update them together. In `vuln.fixed` a
+finding lists all fixed versions of the package, one per release line.
 
 Each scan removes the outputs of an earlier run from `--out` before writing the
 new ones, so `manifest.json` covers every ssca file in the directory. With
