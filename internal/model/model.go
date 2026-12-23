@@ -437,7 +437,9 @@ type Vulnerability struct {
 	CVSSVector string   `json:"cvss_vector,omitempty"`
 	EPSS       float64  `json:"epss"`
 	KEV        bool     `json:"kev"`
-	Fixed      []string `json:"fixed,omitempty"`
+	// Fixed are the versions of this package that the advisory names as fixed,
+	// one per release line; Report.Updates names the one to update to.
+	Fixed []string `json:"fixed,omitempty"`
 	// Reachable is "yes", "no" or "unknown" (package-level import reachability).
 	Reachable string `json:"reachable"`
 	// VEX status applied to this finding, if any.

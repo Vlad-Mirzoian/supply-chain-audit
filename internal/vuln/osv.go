@@ -6,6 +6,7 @@ package vuln
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -42,20 +43,24 @@ type OSV struct {
 		Type  string `json:"type"`
 		Score string `json:"score"`
 	} `json:"severity"`
-	Affected []struct {
-		Package struct {
-			Ecosystem string `json:"ecosystem"`
-			Name      string `json:"name"`
-		} `json:"package"`
-		Ranges []struct {
-			Type   string  `json:"type"`
-			Events []Event `json:"events"`
-		} `json:"ranges"`
-		Versions          []string       `json:"versions"`
-		DatabaseSpecific  map[string]any `json:"database_specific"`
-		EcosystemSpecific map[string]any `json:"ecosystem_specific"`
-	} `json:"affected"`
+	Affected         []Affected     `json:"affected"`
 	DatabaseSpecific map[string]any `json:"database_specific"`
+}
+
+// Affected is the part of an advisory that concerns one package. An advisory
+// can name several packages (a library and the products that bundle it).
+type Affected struct {
+	Package struct {
+		Ecosystem string `json:"ecosystem"`
+		Name      string `json:"name"`
+	} `json:"package"`
+	Ranges []struct {
+		Type   string  `json:"type"`
+		Events []Event `json:"events"`
+	} `json:"ranges"`
+	Versions          []string       `json:"versions"`
+	DatabaseSpecific  map[string]any `json:"database_specific"`
+	EcosystemSpecific map[string]any `json:"ecosystem_specific"`
 }
 
 func osvEcosystem(eco string) string {
@@ -191,7 +196,7 @@ func (m *Matcher) Match(ctx context.Context, comps []*model.Component) ([]*model
 			if r.Withdrawn != "" {
 				continue
 			}
-			if !m.confirm(c, r) {
+			if !r.covers(c, c.Version) { // re-check of the answer of OSV
 				m.mu.Lock()
 				m.Rejected++
 				m.mu.Unlock()
@@ -317,33 +322,17 @@ func prefRank(id string) int {
 	return 2
 }
 
-// confirm re-checks the affected ranges with the ecosystem comparator.
-func (m *Matcher) confirm(c *model.Component, r *OSV) bool {
-	eco := osvEcosystem(c.Ecosystem)
-	name := c.FullName()
-	if c.Ecosystem == model.PyPI {
-		name = pypi.Normalise(name)
-	}
-	matched := false
-	for _, a := range r.Affected {
-		an := a.Package.Name
-		if c.Ecosystem == model.PyPI {
-			an = pypi.Normalise(an)
-		}
-		if a.Package.Ecosystem != eco || an != name {
-			continue
-		}
-		matched = true
-		for _, v := range a.Versions {
-			if v == c.Version {
-				return true
-			}
+// covers reports whether the advisory applies to a version of the package of
+// c, by the affected ranges and the comparator of the ecosystem. The version
+// need not be the one in use.
+func (r *OSV) covers(c *model.Component, version string) bool {
+	own := r.of(c)
+	for _, a := range own {
+		if slices.Contains(a.Versions, version) {
+			return true
 		}
 		for _, rg := range a.Ranges {
-			if rg.Type == "GIT" {
-				continue
-			}
-			if AffectedBy(c.Ecosystem, c.Version, rg.Events) {
+			if rg.Type != "GIT" && AffectedBy(c.Ecosystem, version, rg.Events) {
 				return true
 			}
 		}
@@ -351,7 +340,43 @@ func (m *Matcher) confirm(c *model.Component, r *OSV) bool {
 			return true // whole package affected (typical for MAL- records)
 		}
 	}
-	return !matched && strings.HasPrefix(r.ID, "MAL-")
+	return len(own) == 0 && strings.HasPrefix(r.ID, "MAL-")
+}
+
+// of returns the parts of the advisory that concern the package of c.
+func (r *OSV) of(c *model.Component) []Affected {
+	eco, name := osvEcosystem(c.Ecosystem), c.FullName()
+	if c.Ecosystem == model.PyPI {
+		name = pypi.Normalise(name)
+	}
+	var own []Affected
+	for _, a := range r.Affected {
+		an := a.Package.Name
+		if c.Ecosystem == model.PyPI {
+			an = pypi.Normalise(an)
+		}
+		if a.Package.Ecosystem == eco && an == name {
+			own = append(own, a)
+		}
+	}
+	return own
+}
+
+// fixedVersions lists the versions of the package of c that the advisory
+// names as fixed. The entries of other packages and the commits of GIT ranges
+// are left out: they are no versions to which c could be updated.
+func (r *OSV) fixedVersions(c *model.Component) []string {
+	var out []string
+	for _, a := range r.of(c) {
+		for _, rg := range a.Ranges {
+			for _, e := range rg.Events {
+				if rg.Type != "GIT" && e.Fixed != "" && !slices.Contains(out, e.Fixed) {
+					out = append(out, e.Fixed)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // AffectedBy evaluates an OSV event list for one version.
@@ -407,17 +432,9 @@ func AffectedBy(eco, v string, events []Event) bool {
 }
 
 func (m *Matcher) finding(c *model.Component, r *OSV) *model.Finding {
-	v := &model.Vulnerability{ID: r.ID, Aliases: r.Aliases, Summary: r.Summary, Reachable: "unknown", LocallyConfirmed: true}
+	v := &model.Vulnerability{ID: r.ID, Aliases: r.Aliases, Summary: r.Summary, Reachable: "unknown", LocallyConfirmed: true,
+		Fixed: r.fixedVersions(c)}
 	v.CVSS, v.CVSSVector = baseScore(r)
-	for _, a := range r.Affected {
-		for _, rg := range a.Ranges {
-			for _, e := range rg.Events {
-				if e.Fixed != "" {
-					v.Fixed = append(v.Fixed, e.Fixed)
-				}
-			}
-		}
-	}
 	f := &model.Finding{
 		ID: r.ID, Kind: model.KindVulnerability, Component: c.PURL, Vuln: v,
 		Title: r.Summary, Module: "M2",
