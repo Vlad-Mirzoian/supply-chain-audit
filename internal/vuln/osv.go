@@ -123,30 +123,44 @@ type query struct {
 
 // Match returns vulnerability and malicious-package findings for comps.
 func (m *Matcher) Match(ctx context.Context, comps []*model.Component) ([]*model.Finding, error) {
+	ids, err := m.advisoryIDs(ctx, comps)
+	if err != nil {
+		return nil, err
+	}
+	m.limitToScope(comps, ids)
+	// fetch full records in parallel
+	all := map[string]bool{}
+	for _, l := range ids {
+		for _, id := range l {
+			all[id] = true
+		}
+	}
+	if err := m.fetchAll(ctx, all); err != nil {
+		return nil, err
+	}
+	out := m.findings(comps, ids)
+	return out, m.enrich(ctx, out)
+}
+
+// advisoryIDs asks OSV which records name the version of each component.
+func (m *Matcher) advisoryIDs(ctx context.Context, comps []*model.Component) ([][]string, error) {
 	ids := make([][]string, len(comps))
 	const batch = 1000
 	for start := 0; start < len(comps); start += batch {
-		end := min(start+batch, len(comps))
 		var qs []query
-		for _, c := range comps[start:end] {
+		for _, c := range comps[start:min(start+batch, len(comps))] {
 			var q query
 			q.Package.Name, q.Package.Ecosystem, q.Version = c.FullName(), osvEcosystem(c.Ecosystem), c.Version
 			qs = append(qs, q)
 		}
+		// an answer in several pages: the next pages are asked for together
 		for len(qs) > 0 {
-			var resp struct {
-				Results []struct {
-					Vulns []struct {
-						ID string `json:"id"`
-					} `json:"vulns"`
-					NextPageToken string `json:"next_page_token"`
-				} `json:"results"`
-			}
-			if err := m.Net.PostJSON(ctx, API+"/querybatch", map[string]any{"queries": qs}, &resp); err != nil {
-				return nil, fmt.Errorf("OSV querybatch: %w", err)
+			results, err := m.queryBatch(ctx, qs)
+			if err != nil {
+				return nil, err
 			}
 			var next []query
-			for i, r := range resp.Results {
+			for i, r := range results {
 				idx := start + i
 				if qs[i].PageToken != "" {
 					idx = indexOf(comps, qs[i])
@@ -163,7 +177,29 @@ func (m *Matcher) Match(ctx context.Context, comps []*model.Component) ([]*model
 			qs = next
 		}
 	}
-	// components outside VulnScope keep only the known-malicious records
+	return ids, nil
+}
+
+type queryResult struct {
+	Vulns []struct {
+		ID string `json:"id"`
+	} `json:"vulns"`
+	NextPageToken string `json:"next_page_token"`
+}
+
+func (m *Matcher) queryBatch(ctx context.Context, qs []query) ([]queryResult, error) {
+	var resp struct {
+		Results []queryResult `json:"results"`
+	}
+	if err := m.Net.PostJSON(ctx, API+"/querybatch", map[string]any{"queries": qs}, &resp); err != nil {
+		return nil, fmt.Errorf("OSV querybatch: %w", err)
+	}
+	return resp.Results, nil
+}
+
+// limitToScope keeps only the known-malicious records of the components
+// outside VulnScope.
+func (m *Matcher) limitToScope(comps []*model.Component, ids [][]string) {
 	for i, c := range comps {
 		if m.VulnScope == nil || m.VulnScope(c) || len(ids[i]) == 0 {
 			continue
@@ -179,21 +215,13 @@ func (m *Matcher) Match(ctx context.Context, comps []*model.Component) ([]*model
 		}
 		ids[i] = mal
 	}
-	// fetch full records in parallel
-	all := map[string]bool{}
-	for _, l := range ids {
-		for _, id := range l {
-			all[id] = true
-		}
-	}
-	if err := m.fetchAll(ctx, all); err != nil {
-		return nil, err
-	}
+}
+
+// findings makes a finding of every record that covers its component.
+func (m *Matcher) findings(comps []*model.Component, ids [][]string) []*model.Finding {
 	var out []*model.Finding
-	var cves []string
 	for i, c := range comps {
-		recs := m.dedupe(ids[i])
-		for _, r := range recs {
+		for _, r := range m.dedupe(ids[i]) {
 			if r.Withdrawn != "" {
 				continue
 			}
@@ -203,30 +231,36 @@ func (m *Matcher) Match(ctx context.Context, comps []*model.Component) ([]*model
 				m.mu.Unlock()
 				continue
 			}
-			f := m.finding(c, r)
-			out = append(out, f)
-			if f.Vuln != nil {
-				cves = append(cves, f.Vuln.CVEs()...)
-			}
+			out = append(out, m.finding(c, r))
 		}
 	}
-	// enrichment
+	return out
+}
+
+// enrich adds the EPSS scores and the KEV mark. The error names a source that
+// could not be read; the other one still counts.
+func (m *Matcher) enrich(ctx context.Context, findings []*model.Finding) error {
+	var cves []string
+	for _, f := range findings {
+		if f.Vuln != nil {
+			cves = append(cves, f.Vuln.CVEs()...)
+		}
+	}
 	scores, err := m.EPSS.Scores(ctx, cves)
 	if err != nil {
 		scores = nil
 	}
 	kev, kerr := m.KEV.Set(ctx)
-	for _, f := range out {
+	if kerr != nil {
+		kev = nil
+	}
+	for _, f := range findings {
 		if f.Vuln == nil {
 			continue
 		}
 		for _, cve := range f.Vuln.CVEs() {
-			if s := scores[cve]; s > f.Vuln.EPSS {
-				f.Vuln.EPSS = s
-			}
-			if kerr == nil && kev[cve] {
-				f.Vuln.KEV = true
-			}
+			f.Vuln.EPSS = max(f.Vuln.EPSS, scores[cve])
+			f.Vuln.KEV = f.Vuln.KEV || kev[cve]
 		}
 	}
 	var gaps []string
@@ -237,9 +271,9 @@ func (m *Matcher) Match(ctx context.Context, comps []*model.Component) ([]*model
 		gaps = append(gaps, "KEV: "+kerr.Error())
 	}
 	if len(gaps) > 0 {
-		return out, errors.New("enrichment incomplete: " + strings.Join(gaps, "; "))
+		return errors.New("enrichment incomplete: " + strings.Join(gaps, "; "))
 	}
-	return out, nil
+	return nil
 }
 
 func indexOf(comps []*model.Component, q query) int {
