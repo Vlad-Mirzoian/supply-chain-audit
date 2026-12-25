@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -32,62 +31,12 @@ func cmdSBOM(args []string) int {
 	if code, ok := parseArgs(fs, args); !ok {
 		return code
 	}
-	if *minScore < 0 || *minScore > 100 {
-		fmt.Fprintf(os.Stderr, "error: --min-score %v is not a percentage from 0 to 100\n", *minScore)
-		return exitUsage
-	}
-	if strings.HasPrefix(*validate, "-") {
-		fmt.Fprintf(os.Stderr, "error: --validate needs the SBOM file right after it, got %q (other flags go before --validate)\n", *validate)
-		return exitUsage
-	}
-	set := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	if *validate == "" {
-		for _, f := range []string{"min-score", "json"} {
-			if set[f] {
-				fmt.Fprintf(os.Stderr, "error: --%s applies only to --validate\n", f)
-				return exitUsage
-			}
-		}
-	}
-	if set["enrich"] && set["no-enrich"] {
-		fmt.Fprintln(os.Stderr, "error: --enrich and --no-enrich exclude each other")
-		return exitUsage
-	}
-	if *validate != "" && (set["enrich"] || set["no-enrich"]) {
-		fmt.Fprintln(os.Stderr, "error: --enrich and --no-enrich apply only to generating an SBOM, not to --validate")
+	if msg := sbomFlagError(fs, *validate, *minScore); msg != "" {
+		fmt.Fprintln(os.Stderr, "error:", msg)
 		return exitUsage
 	}
 	if *validate != "" {
-		// these would be silently ignored: --validate reads a file and
-		// builds no graph
-		for _, f := range []string{"out", "ecosystem", "runtime-only", "resolve", "now", "offline", "cache"} {
-			if set[f] {
-				fmt.Fprintf(os.Stderr, "error: --%s applies only to generating an SBOM, not to --validate\n", f)
-				return exitUsage
-			}
-		}
-		if fs.NArg() > 0 {
-			fmt.Fprintf(os.Stderr, "error: --validate assesses the file %s and takes no project directory (got %s)\n", *validate, strings.Join(fs.Args(), " "))
-			return exitUsage
-		}
-	}
-	if *validate != "" {
-		d, err := sbom.Read(*validate)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return exitUsage
-		}
-		c := d.Assess()
-		verdict, code := assessVerdict(d, c, *minScore)
-		if *asJSON {
-			b, _ := json.MarshalIndent(map[string]any{"format": d.Format, "components": len(d.Components), "edges": len(d.Edges),
-				"completeness": c, "incomplete": d.Incomplete, "min_score": *minScore, "verdict": verdict}, "", "  ")
-			fmt.Println(string(b))
-		} else {
-			printAssessment(os.Stdout, *validate, d, c, *minScore, verdict)
-		}
-		return code
+		return validateSBOM(*validate, *minScore, *asJSON)
 	}
 	now, ok := parseNow(*nowFlag)
 	if !ok {
@@ -114,21 +63,7 @@ func cmdSBOM(args []string) int {
 		return buildExit(err)
 	}
 	doc := sbom.FromGraph(gr, Version, nowOr(now))
-	cdx, err := doc.CycloneDX(doc.RootName, doc.RootVersion)
-	var spdx []byte
-	if err == nil {
-		spdx, err = doc.SPDX(doc.RootName)
-	}
-	if err == nil {
-		err = os.MkdirAll(*out, 0o755)
-	}
-	if err == nil {
-		err = os.WriteFile(filepath.Join(*out, "sbom.cdx.json"), cdx, 0o644)
-	}
-	if err == nil {
-		err = os.WriteFile(filepath.Join(*out, "sbom.spdx.json"), spdx, 0o644)
-	}
-	if err != nil {
+	if err := writeSBOMs(doc, *out); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return exitIncomplete
 	}
@@ -141,6 +76,84 @@ func cmdSBOM(args []string) int {
 		fmt.Println("warning:", w)
 	}
 	return graphExit(gr)
+}
+
+// sbomFlagError returns what is wrong with the flags of sbom, "" if nothing.
+func sbomFlagError(fs *flag.FlagSet, validate string, minScore float64) string {
+	if minScore < 0 || minScore > 100 {
+		return fmt.Sprintf("--min-score %v is not a percentage from 0 to 100", minScore)
+	}
+	if strings.HasPrefix(validate, "-") {
+		return fmt.Sprintf("--validate needs the SBOM file right after it, got %q (other flags go before --validate)", validate)
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	first := func(names ...string) string {
+		for _, n := range names {
+			if set[n] {
+				return n
+			}
+		}
+		return ""
+	}
+	if f := first("min-score", "json"); f != "" && validate == "" {
+		return "--" + f + " applies only to --validate"
+	}
+	if set["enrich"] && set["no-enrich"] {
+		return "--enrich and --no-enrich exclude each other"
+	}
+	if validate == "" {
+		return ""
+	}
+	if set["enrich"] || set["no-enrich"] {
+		return "--enrich and --no-enrich apply only to generating an SBOM, not to --validate"
+	}
+	// these would be silently ignored: --validate reads a file and
+	// builds no graph
+	if f := first("out", "ecosystem", "runtime-only", "resolve", "now", "offline", "cache"); f != "" {
+		return "--" + f + " applies only to generating an SBOM, not to --validate"
+	}
+	if fs.NArg() > 0 {
+		return fmt.Sprintf("--validate assesses the file %s and takes no project directory (got %s)", validate, strings.Join(fs.Args(), " "))
+	}
+	return ""
+}
+
+// validateSBOM is sbom --validate.
+func validateSBOM(path string, minScore float64, asJSON bool) int {
+	d, err := sbom.Read(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return exitUsage
+	}
+	c := d.Assess()
+	verdict, code := assessVerdict(d, c, minScore)
+	if asJSON {
+		printJSON(map[string]any{"format": d.Format, "components": len(d.Components), "edges": len(d.Edges),
+			"completeness": c, "incomplete": d.Incomplete, "min_score": minScore, "verdict": verdict})
+	} else {
+		printAssessment(os.Stdout, path, d, c, minScore, verdict)
+	}
+	return code
+}
+
+// writeSBOMs writes the document in both formats.
+func writeSBOMs(doc *sbom.Doc, out string) error {
+	cdx, err := doc.CycloneDX(doc.RootName, doc.RootVersion)
+	if err != nil {
+		return err
+	}
+	spdx, err := doc.SPDX(doc.RootName)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "sbom.cdx.json"), cdx, 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(out, "sbom.spdx.json"), spdx, 0o644)
 }
 
 // unlockedWarnings names the ecosystems whose dependencies come from

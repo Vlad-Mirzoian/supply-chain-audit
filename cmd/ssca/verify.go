@@ -18,15 +18,26 @@ import (
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
 )
 
+// artifactCheck is what verify-artifact has to check.
+type artifactCheck struct {
+	g        *global
+	path     string // of the artifact
+	bundle   string
+	repo     string // expected repository, "" for any
+	digest   []byte // SHA-512 to verify instead of the file
+	builders []string
+	asJSON   bool
+}
+
 // cmdVerifyArtifact verifies a build artifact against its Sigstore bundle and
 // the expected signer identity; a missing bundle is an unsigned artifact.
 func cmdVerifyArtifact(args []string) int {
 	fset := flag.NewFlagSet("verify-artifact", flag.ContinueOnError)
-	g := addNet(fset)
-	bundlePath := fset.String("bundle", "", "Sigstore bundle (default: <artifact>.sigstore.json)")
-	repo := fset.String("repo", "", "expected repository of the signing CI job: GitHub owner/name or gitlab.com/group/project")
+	a := artifactCheck{g: addNet(fset)}
+	fset.StringVar(&a.bundle, "bundle", "", "Sigstore bundle (default: <artifact>.sigstore.json)")
+	fset.StringVar(&a.repo, "repo", "", "expected repository of the signing CI job: GitHub owner/name or gitlab.com/group/project")
 	digest := fset.String("sha512", "", "verify against this hex SHA-512 digest instead of the file")
-	asJSON := fset.Bool("json", false, "print the verification result as JSON")
+	fset.BoolVar(&a.asJSON, "json", false, "print the verification result as JSON")
 	builders := fset.String("builder", "", "comma-separated trusted SLSA builder IDs (a trailing / makes a prefix); default: GitHub-hosted and GitLab.com runners")
 	if code, ok := parseArgs(fset, args); !ok {
 		return code
@@ -35,94 +46,96 @@ func cmdVerifyArtifact(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: ssca verify-artifact [--bundle B] [--repo REPO] [--builder IDS] [--sha512 HEX] [--json] ARTIFACT")
 		return exitUsage
 	}
-	art := fset.Arg(0)
+	a.path = fset.Arg(0)
+	// "a, b" lists two builders: spaces around the commas are not part of an ID
+	for _, b := range strings.Split(*builders, ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			a.builders = append(a.builders, b)
+		}
+	}
+	if !a.checkFlags(*digest) {
+		return exitUsage
+	}
+	return a.run()
+}
+
+// checkFlags checks the repository and the artifact or its digest; ok=false
+// means that an error was printed.
+func (a *artifactCheck) checkFlags(digest string) (ok bool) {
 	// --repo is a GitHub repository (owner/name, github.com/owner/name or its
 	// URL, as the output prints it) or a GitLab.com project (gitlab.com/group/
 	// project, also in subgroups, or its URL); anything else could never match
-	if *repo != "" {
-		if !integrity.SigningRepo(*repo) {
-			fmt.Fprintf(os.Stderr, "error: --repo %q is not a GitHub repository (owner/name) or a GitLab.com project (gitlab.com/group/project)\n", *repo)
-			return exitUsage
+	if a.repo != "" {
+		if !integrity.SigningRepo(a.repo) {
+			fmt.Fprintf(os.Stderr, "error: --repo %q is not a GitHub repository (owner/name) or a GitLab.com project (gitlab.com/group/project)\n", a.repo)
+			return false
 		}
-		*repo = strings.TrimPrefix(integrity.NormalizeRepo(*repo), "github.com/")
+		a.repo = strings.TrimPrefix(integrity.NormalizeRepo(a.repo), "github.com/")
 	}
-	var want []byte
-	if *digest != "" {
-		d, err := hex.DecodeString(*digest)
+	if digest != "" {
+		d, err := hex.DecodeString(digest)
 		if err != nil || len(d) != 64 {
-			fmt.Fprintf(os.Stderr, "error: --sha512 %q is not a hex SHA-512 digest (128 hex digits)\n", *digest)
-			return exitUsage
+			fmt.Fprintf(os.Stderr, "error: --sha512 %q is not a hex SHA-512 digest (128 hex digits)\n", digest)
+			return false
 		}
-		want = d
-	} else if st, err := os.Stat(art); err != nil || st.IsDir() {
-		fmt.Fprintf(os.Stderr, "error: artifact %s is not a readable file\n", art)
-		return exitUsage
+		a.digest = d
+	} else if st, err := os.Stat(a.path); err != nil || st.IsDir() {
+		fmt.Fprintf(os.Stderr, "error: artifact %s is not a readable file\n", a.path)
+		return false
 	}
-	if *bundlePath == "" {
-		*bundlePath = art + ".sigstore.json"
+	if a.bundle == "" {
+		a.bundle = a.path + ".sigstore.json"
 	}
-	raw, err := os.ReadFile(*bundlePath)
+	return true
+}
+
+func (a *artifactCheck) run() int {
+	raw, err := os.ReadFile(a.bundle)
 	if err != nil {
-		if *asJSON {
-			printJSON(integrity.Result{Error: "unsigned artifact: no Sigstore bundle: " + err.Error()})
-		} else {
-			fmt.Printf("FAIL unsigned artifact: %s has no Sigstore bundle\n", art)
-			if errors.Is(err, fs.ErrNotExist) {
-				fmt.Printf("  bundle       %s not found (--bundle gives another path)\n", *bundlePath)
-			} else {
-				fmt.Printf("  bundle       %v\n", err)
-			}
-		}
+		a.unsigned(err)
 		return exitViolation
 	}
-	if !rootSelfCheck(g) {
+	if !rootSelfCheck(a.g) {
 		return exitSelfCheck
 	}
-	trust := &integrity.Trust{CacheDir: g.cacheDir, Offline: g.offline}
+	trust := &integrity.Trust{CacheDir: a.g.cacheDir, Offline: a.g.offline}
 	tr, err := trust.Root()
 	if err != nil {
-		if *asJSON {
+		if a.asJSON {
 			printJSON(integrity.Result{Error: "trusted root: " + err.Error(), Unavailable: true})
 		} else {
-			fmt.Println("INCOMPLETE signature not checked:", art)
+			fmt.Println("INCOMPLETE signature not checked:", a.path)
 			fmt.Printf("  %-12s %v\n", "trusted root", err)
 		}
 		return exitIncomplete
 	}
 	var id *integrity.Identity
-	if *repo != "" {
-		x := integrity.RepoIdentity(*repo)
+	if a.repo != "" {
+		x := integrity.RepoIdentity(a.repo)
 		id = &x
 	}
 	var body []byte
-	if want == nil {
-		if body, err = os.ReadFile(art); err != nil {
+	if a.digest == nil {
+		if body, err = os.ReadFile(a.path); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			return exitUsage
 		}
 	}
 	verifyWith := func(id *integrity.Identity) integrity.Result {
-		if want != nil {
-			return integrity.VerifyBundle(tr, raw, "sha512", want, nil, id)
+		if a.digest != nil {
+			return integrity.VerifyBundle(tr, raw, "sha512", a.digest, nil, id)
 		}
 		return integrity.VerifyBundle(tr, raw, "", nil, body, id)
 	}
 	res := verifyWith(id)
 	res.TrustedRootCopy = trust.SavedCopy(time.Now())
-	// "a, b" lists two builders: spaces around the commas are not part of an ID
-	var trusted []string
-	for _, b := range strings.Split(*builders, ",") {
-		if b = strings.TrimSpace(b); b != "" {
-			trusted = append(trusted, b)
-		}
-	}
-	if res.Verified && !integrity.Trusted(res, trusted) {
+	if res.Verified && !integrity.Trusted(res, a.builders) {
 		// a valid signature, but the build ran on a builder that is not
 		// trusted: the release gate does not accept it
 		res.Verified = false
 		res.Error = "untrusted builder: " + res.BuilderID
 	}
-	if *asJSON {
+	if a.asJSON {
 		printJSON(res)
 	} else {
 		// when the signer identity is rejected, the signature is verified
@@ -131,12 +144,26 @@ func cmdVerifyArtifact(args []string) int {
 		if !res.Verified && id != nil {
 			actual = verifyWith(nil)
 		}
-		printVerify(os.Stdout, art, *repo, res, actual)
+		printVerify(os.Stdout, a.path, a.repo, res, actual)
 	}
 	if !res.Verified {
 		return exitViolation
 	}
 	return exitOK
+}
+
+// unsigned reports an artifact whose bundle cannot be read.
+func (a *artifactCheck) unsigned(err error) {
+	if a.asJSON {
+		printJSON(integrity.Result{Error: "unsigned artifact: no Sigstore bundle: " + err.Error()})
+		return
+	}
+	fmt.Printf("FAIL unsigned artifact: %s has no Sigstore bundle\n", a.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Printf("  bundle       %s not found (--bundle gives another path)\n", a.bundle)
+	} else {
+		fmt.Printf("  bundle       %v\n", err)
+	}
 }
 
 // rootSelfCheck checks the saved trusted root of a sealed data snapshot
