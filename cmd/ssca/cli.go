@@ -28,8 +28,9 @@ const (
 	exitSelfCheck  = 4
 )
 
-// Version of the suite, set at build time with -ldflags.
-var Version = "1.4.0"
+// Version of the suite. "go install" takes it from here; action/build.sh sets it
+// with -ldflags as well and refuses to build a release with another version.
+var Version = "1.5.1"
 
 type global struct {
 	cacheDir string

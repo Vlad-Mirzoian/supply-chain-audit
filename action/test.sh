@@ -74,4 +74,8 @@ for x in "0 PASS ssca: PASS" "1 FAIL the policy is violated" "2 INCOMPLETE the a
   out=$(SSCA_EXIT_CODE=$code SSCA_VERDICT=$verdict bash "$t/action/result.sh"); check "result: $verdict" "$code" "$text" $? "$out"
 done
 out=$(SSCA_EXIT_CODE='' SSCA_VERDICT='' bash "$t/action/result.sh"); check "result: no scan" 1 "did not run" $? "$out"
+# "go install" reports the version of the source, the action downloads that of its list
+version=$(sed -n 's/^var Version = "\(.*\)"$/\1/p' "$here/../cmd/ssca/cli.go")
+check "version: the source and the checksums of the action agree" 0 "5 of 5" 0 \
+  "$(grep -c "  ssca_${version}_" "$here/SHA256SUMS") of $(wc -l < "$here/SHA256SUMS" | tr -d ' ')"
 exit $bad
