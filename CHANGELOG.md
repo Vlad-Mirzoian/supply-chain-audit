@@ -1,0 +1,210 @@
+# Changelog
+
+What changes for users of `ssca`, newest version first. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/2.0.0/), the version numbers
+follow [Semantic Versioning](https://semver.org/). Dates are those of the release.
+
+## [Unreleased]
+
+### Added
+
+- Forms for reports of wrong results and errors, [CONTRIBUTING.md](CONTRIBUTING.md) and this changelog.
+
+### Fixed
+
+- npm without a lockfile: a package that the project installs under another name (`"vite": "npm:rolldown-vite@7.3.1"`) is used for every
+  dependency on that name if the version fits, as npm does it. Before, the graph had an additional package that npm does not install.
+
+## [1.5.1] - 2026-12-25
+
+### Fixed
+
+- `go install` of 1.5.0 gave a program that called itself 1.4.0, also in reports and SBOMs. The programs of the release and the GitHub
+  action were not affected.
+
+## [1.5.0] - 2026-12-25
+
+### Added
+
+- `ssca scan --recursive` audits every project of a repository in one run. Every project has its own report, the worst verdict counts.
+- The repository is a GitHub action. It downloads the program of its version and compares it with a checksum that is part of the action.
+- PyPI: lockfile hashes that belong to no file on PyPI are reported (`SSCA-HASH-UNKNOWN`), also if another hash of the entry matches. They
+  do not block a build.
+
+### Changed
+
+- Reports: violations, warnings and findings that differ only in the component or file are one row. Warnings about CI workflows name the
+  file and the line.
+- A prerelease is compared with the version published before it and no longer with the last stable one. This removes false signals, for
+  example for `chromium-bidi`, which comes with puppeteer.
+
+### Fixed
+
+- Maven: two BOMs that import each other made the scan hang for ever.
+- Maven: a BOM that is a module of the project is read from the project; the gaps of an imported BOM are reported.
+- CI audit: `uses: $/path`, a reference to the same repository, was reported as an action without a version.
+- yarn: a resolution for one parent (`a/x`) applies to that parent only.
+- npm without a lockfile: aliases (`npm:real@^1`) are resolved.
+- The message about missing EPSS or KEV data names the source that failed.
+
+### Security
+
+- Built with Go 1.27.5. It fixes seven vulnerabilities of the Go standard library: CVE-2026-97044, CVE-2026-97047, CVE-2026-97048,
+  CVE-2026-97049, CVE-2026-97050, CVE-2026-97053 and CVE-2026-97054. Whether they can be exploited through `ssca` was not examined.
+
+## [1.4.0] - 2026-12-25
+
+A project that passed with 1.3.1 can end with `INCOMPLETE` (exit code 2) in this version, see the first entry.
+
+### Changed
+
+- Lockfiles that a scan does not read, also those of unsupported package managers, are named and make the analysis incomplete. The policy
+  can exclude them with `coverage_ignore` or allow them with `uncovered_lockfiles: warn`.
+- The signals of a changed publisher, a young new dependency and a version jump expire 90 days after the release.
+- Several advisories of low or medium severity no longer add up to a critical risk score, unless one of them is in CISA KEV
+  or has no severity rating.
+
+### Fixed
+
+- Maven: a parent POM or BOM of a dependency that cannot be read makes the analysis incomplete. Before, nothing was said about it.
+
+## [1.3.1] - 2026-12-23
+
+### Added
+
+- Reports list the lowest version that fixes the most advisories of a component, and the dependency that brings the component in.
+
+### Changed
+
+- `report.html` has the same sections as `summary.md`.
+
+### Fixed
+
+- `vuln.fixed` names only fixed versions of the package itself, not those of other packages of the same advisory.
+
+## [1.3.0] - 2026-12-23
+
+### Added
+
+- Maven: dependency confusion is checked for the groupIds in `internal.scopes`.
+- Maven: versions that the POMs do not fix (ranges, `LATEST`, `RELEASE`, snapshots) are named.
+- Maven: a relocated artifact is reported as deprecated.
+- Maven: a very young dependency that a release adds is a signal, as for npm and PyPI.
+
+## [1.2.2] - 2026-12-15
+
+### Added
+
+- CI audit of `.gitlab-ci.yml`: service images, includes and components without a pinned commit, evaluated untrusted variables.
+- `verify-artifact --repo gitlab.com/group/project` and provenance of npm and PyPI packages that are built on GitLab.com.
+
+### Fixed
+
+- Packages built on GitLab.com runners were reported as built by an untrusted builder.
+
+### Security
+
+- The trusted prefix `gitlab-org/gitlab-runner/` is removed, because nothing verified it.
+
+## [1.2.1] - 2026-12-10
+
+### Added
+
+- `SECURITY.md` with a private way to report vulnerabilities.
+- The provenance bundle is attached to the release as `ssca.intoto.jsonl`, for verification without the GitHub API.
+
+### Security
+
+- `golang.org/x/crypto` 0.61.0, because of GO-2026-5932 (the unmaintained package `openpgp`).
+
+## [1.2.0] - 2026-11-27
+
+### Changed
+
+- Typosquatting for npm uses the names with at least 50,000 downloads and also checks a mistyped popular name with a common prefix or
+  suffix.
+
+## [1.1.1] - 2026-11-27
+
+### Fixed
+
+- `graph`, `sbom`, `verify-artifact` and `typosquat` check a sealed data snapshot as `scan` does.
+- `diff` and `sbom --validate` reject flags that they ignored before.
+
+## [1.1.0] - 2026-11-26
+
+### Added
+
+- Policy: `extends: builtin` with `disable`, and `thresholds.unpinned_dependencies`.
+- `diff --mode release-vs-release` rates an added package with less than 7 days of release history as high.
+- `typosquat` confirms a match with the release history; `--names-only` works without network.
+- `ci-audit --json` and `--sarif`, `sbom --now`, `ssca --version`.
+
+## [1.0.7] - 2026-11-26
+
+### Security
+
+- `require_provenance` accepted a repository whose name only contains the expected one (`evil-axios/axios` for `axios/axios`). The
+  repository must now be exactly the expected one.
+
+## [1.0.6] - 2026-11-26
+
+### Changed
+
+- A flag after the directory, flags that have no effect together and a directory without project files are usage errors (exit code 3).
+  Before, such flags were ignored.
+
+## [1.0.5] - 2026-11-25
+
+### Changed
+
+- Provenance that the registry announces but does not serve is a warning. Before, it was reported as a failed verification.
+
+## [1.0.4] - 2026-11-24
+
+### Fixed
+
+- `require_provenance` without registry data makes the analysis incomplete. Before, the package was reported as unsigned.
+
+## [1.0.3] - 2026-11-22
+
+### Changed
+
+- `sbom` adds suppliers, licenses and hashes from the registries by default; `--no-enrich` writes the data of the lockfile only.
+
+## [1.0.2] - 2026-11-20
+
+### Added
+
+- The inputs and expected results of the thesis experiments, see [REPRODUCE.md](REPRODUCE.md).
+
+## [1.0.1] - 2026-11-20
+
+### Fixed
+
+- `verify-artifact` rejected GitHub artifact attestations from GitHub-hosted runners.
+
+## [1.0.0] - 2026-11-20
+
+First public version: dependency graph, SBOMs, vulnerabilities, integrity and provenance, package risk, CI audit, policy and reports for
+npm, PyPI and Maven.
+
+[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...main
+[1.5.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.0...v1.5.1
+[1.5.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.3.1...v1.4.0
+[1.3.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.2.2...v1.3.0
+[1.2.2]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.2.1...v1.2.2
+[1.2.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.1.1...v1.2.0
+[1.1.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.0.7...v1.1.0
+[1.0.7]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.0.6...v1.0.7
+[1.0.6]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.0.5...v1.0.6
+[1.0.5]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.0.4...v1.0.5
+[1.0.4]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.0.3...v1.0.4
+[1.0.3]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.0.2...v1.0.3
+[1.0.2]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/releases/tag/v1.0.0

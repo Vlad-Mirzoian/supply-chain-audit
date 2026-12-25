@@ -305,7 +305,9 @@ fuzzed with, for example:
 A false alarm, a missed problem or a project that `ssca` cannot read is worth a
 report: [open an issue](https://github.com/Vlad-Mirzoian/supply-chain-audit/issues/new/choose).
 A public repository or a small lockfile that shows the problem is the most
-useful part of it.
+useful part of it. How to propose a change is described in
+[CONTRIBUTING.md](CONTRIBUTING.md), what every version changes in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Security
 
