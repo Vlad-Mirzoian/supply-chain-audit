@@ -633,8 +633,9 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	for i := range e.Deps {
 		interpDep(&e.Deps[i], e.Props)
 	}
-	// import BOMs, in declaration order; earlier declarations win
-	var final []pomDep
+	// what the POM and its parents declare wins over every imported BOM,
+	// wherever the import stands; of several BOMs the earlier one wins
+	var own, imported []pomDep
 	for _, m := range e.Managed {
 		if m.Scope == "import" && (m.Type == "pom") {
 			be, err := r.Effective(ctx, m.GroupID, m.ArtifactID, m.Version)
@@ -647,12 +648,12 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 				e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)
 			}
 			e.missing = append(e.missing, be.missing...)
-			final = append(final, be.Managed...)
+			imported = append(imported, be.Managed...)
 			continue
 		}
-		final = append(final, m)
+		own = append(own, m)
 	}
-	e.Managed = mergeDeps(nil, final)
+	e.Managed = mergeDeps(own, imported)
 	// apply dependencyManagement to direct dependencies
 	idx := map[string]pomDep{}
 	for _, m := range e.Managed {

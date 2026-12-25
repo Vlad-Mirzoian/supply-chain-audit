@@ -122,3 +122,41 @@ func TestVersionByVariant(t *testing.T) {
 		})
 	}
 }
+
+// A version that the POM or its parent declares wins over an imported BOM,
+// wherever the import stands; of two BOMs the first one wins (checked with
+// Maven 3.9.11). Before, a BOM in front of the declaration won, so the
+// analysis looked at versions that the project does not use.
+func TestOwnVersionBeforeBOM(t *testing.T) {
+	bom := func(name string) string {
+		return dep("org.example", name, "1", "<type>pom</type><scope>import</scope>")
+	}
+	managed := func(ds ...string) string {
+		return "<dependencyManagement>" + deps(ds...) + "</dependencyManagement>"
+	}
+	own, use := dep("org.example", "leaf", "2.0", ""), deps("<dependency><groupId>org.example</groupId><artifactId>leaf</artifactId></dependency>")
+	parent := "<parent><groupId>org.example</groupId><artifactId>app</artifactId><version>1.0</version></parent>"
+	for name, c := range map[string]struct{ parent, child, want string }{
+		"BOM first":              {"", managed(bom("bom-a"), own), "leaf 2.0"},
+		"BOM last":               {"", managed(own, bom("bom-a")), "leaf 2.0"},
+		"two BOMs":               {"", managed(bom("bom-b"), bom("bom-a")), "leaf 1.5"},
+		"declared in the parent": {managed(own), managed(bom("bom-a")), "leaf 2.0"},
+		"BOM in the parent":      {managed(bom("bom-a")), managed(own), "leaf 2.0"},
+		"BOM in both":            {managed(bom("bom-a")), managed(bom("bom-b")), "leaf 1.5"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			serve(t, map[string]string{
+				"leaf 1.0": pom("org.example", "leaf", "1.0", ""), "leaf 1.5": pom("org.example", "leaf", "1.5", ""), "leaf 2.0": pom("org.example", "leaf", "2.0", ""),
+				"bom-a 1": pom("org.example", "bom-a", "1", "<packaging>pom</packaging>"+managed(dep("org.example", "leaf", "1.0", ""))),
+				"bom-b 1": pom("org.example", "bom-b", "1", "<packaging>pom</packaging>"+managed(dep("org.example", "leaf", "1.5", ""))),
+			})
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "pom.xml"), pom("org.example", "app", "1.0", "<packaging>pom</packaging><modules><module>m</module></modules>"+c.parent))
+			writeFile(t, filepath.Join(dir, "m", "pom.xml"), strings.Replace(pom("org.example", "m", "1.0", c.child+use), "<groupId>", parent+"<groupId>", 1))
+			g := load(t, dir, false)
+			if got := ids(g); got != c.want || len(g.Incomplete) > 0 {
+				t.Errorf("components %q, want %q; incomplete %v", got, c.want, g.Incomplete)
+			}
+		})
+	}
+}

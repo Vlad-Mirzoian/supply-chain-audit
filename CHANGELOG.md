@@ -16,6 +16,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 - Maven: dependencies of another type than `jar` and `bundle` were left out without a word, for example Groovy as `<type>pom</type>`, `ejb` or
   `test-jar`; a project with only such dependencies passed. Now every type counts, as in Maven.
 - Maven: an artifact with a classifier no longer hides the version of the plain jar. Maven chooses the version of each on its own.
+- Maven: a version in the `dependencyManagement` of the project or its parent wins over an imported BOM, also if the import stands first.
+  Before, the version of the BOM was analysed, for example that of Spring Boot instead of the one that the project uses.
 - Maven: modules are read at any depth. Before, those below the eighth level were left out without a word.
 - An answer of OSV.dev, EPSS or CISA KEV without the data that was asked for (`{}`) counted as "no vulnerabilities". Now the result is
   incomplete (exit code 2).
