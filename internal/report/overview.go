@@ -175,9 +175,17 @@ const (
 	violationRows, gapRows = 50, 30
 )
 
-// Markdown renders the summary of the repository.
+// Markdown renders the summary of the repository. If there is only one project,
+// it is the summary of that project, which says more.
 func (o *Overview) Markdown() string {
 	var b strings.Builder
+	if len(o.Projects) == 1 {
+		b.WriteString(o.Projects[0].Report.Markdown())
+		for _, s := range o.remarks() {
+			b.WriteString("\n" + esc(s) + "\n")
+		}
+		return b.String()
+	}
 	fmt.Fprintf(&b, "## %s ssca supply-chain audit: %s\n\n%s\n\nPolicy: %s.\n", icons[o.Verdict], o.Verdict, o.intro(), o.Policy.Describe())
 	b.WriteString("\n### " + headProjects + "\n\n| Folder | Ecosystem | Components | Verdict | Violations | Warnings |\n|---|---|---|---|---|---|\n")
 	for _, p := range o.Projects {

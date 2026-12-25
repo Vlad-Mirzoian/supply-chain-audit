@@ -190,8 +190,31 @@ apply and cannot be removed by a policy file. See
 
 ## Use in CI
 
-Ready templates for GitHub Actions and GitLab CI are in [docs/ci](docs/ci).
-They pin every action and image, verify the ssca binary against its checksum,
+On GitHub the repository is an action. This workflow audits every project of the
+repository, shows the summary in the job, keeps the reports as an artifact and
+fails if the policy is violated or the analysis is incomplete:
+
+```yaml
+name: supply-chain
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Vlad-Mirzoian/supply-chain-audit@v1.5.0
+```
+
+Pin the action to the commit of the release instead of the tag: the checksums of
+the program are part of the action, so the commit fixes the program too. To try
+the audit without blocking anything, add `continue-on-error: true` to the step.
+All inputs, among them the upload to code scanning, are in
+[docs/USAGE.md](docs/USAGE.md#github-action).
+
+Templates without the action, for GitHub Actions and GitLab CI, are in
+[docs/ci](docs/ci). They pin every action and image, verify the ssca binary against its checksum,
 keep the data snapshot in the CI cache and keep the reports (on GitHub the
 SARIF report goes to code scanning); `ssca ci-audit` finds nothing in them.
 `ssca verify-artifact --repo` checks a release signed by a GitHub workflow or

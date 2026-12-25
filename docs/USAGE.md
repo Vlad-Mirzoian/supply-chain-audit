@@ -610,6 +610,38 @@ Checks of GitLab CI (`.gitlab-ci.yml`; files that it includes are not read):
 A local action without `action.yml` in the repository and a workflow file that
 cannot be read or parsed make the analysis incomplete.
 
+### GitHub action
+
+    - uses: Vlad-Mirzoian/supply-chain-audit@v1.5.0
+
+runs `ssca scan --recursive` on the checked-out repository, writes the summary to
+the job and ends with the exit code of the scan. It runs on Linux (x64, arm64),
+macOS and Windows (x64) and needs only `permissions: contents: read`.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | `.` | directory to audit |
+| `recursive` | `true` | `false`: the directory alone, without the projects below it |
+| `policy` | | policy file or `builtin`; without it `.ssca/policy.yaml` applies if it exists |
+| `args` | | more flags of `ssca scan`, separated by spaces: `--include-dev --reachability` |
+| `upload-sarif` | `false` | show the findings in code scanning; the job needs `security-events: write`, and `path` has to be the root of the repository, because the paths of the findings are relative to it |
+| `artifact` | `ssca-report` | name of the artifact with the reports and SBOMs, empty for none; two uses in one workflow need two names |
+| `cache` | `true` | keep the downloaded registry and advisory data between the runs; ssca refreshes it after a day |
+| `binary` | | an ssca program to use instead of the release, for runners without access to github.com releases |
+
+The outputs are `verdict` (`PASS`, `FAIL`, `INCOMPLETE` or `ERROR`), `exit-code` and
+`report`, the directory with the reports. Later steps of the job can call `ssca`.
+
+The version of the action decides the version of ssca. The action downloads the
+program from the release and compares it with the SHA-256 in `action/SHA256SUMS`,
+a file of the action and not of the release: a workflow that pins the action to a
+full commit hash runs exactly one program, whatever happens to the release. The
+commit of a release is printed by
+
+    git ls-remote https://github.com/Vlad-Mirzoian/supply-chain-audit 'v1.5.0^{}'
+
+### Templates
+
 The templates in [`docs/ci`](ci) (GitHub Actions and GitLab CI) follow these
 rules: every action and image is pinned, the ssca binary is checked against its
 hash and the data snapshot is kept in the CI cache; `ssca ci-audit` finds

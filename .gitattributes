@@ -1,0 +1,2 @@
+# the scripts and checksums of the action also run on Windows runners
+action/* text eol=lf
