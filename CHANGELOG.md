@@ -6,6 +6,11 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+### Changed
+
+- Within 1.x the commands, flags, exit codes, the policy format and the fields of `report.json` stay compatible. The README no longer calls
+  `ssca` a research prototype whose interfaces may change.
+
 ## [1.5.2] - 2026-12-25
 
 ### Fixed

@@ -5,7 +5,8 @@ Found a problem or have an idea? Open an
 Report vulnerabilities in `ssca` itself privately, see [SECURITY.md](SECURITY.md).
 
 Changes come as pull requests to `main`. For anything larger than a small fix,
-please open an issue first.
+please open an issue first. How the code is organised and which rules every
+change keeps is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 - Run `go test ./...`, `go vet ./...`, `gofmt` and
   [`golangci-lint run`](https://github.com/golangci/golangci-lint) before
@@ -15,4 +16,9 @@ please open an issue first.
 - If users notice the change, add a line under "Unreleased" in
   [CHANGELOG.md](CHANGELOG.md).
 
-Contributions are published under the [MIT license](LICENSE).
+The project has one maintainer, [Vlad Mirzoian](https://github.com/Vlad-Mirzoian),
+who answers issues, reviews and merges changes and publishes the releases.
+Nobody else has write access.
+
+Contributions are published under the [MIT license](LICENSE). Everyone who takes
+part follows the [code of conduct](CODE_OF_CONDUCT.md).

@@ -218,7 +218,10 @@ SHA-256 manifest; a changed file then stops an offline run with exit code 4.
 - Online runs depend on public services (OSV.dev, deps.dev, the registries).
   When one of them cannot be reached the result is incomplete (exit code 2),
   not a pass.
-- It is a research prototype: interfaces and report formats may change.
+- Versions follow [Semantic Versioning](https://semver.org/): within 1.x the
+  commands, flags, exit codes, the policy format and the fields of
+  `report.json` stay compatible. A new version can still judge a project
+  differently, because checks are added and fixed: pin the version in CI.
 
 ## Background
 
@@ -233,12 +236,15 @@ and [supply-chain-audit-demo-python](https://github.com/Vlad-Mirzoian/supply-cha
 
 A false alarm, a missed problem or a project that `ssca` cannot read is worth an
 [issue](https://github.com/Vlad-Mirzoian/supply-chain-audit/issues/new/choose).
-Changes are described in [CONTRIBUTING.md](CONTRIBUTING.md), the history of the
-versions is in [CHANGELOG.md](CHANGELOG.md).
+How to send a change is described in [CONTRIBUTING.md](CONTRIBUTING.md), how
+`ssca` works inside in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The history
+of the versions is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Security
 
-To report a vulnerability, see [SECURITY.md](SECURITY.md).
+To report a vulnerability, see [SECURITY.md](SECURITY.md). What `ssca` protects
+against and what it does not is listed in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security).
 
 ## License
 
