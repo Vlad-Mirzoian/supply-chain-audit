@@ -618,7 +618,7 @@ cannot be read or parsed make the analysis incomplete.
 
 ### GitHub action
 
-    - uses: Vlad-Mirzoian/supply-chain-audit@v1.5.0
+    - uses: Vlad-Mirzoian/supply-chain-audit@dd64d416d352ac578235f357512e9e85dc66ed96 # v1.5.0
 
 runs `ssca scan --recursive` on the checked-out repository, writes the summary to
 the job and ends with the exit code of the scan. It runs on Linux (x64, arm64),
