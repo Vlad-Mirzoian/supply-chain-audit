@@ -13,6 +13,12 @@ lists the change under `known_differences` of that run:
   does not contain. They need a [supplement](#the-supplement-for-ssca-130); their results are the same, only the ID
   of the data snapshot differs.
 
+Since ssca 1.4.0 the risk score of some components is lower (signals about the publication of old releases expire, and
+advisories of low and medium severity do not add up to a critical score, see
+[docs/USAGE.md](docs/USAGE.md#malicious-package-signals-and-typosquatting)). No verdict and no other compared field of
+the runs changes, so `expected.json` lists no difference; 10 packages are no longer above the critical threshold in
+one or more of the 84 runs, and one provenance regression of an old release is a warning instead of a violation.
+
 This folder contains what is needed to repeat them:
 
 | File | Content |
