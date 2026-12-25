@@ -69,8 +69,9 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			name, rng := unalias(n, mm[n])
-			deps = append(deps, resolve.Dep{Name: name, Range: rng, Scope: s})
+			d := dependency(n, mm[n])
+			d.Scope = s
+			deps = append(deps, d)
 		}
 	}
 	add(m.Dependencies, model.ScopeRuntime)
@@ -306,6 +307,17 @@ type source struct {
 	reg *RegistryClient
 }
 
+// dependency returns the declared dependency n, for an alias the real package
+// together with the name under which it is installed.
+func dependency(n, rng string) resolve.Dep {
+	real, r := unalias(n, rng)
+	d := resolve.Dep{Name: real, Range: r}
+	if real != n {
+		d.As = n
+	}
+	return d
+}
+
 // unalias returns the package and the range that a dependency installs: for an
 // alias ("string-width-cjs": "npm:string-width@^4.2.0") those of the real
 // package, otherwise its own.
@@ -357,8 +369,9 @@ func (s *source) Deps(ctx context.Context, name, version string, _ []string) ([]
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			name, rng := unalias(n, m[n])
-			out = append(out, resolve.Dep{Name: name, Range: rng, Scope: sc, Optional: opt})
+			d := dependency(n, m[n])
+			d.Scope, d.Optional = sc, opt
+			out = append(out, d)
 		}
 	}
 	add(d.Dependencies, model.ScopeRuntime, false)

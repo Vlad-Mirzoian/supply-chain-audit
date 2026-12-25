@@ -126,6 +126,39 @@ func TestNPMDedupe(t *testing.T) {
 	}
 }
 
+// npm: a package that the project installs under another name serves everything
+// below that asks for this name, if its version fits; an alias of a transitive
+// dependency does not, its folder is not visible to the others.
+func TestNPMAlias(t *testing.T) {
+	as := func(name, rng, alias string) Dep { x := d(name, rng); x.As = alias; return x }
+	f := &fake{rule: NPMDedupe,
+		versions: map[string][]string{"vite": {"5.0.0", "7.0.0", "8.0.0"}, "fork": {"7.3.1"}, "plugin": {"1.0.0"}, "old": {"1.0.0"}, "nested": {"1.0.0"}},
+		deps: map[string][]Dep{
+			"plugin@1.0.0": {d("vite", ">=7.0.0")},
+			"old@1.0.0":    {d("vite", "^5.0.0")},
+			"nested@1.0.0": {as("fork", "7.3.1", "vite")},
+		}}
+	for _, c := range []struct {
+		name string
+		deps []Dep
+		want string
+	}{
+		{"version fits", []Dep{as("fork", "7.3.1", "vite"), d("plugin", "*")}, "fork@7.3.1 plugin@1.0.0"},
+		{"declared after its user", []Dep{d("plugin", "*"), as("fork", "7.3.1", "vite")}, "fork@7.3.1 plugin@1.0.0"},
+		{"version does not fit", []Dep{as("fork", "7.3.1", "vite"), d("old", "*")}, "fork@7.3.1 old@1.0.0 vite@5.0.0"},
+		{"alias below", []Dep{d("nested", "*"), d("plugin", "*")}, "fork@7.3.1 nested@1.0.0 plugin@1.0.0 vite@8.0.0"},
+	} {
+		g := resolve(t, f, c.deps...)
+		if got := nodes(g); got != c.want {
+			t.Errorf("%s: nodes %s, want %s", c.name, got, c.want)
+		}
+	}
+	g := resolve(t, f, as("fork", "7.3.1", "vite"), d("plugin", "*"))
+	if out := g.Out["pkg:test/plugin@1.0.0"]; len(out) != 1 || out[0].To != "pkg:test/fork@7.3.1" {
+		t.Errorf("plugin does not use the renamed package: %+v", out)
+	}
+}
+
 // PyPI: one version per name. A later, stricter constraint triggers another
 // round in which the version satisfying all constraints is chosen.
 func TestPyPIReselection(t *testing.T) {
