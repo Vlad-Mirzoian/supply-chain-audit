@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -211,6 +212,30 @@ type Result map[string]string
 // to a Python back end) is handled; ecosystems without an import scanner, and
 // ecosystems without any source file of the application in Dir, are Unknown.
 func (a *Analyzer) Run(ctx context.Context, g *model.Graph) Result {
+	u := &usage{g: g, app: a.appImports(g)}
+	res := Result{}
+	var comps []*model.Component
+	for _, c := range g.Components() {
+		if u.app[c.Ecosystem].ok {
+			comps = append(comps, c)
+		} else {
+			res[c.PURL] = Unknown
+		}
+	}
+	u.packages = a.packages(ctx, comps)
+	reached := u.reached()
+	for _, c := range comps {
+		res[c.PURL] = No
+		if reached[c.PURL] {
+			res[c.PURL] = Yes
+		}
+	}
+	return res
+}
+
+// appImports reads the source files of the application for each ecosystem of
+// the graph that has an import scanner.
+func (a *Analyzer) appImports(g *model.Graph) map[string]imports {
 	app := map[string]imports{}
 	for _, c := range g.Components() {
 		if c.Ecosystem != model.NPM && c.Ecosystem != model.PyPI {
@@ -224,105 +249,100 @@ func (a *Analyzer) Run(ctx context.Context, g *model.Graph) Result {
 		}
 	}
 	sort.Strings(a.NoSource)
-	supported := func(c *model.Component) bool {
-		return (c.Ecosystem == model.NPM || c.Ecosystem == model.PyPI) && app[c.Ecosystem].ok
-	}
-	res := Result{}
-	for _, c := range g.Components() {
-		if !supported(c) {
-			res[c.PURL] = Unknown
-		}
-	}
-	// fetch and scan archives in parallel
-	pkgImports := map[string]imports{}
-	modules := map[string][]string{} // python: purl -> top-level modules
+	return app
+}
+
+// packageCode is what the archive of a package says.
+type packageCode struct {
+	imports
+	modules []string // Python: the top-level modules that it installs
+}
+
+// packages fetches and scans the archives in parallel.
+func (a *Analyzer) packages(ctx context.Context, comps []*model.Component) map[string]packageCode {
+	out := map[string]packageCode{}
 	var mu sync.Mutex
 	sem := make(chan struct{}, 12)
 	var wg sync.WaitGroup
-	for _, c := range g.Components() {
-		if !supported(c) {
-			continue
-		}
+	for _, c := range comps {
 		wg.Add(1)
 		go func(c *model.Component) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			var im imports
-			var mods []string
+			var p packageCode
 			switch c.Ecosystem {
 			case model.NPM:
-				im = a.npmPackage(ctx, c)
+				p.imports = a.npmPackage(ctx, c)
 			case model.PyPI:
-				im, mods = a.pyPackage(ctx, c)
+				p.imports, p.modules = a.pyPackage(ctx, c)
 			}
 			mu.Lock()
-			pkgImports[c.PURL] = im
-			modules[c.PURL] = mods
-			if im.ok {
+			defer mu.Unlock()
+			out[c.PURL] = p
+			if p.ok {
 				a.Analysed++
 			} else {
 				a.Failed++
 			}
-			mu.Unlock()
 		}(c)
 	}
 	wg.Wait()
+	return out
+}
 
-	// does code with imports `im` import child node `to`?
-	importsNode := func(im imports, to string) bool {
-		c := g.Nodes[to]
-		if c.Ecosystem == model.NPM {
-			return im.names[c.FullName()]
-		}
-		mods := modules[to]
-		if len(mods) == 0 {
-			mods = []string{strings.ReplaceAll(c.Name, "-", "_")}
-		}
-		for _, m := range mods {
-			if im.names[m] {
-				return true
-			}
-		}
-		return false
+// usage says which package of the graph uses which.
+type usage struct {
+	g        *model.Graph
+	app      map[string]imports // by ecosystem
+	packages map[string]packageCode
+}
+
+// uses reports whether code with the imports im uses the package to. Code
+// that loads modules dynamically may use any.
+func (u *usage) uses(im imports, to string) bool {
+	if im.dynamic {
+		return true
 	}
+	c := u.g.Nodes[to]
+	if c.Ecosystem == model.NPM {
+		return im.names[c.FullName()]
+	}
+	mods := u.packages[to].modules
+	if len(mods) == 0 {
+		mods = []string{strings.ReplaceAll(c.Name, "-", "_")}
+	}
+	return slices.ContainsFunc(mods, func(m string) bool { return im.names[m] })
+}
+
+// reached walks the graph from the application along the packages that are
+// used.
+func (u *usage) reached() map[string]bool {
 	reached := map[string]bool{}
 	var q []string
-	for _, e := range g.Out[g.Root] {
-		c := g.Nodes[e.To]
-		if c == nil || !supported(c) {
-			continue
+	add := func(id string) {
+		if !reached[id] {
+			reached[id] = true
+			q = append(q, id)
 		}
-		if im := app[c.Ecosystem]; im.dynamic || importsNode(im, e.To) {
-			reached[e.To] = true
-			q = append(q, e.To)
+	}
+	for _, e := range u.g.Out[u.g.Root] {
+		if c := u.g.Nodes[e.To]; c != nil && u.app[c.Ecosystem].ok && u.uses(u.app[c.Ecosystem], e.To) {
+			add(e.To)
 		}
 	}
 	for len(q) > 0 {
-		u := q[0]
+		p := u.packages[q[0]]
+		deps := u.g.Out[q[0]]
 		q = q[1:]
-		im := pkgImports[u]
-		for _, e := range g.Out[u] {
-			if reached[e.To] {
-				continue
-			}
-			// unreadable or dynamically loading code: assume every child is used
-			if !im.ok || im.dynamic || importsNode(im, e.To) {
-				reached[e.To] = true
-				q = append(q, e.To)
+		for _, e := range deps {
+			// code that could not be read: assume every child is used
+			if !p.ok || u.uses(p.imports, e.To) {
+				add(e.To)
 			}
 		}
 	}
-	for _, c := range g.Components() {
-		switch {
-		case !supported(c):
-		case reached[c.PURL]:
-			res[c.PURL] = Yes
-		default:
-			res[c.PURL] = No
-		}
-	}
-	return res
+	return reached
 }
 
 func (a *Analyzer) npmPackage(ctx context.Context, c *model.Component) imports {
