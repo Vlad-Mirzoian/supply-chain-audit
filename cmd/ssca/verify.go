@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -104,8 +103,8 @@ func (a *artifactCheck) run() int {
 		if a.asJSON {
 			printJSON(integrity.Result{Error: "trusted root: " + err.Error(), Unavailable: true})
 		} else {
-			fmt.Println("INCOMPLETE signature not checked:", a.path)
-			fmt.Printf("  %-12s %v\n", "trusted root", err)
+			fmt.Fprintln(console, "INCOMPLETE signature not checked:", a.path)
+			fmt.Fprintf(console, "  %-12s %v\n", "trusted root", err)
 		}
 		return exitIncomplete
 	}
@@ -144,7 +143,7 @@ func (a *artifactCheck) run() int {
 		if !res.Verified && id != nil {
 			actual = verifyWith(nil)
 		}
-		printVerify(os.Stdout, a.path, a.repo, res, actual)
+		printVerify(console, a.path, a.repo, res, actual)
 	}
 	if !res.Verified {
 		return exitViolation
@@ -158,11 +157,11 @@ func (a *artifactCheck) unsigned(err error) {
 		printJSON(integrity.Result{Error: "unsigned artifact: no Sigstore bundle: " + err.Error()})
 		return
 	}
-	fmt.Printf("FAIL unsigned artifact: %s has no Sigstore bundle\n", a.path)
+	fmt.Fprintf(console, "FAIL unsigned artifact: %s has no Sigstore bundle\n", a.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		fmt.Printf("  bundle       %s not found (--bundle gives another path)\n", a.bundle)
+		fmt.Fprintf(console, "  bundle       %s not found (--bundle gives another path)\n", a.bundle)
 	} else {
-		fmt.Printf("  bundle       %v\n", err)
+		fmt.Fprintf(console, "  bundle       %v\n", err)
 	}
 }
 
@@ -187,11 +186,6 @@ func rootSelfCheck(g *global) bool {
 		return false
 	}
 	return true
-}
-
-func printJSON(v any) {
-	out, _ := json.MarshalIndent(v, "", "  ")
-	fmt.Println(string(out))
 }
 
 // printVerify is the text form of the result: the decision first, then the

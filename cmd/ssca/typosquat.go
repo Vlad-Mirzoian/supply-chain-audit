@@ -89,7 +89,7 @@ func cmdTyposquat(args []string) int {
 	if !selfCheck(net) {
 		return exitSelfCheck
 	}
-	_, _ = buf.WriteTo(os.Stdout)
+	_, _ = buf.WriteTo(console) // console keeps the error
 	if suspect {
 		return exitViolation
 	}

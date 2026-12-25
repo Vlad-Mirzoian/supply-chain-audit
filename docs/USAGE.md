@@ -23,7 +23,7 @@ see the [README](../README.md). Every command prints its flags with `-h` (or
 |---|---|
 | 0 | no policy violation (or `-h`) |
 | 1 | policy violation: the build is blocked |
-| 2 | the analysis is incomplete and nothing was violated |
+| 2 | the analysis is incomplete and nothing was violated, or the result could not be written |
 | 3 | usage error: bad flag, flag after the arguments, missing directory or one without project files, unknown `--ecosystem`, invalid policy or VEX document |
 | 4 | self-check failure: a file of a sealed data snapshot was changed |
 

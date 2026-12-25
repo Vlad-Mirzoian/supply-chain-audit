@@ -19,6 +19,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 - Maven: modules are read at any depth. Before, those below the eighth level were left out without a word.
 - An answer of OSV.dev, EPSS or CISA KEV without the data that was asked for (`{}`) counted as "no vulnerabilities". Now the result is
   incomplete (exit code 2).
+- A result that could not be written to the standard output (`ssca graph --json > file` on a full disk) ended with exit code 0. Now it is 2,
+  with the reason; a violation or another error keeps its code.
 - npm without a lockfile: a package that the project installs under another name (`"vite": "npm:rolldown-vite@7.3.1"`) is used for every
   dependency on that name if the version fits, as npm does it. Before, the graph had an additional package that npm does not install.
 

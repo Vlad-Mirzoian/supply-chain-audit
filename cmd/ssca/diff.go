@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -87,14 +86,13 @@ func cmdDiff(args []string) int {
 				inc[x.name] = x.d.Incomplete
 			}
 		}
-		out, _ := json.MarshalIndent(struct {
+		printJSON(struct {
 			sbom.DiffResult
 			Incomplete map[string][]string `json:"incomplete,omitempty"`
 			UnknownAge []string            `json:"unknown_age,omitempty"`
-		}{res, inc, ages.unknown}, "", "  ")
-		fmt.Println(string(out))
+		}{res, inc, ages.unknown})
 	} else {
-		printDiff(os.Stdout, fs.Arg(0), fs.Arg(1), a, b, res, ages)
+		printDiff(console, fs.Arg(0), fs.Arg(1), a, b, res, ages)
 	}
 	return diffExit(a, b, res, ages.unknown)
 }

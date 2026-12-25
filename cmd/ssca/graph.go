@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -76,9 +75,7 @@ func cmdGraph(args []string) int {
 		out := map[string]any{"root": gr.Root, "components": rows, "edges": gr.EdgeCount(),
 			"cycles": orEmpty(gr.Cycles), "conflicts": orEmpty(gr.Conflicts), "incomplete": orEmpty(gr.Incomplete),
 			"seconds": time.Since(start).Seconds(), "requests": net.Requests.Load()}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(out)
+		printJSON(out)
 		// the JSON has no field for it: the warning goes to stderr, as
 		// in scan
 		for _, w := range unlockedWarnings(gr.Inputs, comps, "") {
@@ -86,7 +83,7 @@ func cmdGraph(args []string) int {
 		}
 		return graphExit(gr)
 	}
-	printGraph(os.Stdout, g, gr, time.Since(start), net.Requests.Load(), *asTree, *maxDepth)
+	printGraph(console, g, gr, time.Since(start), net.Requests.Load(), *asTree, *maxDepth)
 	return graphExit(gr)
 }
 

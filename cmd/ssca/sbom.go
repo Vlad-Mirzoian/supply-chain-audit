@@ -69,11 +69,11 @@ func cmdSBOM(args []string) int {
 	}
 	// the SBOMs are written also for an incomplete graph (they record it),
 	// but the exit code is 2 as for graph and scan
-	fmt.Printf("%s written to %s: sbom.cdx.json (CycloneDX 1.6), sbom.spdx.json (SPDX 2.3)%s\n",
+	fmt.Fprintf(console, "%s written to %s: sbom.cdx.json (CycloneDX 1.6), sbom.spdx.json (SPDX 2.3)%s\n",
 		count(len(doc.Components), "component"), *out, incompleteMark(gr.Incomplete))
-	printIncomplete(os.Stdout, g, gr.Incomplete)
+	printIncomplete(console, g, gr.Incomplete)
 	for _, w := range unlockedWarnings(gr.Inputs, gr.Components(), ", and the SBOM can only record the hashes that the registry publishes") {
-		fmt.Println("warning:", w)
+		fmt.Fprintln(console, "warning:", w)
 	}
 	return graphExit(gr)
 }
@@ -132,7 +132,7 @@ func validateSBOM(path string, minScore float64, asJSON bool) int {
 		printJSON(map[string]any{"format": d.Format, "components": len(d.Components), "edges": len(d.Edges),
 			"completeness": c, "incomplete": d.Incomplete, "min_score": minScore, "verdict": verdict})
 	} else {
-		printAssessment(os.Stdout, path, d, c, minScore, verdict)
+		printAssessment(console, path, d, c, minScore, verdict)
 	}
 	return code
 }
