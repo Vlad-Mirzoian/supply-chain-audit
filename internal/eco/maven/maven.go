@@ -118,8 +118,8 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 	if err != nil {
 		return nil, err
 	}
-	p := &loader{dir: dir, repo: NewRepo(opt.Net), reactor: map[string]bool{}}
-	p.collect(rootPOM, 0)
+	p := &loader{dir: dir, repo: NewRepo(opt.Net), reactor: map[string]bool{}, read: map[string]bool{}}
+	p.collect(rootPOM, filepath.Join(dir, "pom.xml"))
 	if err := p.buildModels(ctx); err != nil {
 		return nil, err
 	}
@@ -138,8 +138,9 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 type loader struct {
 	dir     string
 	repo    *Repo
-	modules []*module // the reactor, the POM of the project first
-	unread  []string  // modules whose POM could not be read
+	modules []*module       // the reactor, the POM of the project first
+	read    map[string]bool // files of these POMs
+	unread  []string        // modules whose POM could not be read
 	reactor map[string]bool
 	merged  *model.Graph
 }
@@ -151,11 +152,16 @@ type module struct {
 
 // collect adds a module and the modules below it; one that cannot be read
 // leaves its dependencies out of the graph, so the analysis is incomplete.
-func (p *loader) collect(pom *POM, depth int) {
-	p.modules = append(p.modules, &module{pom: pom})
-	if depth > 6 {
+// Every file is read once, also if modules name each other.
+func (p *loader) collect(pom *POM, file string) {
+	if real, err := filepath.EvalSymlinks(file); err == nil {
+		file = real
+	}
+	if p.read[file] {
 		return
 	}
+	p.read[file] = true
+	p.modules = append(p.modules, &module{pom: pom})
 	names := append([]string{}, pom.Modules...)
 	for _, pr := range pom.Profiles {
 		if strings.TrimSpace(pr.Activation.ActiveByDefault) == "true" {
@@ -177,7 +183,7 @@ func (p *loader) collect(pom *POM, depth int) {
 			p.unread = append(p.unread, fmt.Sprintf("module %s: its POM could not be read, so its dependencies are not analysed: %s", name, why))
 			continue
 		}
-		p.collect(sub, depth+1)
+		p.collect(sub, path)
 	}
 }
 

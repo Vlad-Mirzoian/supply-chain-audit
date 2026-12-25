@@ -728,3 +728,31 @@ func TestLoadErrorsAndProfileModules(t *testing.T) {
 		t.Errorf("modules %+v, %v", g, err)
 	}
 }
+
+// Modules are read at any depth and once each. Before, modules below the
+// eighth level were left out without a word.
+func TestDeepModules(t *testing.T) {
+	central(t)
+	dir := t.TempDir()
+	path := dir
+	for i := range 12 {
+		body := "<packaging>pom</packaging><modules><module>m</module><module>./m</module><module>.</module></modules>"
+		if i == 11 {
+			body = deps(dep("org.example", "common", "1.0", "")) + "<packaging>pom</packaging><modules><module>up/m</module></modules>"
+		}
+		writeFile(t, filepath.Join(path, "pom.xml"), pom("x", fmt.Sprint("level", i), "1", body))
+		if i == 11 {
+			if err := os.Symlink(dir, filepath.Join(path, "up")); err != nil {
+				t.Skip("no symbolic links here:", err)
+			}
+		}
+		path = filepath.Join(path, "m")
+	}
+	g := load(t, dir, false)
+	if got := versions(g); len(got) != 1 || got["org.example:common"] != "1.0" {
+		t.Errorf("components %v", got)
+	}
+	if len(g.Covers) != 11 || len(g.Incomplete) != 0 {
+		t.Errorf("%d modules %v, incomplete %v", len(g.Covers), g.Covers, g.Incomplete)
+	}
+}
