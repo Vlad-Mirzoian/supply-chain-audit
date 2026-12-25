@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
@@ -120,8 +121,11 @@ func Audit(dir string) (findings []*model.Finding, files []string, problems []st
 	return findings, files, problems
 }
 
-// load parses a CI configuration file.
-func load(file string) (*yaml.Node, error) {
+// load parses a CI configuration file of the repository around dir.
+func load(dir, file string) (*yaml.Node, error) {
+	if err := boundary.Check(boundary.Root(dir), file); err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -285,7 +289,7 @@ type localRef struct {
 
 func auditGitHub(dir, file string) ([]*model.Finding, []localRef, error) {
 	c := &ctx{file: rel(dir, file)}
-	root, err := load(file)
+	root, err := load(dir, file)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -569,7 +573,7 @@ func actionDefinitions(dir string) []string {
 // and the image of a container action.
 func auditAction(dir, file string, fl flags) ([]localRef, []*model.Finding, error) {
 	c := &ctx{file: rel(dir, file)}
-	root, err := load(file)
+	root, err := load(dir, file)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -678,7 +682,7 @@ func (c *ctx) checkRun(run string, first int, fl flags) {
 // ci.action_ref_type, so that policy rules on it apply as on GitHub.
 func auditGitLab(dir, file string) ([]*model.Finding, error) {
 	c := &ctx{file: rel(dir, file)}
-	root, err := load(file)
+	root, err := load(dir, file)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/core"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/policy"
@@ -51,7 +52,7 @@ func cmdScan(args []string) int {
 		return exitUsage
 	}
 	polFile, discovered := policy.Find(dir, *policyPath)
-	pol, err := policy.Load(polFile)
+	pol, err := loadPolicy(dir, polFile, discovered)
 	if err != nil {
 		if polFile != "" {
 			fmt.Fprintf(os.Stderr, "error: %s: %v\n", polFile, err)
@@ -223,6 +224,17 @@ func buildExit(err error) int {
 		return exitUsage
 	}
 	return exitIncomplete
+}
+
+// loadPolicy reads the policy file. One that was found in the project has to be
+// a file of the repository.
+func loadPolicy(dir, file string, discovered bool) (*policy.Policy, error) {
+	if discovered {
+		if err := boundary.Check(boundary.Root(dir), file); err != nil {
+			return nil, err
+		}
+	}
+	return policy.Load(file)
 }
 
 // policyInfo records which policy a scan applied: the file (relative to the

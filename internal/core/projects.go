@@ -173,7 +173,7 @@ func (s *search) folder(ctx context.Context, dir string, p *project) {
 		}
 		s.progress("reading the dependencies", p.path)
 		start := time.Now()
-		part.g, part.err = pl.Load(ctx, dir, common.Options{Net: p.net, IncludeDev: !s.o.RuntimeOnly, MaxRounds: 3, ForceResolve: s.o.ForceResolve})
+		part.g, part.err = loadPlugin(ctx, pl, dir, common.Options{Net: p.net, IncludeDev: !s.o.RuntimeOnly, MaxRounds: 3, ForceResolve: s.o.ForceResolve, Root: s.o.Dir})
 		p.loaded += time.Since(start)
 		s.note(p.path, part)
 		p.parts = append(p.parts, part)

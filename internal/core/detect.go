@@ -3,12 +3,14 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/maven"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/npm"
@@ -42,7 +44,7 @@ func BuildGraph(ctx context.Context, dir, eco string, opt common.Options) (*mode
 		if eco == "" && len(p.Detect(dir)) == 0 {
 			continue
 		}
-		pg, err := p.Load(ctx, dir, opt)
+		pg, err := loadPlugin(ctx, p, dir, opt)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", p.Name(), err)
 		}
@@ -53,6 +55,18 @@ func BuildGraph(ctx context.Context, dir, eco string, opt common.Options) (*mode
 	}
 	g, ecos := combine(dir, parts)
 	return g, ecos, nil
+}
+
+// loadPlugin builds the graph of one ecosystem, unless a file of the project in dir
+// is a link to a file that is not part of the repository.
+func loadPlugin(ctx context.Context, p common.Plugin, dir string, opt common.Options) (*model.Graph, error) {
+	opt.Root = boundary.Root(cmp.Or(opt.Root, dir))
+	for _, f := range p.Detect(dir) {
+		if err := boundary.Check(opt.Root, filepath.Join(dir, f)); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+	}
+	return p.Load(ctx, dir, opt)
 }
 
 // part is the graph of one ecosystem in a directory.

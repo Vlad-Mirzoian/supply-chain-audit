@@ -646,3 +646,36 @@ func TestGitLabFileNotYAML(t *testing.T) {
 		t.Errorf("findings %+v, problems %v", findings, problems)
 	}
 }
+
+// Workflows and local actions outside of the repository are not read: findings
+// quote them.
+func TestOutsideFiles(t *testing.T) {
+	top := t.TempDir()
+	dir := filepath.Join(top, "repo")
+	for f, s := range map[string]string{
+		"x/action.yml":                 "runs:\n  using: composite\n  steps:\n    - uses: hunter2/x@v1\n",
+		"w.yml":                        "on: push\njobs:\n  a:\n    steps:\n      - uses: hunter2/x@v1\n",
+		"repo/.github/workflows/a.yml": "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: ./../x\n",
+	} {
+		p := filepath.Join(top, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := 1
+	if err := os.Symlink(filepath.Join("..", "..", "..", "w.yml"), filepath.Join(dir, ".github", "workflows", "b.yml")); err == nil {
+		want++
+	}
+	findings, _, problems := Audit(dir)
+	if len(findings) != 0 || len(problems) != want {
+		t.Errorf("findings %v, problems %q", findings, problems)
+	}
+	for _, p := range problems {
+		if !strings.HasSuffix(p, ": outside of the repository, so it was not read") {
+			t.Errorf("problem %q", p)
+		}
+	}
+}

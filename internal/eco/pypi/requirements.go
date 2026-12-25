@@ -4,14 +4,18 @@ package pypi
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/resolve"
@@ -47,24 +51,29 @@ type reqLine struct {
 // readRequirements parses a requirements file and the files it includes.
 // skipped lists the requirements that cannot be analysed (editable
 // installs, VCS and URL requirements, local paths, unreadable includes).
+// Files that are not below root (boundary.Root) are not read.
 //
 // The options that change where pip downloads from (--index-url,
 // --extra-index-url, --find-links) are added to idx for M3: ssca resolves the
 // requirements against PyPI, pip would use these sources.
-func readRequirements(file string, seen map[string]bool, idx *[]model.Repository) (out []reqLine, skipped []string, err error) {
+func readRequirements(root, file string, seen map[string]bool, idx *[]model.Repository) (out []reqLine, skipped []string, err error) {
 	if seen[file] {
 		return nil, nil, nil
 	}
 	seen[file] = true
+	if err := boundary.Check(root, file); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", filepath.Base(file), err)
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer f.Close()
-	r := &reqReader{file: file, seen: seen, idx: idx}
+	r := &reqReader{root: root, file: file, seen: seen, idx: idx}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<22)
 	for sc.Scan() {
+		r.no++
 		if t := r.join(strings.TrimSpace(sc.Text())); t != "" {
 			r.line(t)
 		}
@@ -74,7 +83,10 @@ func readRequirements(file string, seen map[string]bool, idx *[]model.Repository
 
 // reqReader is the state of readRequirements for one file.
 type reqReader struct {
+	root    string
 	file    string
+	no      int // number of the line, and that of the first one of joined lines
+	first   int
 	seen    map[string]bool
 	idx     *[]model.Repository
 	out     []reqLine
@@ -92,6 +104,9 @@ func (r *reqReader) join(t string) string {
 		return ""
 	}
 	r.inVia = false
+	if r.cont == "" {
+		r.first = r.no
+	}
 	if strings.HasSuffix(t, "\\") {
 		r.cont += strings.TrimSuffix(t, "\\") + " "
 		return ""
@@ -137,7 +152,11 @@ func (r *reqReader) line(t string) {
 }
 
 func (r *reqReader) include(t, inc string, constraint bool) {
-	sub, skip, err := readRequirements(filepath.Join(filepath.Dir(r.file), inc), r.seen, r.idx)
+	sub, skip, err := readRequirements(r.root, filepath.Join(filepath.Dir(r.file), inc), r.seen, r.idx)
+	if errors.Is(err, boundary.ErrOutside) {
+		r.skipped = append(r.skipped, t+" ("+boundary.ErrOutside.Error()+")")
+		return
+	}
 	if err != nil {
 		r.skipped = append(r.skipped, t+" (cannot be read)")
 		return
@@ -162,13 +181,28 @@ func (r *reqReader) requirement(t string) {
 	name, _, _ := strings.Cut(line, ";")
 	q, ok := ParseRequirement(line)
 	if !ok || q.URL || strings.Contains(line, "://") || strings.ContainsAny(name, `/\`) || !validSpec(q.Spec) {
-		r.skipped = append(r.skipped, line) // VCS or URL requirement, local path, malformed line
+		r.skipped = append(r.skipped, r.describe(line)) // VCS or URL requirement, local path, malformed line
 		return
 	}
 	q.Hashes = hashes
 	r.out = append(r.out, reqLine{Requirement: q})
 	r.cur = &r.out[len(r.out)-1]
 }
+
+// describe names a line that is not analysed. It quotes only what installs a
+// package from another place than PyPI. Any other line may be no requirement at
+// all, for example a password if the project includes the .env file of the CI
+// job, so its position has to do.
+func (r *reqReader) describe(line string) string {
+	if otherSource.MatchString(line) {
+		return line
+	}
+	return fmt.Sprintf("line %d of %s is not a valid requirement", r.first, filepath.Base(r.file))
+}
+
+// otherSource matches "git+https://...", "https://...", "name @ https://...", "../dir",
+// "dir/" and "name-1.0-py3-none-any.whl".
+var otherSource = regexp.MustCompile(`(?i)^([\w.-]+(\[[^\]]*\])?\s*@\s*)?((git|hg|svn|bzr)\+\w+|https?|file|ssh)://|^\.{0,2}[/\\]|^[\w.-]+[/\\]$|\.(whl|zip|tar\.gz)(\s*;.*)?$`)
 
 // indexOption recognises "--index-url URL", "-i URL", "--extra-index-url URL"
 // and "--find-links URL" / "-f URL" (also with "=" or, for the short forms,
@@ -267,7 +301,7 @@ func (rq *requirements) direct() []resolve.Dep {
 
 // runtimeRequirements reads the first runtime requirements file that the
 // project has, or the dependencies declared in pyproject.toml.
-func runtimeRequirements(dir string) (*requirements, error) {
+func runtimeRequirements(root, dir string) (*requirements, error) {
 	rq := &requirements{constraints: map[string][]string{}, seen: map[string]bool{}}
 	var lines []reqLine
 	var skipped []string
@@ -277,7 +311,7 @@ func runtimeRequirements(dir string) (*requirements, error) {
 	switch {
 	case i >= 0:
 		input = reqFiles[i]
-		lines, skipped, err = readRequirements(filepath.Join(dir, input), rq.seen, &rq.repos)
+		lines, skipped, err = readRequirements(root, filepath.Join(dir, input), rq.seen, &rq.repos)
 	case common.Exists(dir, input):
 		lines, skipped, err = pyprojectDeps(filepath.Join(dir, input))
 	default:
@@ -295,7 +329,7 @@ func runtimeRequirements(dir string) (*requirements, error) {
 
 // loadRequirements resolves the requirements of a project without a lockfile.
 func loadRequirements(ctx context.Context, dir string, root *model.Component, opt common.Options) (*model.Graph, error) {
-	rq, err := runtimeRequirements(dir)
+	rq, err := runtimeRequirements(cmp.Or(opt.Root, boundary.Root(dir)), dir)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +373,7 @@ func loadRequirements(ctx context.Context, dir string, root *model.Component, op
 // (devReqFiles). The constraints of the runtime files hold for them too;
 // runtime files that they include ("-r requirements.txt") are not read again,
 // and an editable install of the project itself ("-e .") is not a dependency.
-func devRequirements(dir string, runtime *requirements) (*requirements, error) {
+func devRequirements(root, dir string, runtime *requirements) (*requirements, error) {
 	rq := &requirements{constraints: map[string][]string{}}
 	for n, c := range runtime.constraints {
 		rq.constraints[n] = slices.Clone(c)
@@ -348,7 +382,7 @@ func devRequirements(dir string, runtime *requirements) (*requirements, error) {
 		if !common.Exists(dir, df.file) {
 			continue
 		}
-		lines, skipped, err := readRequirements(filepath.Join(dir, df.file), maps.Clone(runtime.seen), &rq.repos)
+		lines, skipped, err := readRequirements(root, filepath.Join(dir, df.file), maps.Clone(runtime.seen), &rq.repos)
 		if err != nil {
 			return nil, err
 		}
@@ -369,7 +403,7 @@ func devRequirements(dir string, runtime *requirements) (*requirements, error) {
 // requirements only) and a package shared with runtime code keeps its runtime
 // version and scope.
 func addDevRequirements(ctx context.Context, dir string, g *model.Graph, root *model.Component, rt *requirements, opt common.Options) error {
-	rq, err := devRequirements(dir, rt)
+	rq, err := devRequirements(cmp.Or(opt.Root, boundary.Root(dir)), dir, rt)
 	if err != nil {
 		return err
 	}

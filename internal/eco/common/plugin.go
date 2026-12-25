@@ -19,6 +19,9 @@ type Options struct {
 	MaxRounds int
 	// ForceResolve ignores lockfiles and resolves from manifests.
 	ForceResolve bool
+	// Root is the folder whose files belong to the project (boundary.Root); empty:
+	// that of the project folder.
+	Root string
 }
 
 // Plugin is implemented by every ecosystem.
