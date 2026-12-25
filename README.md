@@ -60,7 +60,7 @@ On GitHub the repository is an action, one step in a workflow:
 
 ```yaml
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Vlad-Mirzoian/supply-chain-audit@1309fe6cb7976eb66fb06bf9745c4090ed826667 # v1.5.1
+      - uses: Vlad-Mirzoian/supply-chain-audit@5363134e6c9dc6761a6aaa6bb61c3655d7c7ebfe # v1.5.2
 ```
 
 The complete workflow and the GitLab template are in [Use in CI](#use-in-ci),
@@ -101,7 +101,7 @@ SLSA build provenance and an SBOM attestation signed with Sigstore; verify a
 download with the GitHub CLI:
 
     sha256sum -c SHA256SUMS --ignore-missing
-    gh attestation verify ssca_1.5.1_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
+    gh attestation verify ssca_1.5.2_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
 
 Without access to the GitHub API, add `--bundle ssca.intoto.jsonl`; the file is
 attached to the release.
@@ -185,10 +185,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Vlad-Mirzoian/supply-chain-audit@1309fe6cb7976eb66fb06bf9745c4090ed826667 # v1.5.1
+      - uses: Vlad-Mirzoian/supply-chain-audit@5363134e6c9dc6761a6aaa6bb61c3655d7c7ebfe # v1.5.2
 ```
 
-The commit is that of release 1.5.1 and pins the program that the action
+The commit is that of release 1.5.2 and pins the program that the action
 downloads as well. To try the audit without blocking anything, add
 `continue-on-error: true` to the step. All inputs, among them the upload to code
 scanning, are in [docs/USAGE.md](docs/USAGE.md#github-action).
