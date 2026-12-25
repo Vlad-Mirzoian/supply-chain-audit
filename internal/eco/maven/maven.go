@@ -240,7 +240,7 @@ func (p *loader) resolveModule(ctx context.Context, m *module, opt common.Option
 	}
 	src := &source{repo: p.repo, managed: map[string]pomDep{}, reactor: p.reactor}
 	for _, d := range e.Managed {
-		k := d.GroupID + ":" + d.ArtifactID
+		k := d.GroupID + ":" + d.ArtifactID + d.variant()
 		if _, ok := src.managed[k]; !ok {
 			src.managed[k] = d
 		}
@@ -280,9 +280,6 @@ func (p *loader) directDeps(m *module, includeDev bool) []resolve.Dep {
 	for _, d := range m.eff.Deps {
 		s, ok := scopeOf(d.Scope)
 		if !ok || (s == model.ScopeTest && !includeDev) {
-			continue
-		}
-		if d.Type != "" && d.Type != "jar" && d.Type != "bundle" {
 			continue
 		}
 		if why := d.unusable(); why != "" {
@@ -441,14 +438,14 @@ func scopeOf(s string) (model.Scope, bool) {
 }
 
 // transitiveScope returns the scope of a dependency that a package passes on
-// to the project that uses it; test, provided and optional dependencies and
-// those that are not jars are not passed on.
+// to the project that uses it; test, provided and optional dependencies are
+// not passed on.
 func transitiveScope(d pomDep) (model.Scope, bool) {
 	s, ok := scopeOf(d.Scope)
 	if !ok || s == model.ScopeTest || s == model.ScopeProvided || strings.TrimSpace(d.Optional) == "true" {
 		return "", false
 	}
-	return s, d.Type == "" || d.Type == "jar" || d.Type == "bundle"
+	return s, true
 }
 
 func depOf(d pomDep, s model.Scope) resolve.Dep {
@@ -458,7 +455,8 @@ func depOf(d pomDep, s model.Scope) resolve.Dep {
 	}
 	return resolve.Dep{
 		Name: d.GroupID + ":" + d.ArtifactID, Range: d.Version, Scope: s,
-		Optional: strings.TrimSpace(d.Optional) == "true", Exclusions: ex,
+		Optional: strings.TrimSpace(d.Optional) == "true", Exclusions: ex, Variant: d.variant(),
+		Closed: d.Type == "war" || d.Type == "ear" || d.Type == "rar",
 	}
 }
 
@@ -466,7 +464,7 @@ func depOf(d pomDep, s model.Scope) resolve.Dep {
 
 type source struct {
 	repo    *Repo
-	managed map[string]pomDep
+	managed map[string]pomDep // by "group:artifact" and variant
 	reactor map[string]bool
 	mu      sync.Mutex
 	// dependencies of dependency POMs whose coordinates use a property that
@@ -615,8 +613,8 @@ func (s *source) Transitive(parent model.Scope, d resolve.Dep, depth int) (model
 	return model.ScopeRuntime, true
 }
 
-func (s *source) Managed(name string) (string, model.Scope, bool) {
-	m, ok := s.managed[name]
+func (s *source) Managed(name, variant string) (string, model.Scope, bool) {
+	m, ok := s.managed[name+variant]
 	if !ok {
 		return "", "", false
 	}

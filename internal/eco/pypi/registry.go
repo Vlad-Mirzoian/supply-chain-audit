@@ -230,7 +230,7 @@ func (s *source) Transitive(parent model.Scope, d resolve.Dep, depth int) (model
 	return parent, true
 }
 
-func (s *source) Managed(name string) (string, model.Scope, bool) {
+func (s *source) Managed(name, _ string) (string, model.Scope, bool) {
 	if v, ok := s.locked[name]; ok && v != "" {
 		return "==" + v, "", true
 	}

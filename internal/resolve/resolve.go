@@ -37,6 +37,13 @@ type Dep struct {
 	Marker     string   // PEP 508 environment marker
 	Extras     []string // PyPI extras requested for this dependency
 	Exclusions []string // Maven "group:artifact" patterns
+	// Variant tells apart the artifacts of one Maven project that differ in
+	// type or classifier ("" for the plain jar): Maven chooses the version of
+	// each of them on its own.
+	Variant string
+	// Closed: the archive brings its dependencies along (Maven war, ear and
+	// rar), so they are not resolved.
+	Closed bool
 }
 
 // Source supplies registry metadata to the resolver.
@@ -54,7 +61,7 @@ type Source interface {
 	// Transitive merges scopes along a path; ok=false drops the dependency.
 	Transitive(parent model.Scope, d Dep, depth int) (model.Scope, bool)
 	// Managed returns a root-level override (Maven dependencyManagement).
-	Managed(name string) (version string, scope model.Scope, ok bool)
+	Managed(name, variant string) (version string, scope model.Scope, ok bool)
 	Normalise(name string) string
 }
 
@@ -108,12 +115,12 @@ type round struct {
 	g           *model.Graph
 	queue       []item
 	changed     bool
-	selected    map[string][]string // name -> chosen versions
+	selected    map[string][]string // name (and variant) -> chosen versions
 	// scope in which a node was last expanded: a node reached again in a
 	// stronger scope (a test dependency that a runtime dependency also
 	// needs) is expanded again, so that its subtree takes that scope too
 	expanded map[string]model.Scope
-	evicted  map[string][]string  // name -> versions that lost mediation
+	evicted  map[string][]string  // PURL of a selected version -> versions that lost mediation
 	renamed  map[string]installed // alias of a direct dependency -> package
 }
 
@@ -141,14 +148,14 @@ func (r *round) visit(ctx context.Context, it item) {
 		// package that the project installs under this name is used
 		name, v = in.name, in.version
 	} else {
-		v, err = selectVersion(ctx, r.src, r.pf, name, d.Range, r.selected, r.constraints)
+		v, err = selectVersion(ctx, r.src, r.pf, name, d.Range, r.selected[name+d.Variant], r.constraints[name])
 	}
 	if err != nil || v == "" {
 		recordUnresolved(r.g, it, name, d.Range, err)
 		return
 	}
-	v = r.mediate(name, v, d.Range)
-	r.selected[name] = appendUnique(r.selected[name], v)
+	v = r.mediate(name, v, d)
+	r.selected[name+d.Variant] = appendUnique(r.selected[name+d.Variant], v)
 	if it.depth == 1 && d.As != "" {
 		r.renamed[d.As] = installed{name, v}
 	}
@@ -156,7 +163,7 @@ func (r *round) visit(ctx context.Context, it item) {
 	c.Declared = d.Range
 	node := addResolved(r.g, c, scope)
 	r.g.AddEdge(model.Edge{From: it.parent, To: node.PURL, Range: d.Range, Scope: scope})
-	key := node.PURL + "[" + strings.Join(d.Extras, ",") + "]"
+	key := node.PURL + d.Variant + "[" + strings.Join(d.Extras, ",") + "]"
 	if es, ok := r.expanded[key]; ok && scopeRank(scope) >= scopeRank(es) {
 		return
 	}
@@ -166,17 +173,18 @@ func (r *round) visit(ctx context.Context, it item) {
 
 // mediate applies the rule of the ecosystem when another version of the package
 // is selected already: one version in Maven and PyPI, several in npm.
-func (r *round) mediate(name, v, rng string) string {
-	prev := r.selected[name]
+func (r *round) mediate(name, v string, d Dep) string {
+	prev := r.selected[name+d.Variant]
 	switch r.src.Rule() {
 	case MavenNearest:
 		if len(prev) > 0 && prev[0] != v {
 			// a farther declaration lost mediation
-			r.evicted[name] = appendUnique(r.evicted[name], v)
+			winner := r.src.Component(name, prev[0]).PURL
+			r.evicted[winner] = appendUnique(r.evicted[winner], v)
 			return prev[0]
 		}
 	case PyPISingle:
-		r.constraints[name] = appendUnique(r.constraints[name], rng)
+		r.constraints[name] = appendUnique(r.constraints[name], d.Range)
 		if len(prev) > 0 && prev[0] != v {
 			r.changed = true
 			return prev[0] // keep this round consistent; re-select next round
@@ -190,6 +198,12 @@ func (r *round) expand(purl, name, v string, d Dep, it item, scope model.Scope) 
 	children, err := r.pf.deps(name, v, d.Extras)
 	if err != nil {
 		r.g.Incomplete = append(r.g.Incomplete, fmt.Sprintf("metadata for %s@%s unavailable: %v", name, v, err))
+		return
+	}
+	if d.Closed {
+		if len(children) > 0 {
+			r.g.Notes = append(r.g.Notes, fmt.Sprintf("%s@%s brings its dependencies along in its archive; they are not analysed", name, v))
+		}
 		return
 	}
 	excl := append(append([]string{}, it.excl...), d.Exclusions...)
@@ -208,7 +222,7 @@ func (r *round) expand(purl, name, v string, d Dep, it item, scope model.Scope) 
 // ones below the direct dependencies.
 func applyManaged(src Source, it item, name string) (Dep, model.Scope) {
 	d, scope := it.dep, it.scope
-	if v, s, ok := src.Managed(name); ok && it.depth > 1 {
+	if v, s, ok := src.Managed(name, it.dep.Variant); ok && it.depth > 1 {
 		d.Range, scope = cmp.Or(v, d.Range), cmp.Or(s, scope)
 	}
 	return d, scope
@@ -248,46 +262,50 @@ func addResolved(g *model.Graph, c *model.Component, scope model.Scope) *model.C
 }
 
 // markEvicted records the versions that lost the Maven mediation on the
-// component of the selected version.
+// component of the selected version, except those that another variant brings
+// in.
 func markEvicted(g *model.Graph, src Source, evicted map[string][]string) {
-	for _, c := range g.Nodes {
-		for _, v := range evicted[src.Normalise(c.FullName())] {
-			c.Evicted = appendUnique(c.Evicted, v)
+	for id, vs := range evicted {
+		c := g.Nodes[id]
+		for _, v := range vs {
+			if g.Nodes[src.Component(c.FullName(), v).PURL] == nil {
+				c.Evicted = append(c.Evicted, v)
+			}
 		}
 		sort.Strings(c.Evicted)
 	}
 }
 
-func selectVersion(ctx context.Context, src Source, pf *prefetcher, name, rng string, selected, constraints map[string][]string) (string, error) {
+func selectVersion(ctx context.Context, src Source, pf *prefetcher, name, rng string, selected, constraints []string) (string, error) {
 	switch src.Rule() {
 	case NPMDedupe:
-		for _, v := range selected[name] {
+		for _, v := range selected {
 			if src.Satisfies(v, rng) {
 				return v, nil
 			}
 		}
 	case MavenNearest:
-		if prev := selected[name]; len(prev) > 0 {
+		if len(selected) > 0 {
 			// the first selection wins; report the requested version so the
 			// caller can record it as evicted
 			if p, ok := src.Pinned(rng); ok {
 				return p, nil
 			}
-			return prev[0], nil
+			return selected[0], nil
 		}
 		if p, ok := src.Pinned(rng); ok {
 			return p, nil
 		}
 	case PyPISingle:
-		if prev := selected[name]; len(prev) > 0 && src.Satisfies(prev[0], rng) {
-			return prev[0], nil
+		if len(selected) > 0 && src.Satisfies(selected[0], rng) {
+			return selected[0], nil
 		}
 	}
 	vs, err := pf.versions(name)
 	if err != nil {
 		return "", err
 	}
-	all := append([]string{rng}, constraints[name]...)
+	all := append([]string{rng}, constraints...)
 	for i := len(vs) - 1; i >= 0; i-- {
 		ok := true
 		for _, r := range all {

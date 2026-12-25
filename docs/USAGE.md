@@ -389,6 +389,9 @@ of sync and the analysis is incomplete:
 - **Maven.** A dependency of the project whose coordinates use a property that
   no POM defines makes the analysis incomplete (Maven stops); in the POM of a
   dependency such an entry is left out with a note, as Maven does.
+  Dependencies of every type count, and like Maven ssca chooses the version of
+  each type and classifier on its own. A `war`, `ear` or `rar` contains its
+  dependencies; they are not analysed, and a note names the archive.
 
 A dependency that cannot be resolved (no version in range, registry
 unreachable, missing pom version) makes the analysis incomplete; only npm

@@ -70,6 +70,25 @@ func (d pomDep) key() string {
 	return d.GroupID + ":" + d.ArtifactID + ":" + t + ":" + d.Classifier
 }
 
+// jarTypes are the types whose artifact is a jar, with their classifier. Maven
+// takes any other type for the file extension of the artifact.
+var jarTypes = map[string]string{"": "", "jar": "", "ejb": "", "maven-plugin": "", "ejb-client": "client", "test-jar": "tests",
+	"java-source": "sources", "javadoc": "javadoc"}
+
+// variant tells the artifacts of one group and artifact ID apart as Maven does,
+// by extension and classifier: "" for the plain jar, ":jar:tests" for its test
+// classes. Maven chooses and manages the version of each of them on its own.
+func (d pomDep) variant() string {
+	ext, classifier := d.Type, d.Classifier
+	if c, ok := jarTypes[d.Type]; ok {
+		ext, classifier = "jar", or(d.Classifier, c)
+	}
+	if ext == "jar" && classifier == "" {
+		return ""
+	}
+	return ":" + ext + ":" + classifier
+}
+
 type profile struct {
 	ID         string `xml:"id"`
 	Activation struct {

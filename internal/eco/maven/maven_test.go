@@ -53,6 +53,7 @@ func central(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	add("org.example", "bom", "1.0", `<packaging>pom</packaging>
 <properties><log4j2.version>2.17.1</log4j2.version></properties>
 <dependencyManagement>`+deps(dep("org.apache.logging.log4j", "log4j-core", "${log4j2.version}", ""))+`</dependencyManagement>`)
+	add("org.example", "war-dep", "1.0", deps(dep("org.example", "in-the-war", "1.0", "")))
 	add("org.example", "starter", "1.0", deps(
 		dep("org.apache.logging.log4j", "log4j-core", "2.14.1", ""),
 		dep("org.example", "common", "2.0", ""),
@@ -175,6 +176,7 @@ func TestResolveProject(t *testing.T) {
 		"org.example:reloc-child":             "1.0", // dependencies of the relocation target
 		"org.example:ranged":                  "1.5", // highest version inside [1.0,2.0)
 		"org.example:profile-dep":             "1.0", // activeByDefault profile
+		"org.example:war-dep":                 "1.0",
 	}
 	got := versions(g)
 	for n, v := range want {
@@ -185,7 +187,7 @@ func TestResolveProject(t *testing.T) {
 	for n := range got {
 		if _, ok := want[n]; !ok {
 			// excluded subtree, test/provided/optional transitive dependencies,
-			// the test-scoped direct dependency, the war and the inactive profile
+			// the test-scoped direct dependency and the inactive profile
 			t.Errorf("unexpected component %s@%s", n, got[n])
 		}
 	}
