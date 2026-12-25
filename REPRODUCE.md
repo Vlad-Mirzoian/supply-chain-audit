@@ -10,8 +10,11 @@ lists the change under `known_differences` of that run:
 - since ssca 1.2.2, in `c3/npm` a release built on a GitLab.com runner is no longer reported as built by an untrusted
   builder;
 - since ssca 1.3.0, the 19 runs of Maven projects also read the previous versions of the packages, which the snapshot
-  does not contain. They need a [supplement](#the-supplement-for-ssca-130); their results are the same, only the ID
-  of the data snapshot differs.
+  does not contain. They need a [supplement](#the-supplements-for-later-versions); their results are the same, only the
+  ID of the data snapshot differs;
+- since ssca 1.5.0, a prerelease is compared with the version before it of any kind instead of the last stable one. 28 runs
+  need a second supplement. In 27 of them only the ID of the data snapshot differs; in `a-prime/freeCodeCamp` the
+  provenance regression of chromium-bidi, which the thesis calls probably benign, is no longer reported.
 
 Since ssca 1.4.0 the risk score of some components is lower (signals about the publication of old releases expire, and
 advisories of low and medium severity do not add up to a critical score, see
@@ -94,7 +97,7 @@ issue in this repository. Its SHA-256, which `replay.py` checks:
 The snapshot is sealed (`ssca cache seal`, seal `sha256:186cb252091b7c7047a4acb21ec9007e`): an offline run on it
 stops with exit code 4 if any file was changed.
 
-**4. Replay.** Put the archive (for ssca 1.3.0 or later also the supplement) into a directory and run:
+**4. Replay.** Put the archive (for later versions of ssca also the supplements) into a directory and run:
 
     python3 reproduce/replay.py --ssca ./ssca --snapshots snapshots/ --work work/
 
@@ -104,9 +107,9 @@ also be repeated by hand with the command, working directory and snapshot given 
     SSCA_CACHE=snapshots/ssca-snapshot-2026-11-25 ssca scan --offline --now=2026-11-25T00:00:00Z --out out corpus/a/NodeGoat
     python3 reproduce/check.py a/NodeGoat out/report.json
 
-### The supplement for ssca 1.3.0
+### The supplements for later versions
 
-Since 1.3.0 ssca compares the dependencies of a Maven release with those of its previous version. The thesis used
+**ssca 1.3.0.** Since 1.3.0 ssca compares the dependencies of a Maven release with those of its previous version. The thesis used
 earlier versions, and the snapshot of 25 November 2026 has no POMs of previous versions. They were downloaded later:
 
 | Archive | Downloaded | Content | SHA-256 |
@@ -117,8 +120,18 @@ Maven Central does not change a published POM: by their `Last-Modified` dates al
 snapshot (the newest is of 18 October 2026). Of the deps.dev answer only the date of the first release is used. The
 archive is available on request, like the snapshot, and is never mixed with it: `replay.py` joins the two in a third
 directory, `ssca-snapshot-2026-11-25+maven` (hard links, seal `sha256:e3a2ceb3a0dc74ec38a7cdfb43978b8e`), and uses it only for
-the Maven runs with ssca 1.3.0 or later. To repeat the results of the thesis with the version that it used, the
-supplement is not needed.
+the Maven runs with ssca 1.3.0 or later.
+
+**ssca 1.5.0.** Since 1.5.0 a prerelease such as `157.0.8090-0` is compared with the version published before it, also if
+that is a prerelease. The snapshot has the records of the last stable versions only, so the others were downloaded later:
+
+| Archive | Downloaded | Content | SHA-256 |
+|---|---|---|---|
+| ssca-snapshot-2026-11-25-prerelease.tar.gz (0.5 MB) | 25 December 2026 | records of single versions: 202 of npm, 3 of PyPI; 39 POMs of Maven Central | `a11ae210b82e85dbd258ebe452edc118d58f09149210520e8104c26117ef9a6d` |
+
+All of these versions were published before the versions in the runs. `replay.py` joins this archive with the snapshot (and
+the first supplement) in the same way. To repeat the results of the thesis with the version that it used, the
+supplements are not needed.
 
 ## Other tools and analysis
 

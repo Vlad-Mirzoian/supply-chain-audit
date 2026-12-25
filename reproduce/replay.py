@@ -55,7 +55,7 @@ def joined(base, name, d, sums, ssca):
     if os.path.isdir(dst):
         return dst
     if not os.path.exists(arc):
-        sys.exit(f'{name} is missing: since ssca 1.3.0 the Maven runs need it (see REPRODUCE.md)')
+        sys.exit(f'{name} is missing: this version of ssca needs it (see REPRODUCE.md)')
     if sha256(arc) != sums[name]:
         sys.exit(f'{name}: SHA-256 differs from expected.json')
     tmp = dst + '.tmp'
