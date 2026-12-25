@@ -3,7 +3,8 @@
 package graph
 
 import (
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
@@ -13,78 +14,83 @@ import (
 // precisely: Tarjan emits sinks first). The implementation is iterative so
 // that deep npm graphs cannot overflow the goroutine stack.
 func Tarjan(g *model.Graph) [][]string {
-	ids := make([]string, 0, len(g.Nodes))
-	for id := range g.Nodes {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-
-	index := map[string]int{}
-	low := map[string]int{}
-	onStack := map[string]bool{}
-	var stack []string
-	var out [][]string
-	next := 0
-
-	type frame struct {
-		v string
-		i int // next edge to visit
-	}
-	for _, s := range ids {
-		if _, seen := index[s]; seen {
+	t := &tarjan{g: g, index: map[string]int{}, low: map[string]int{}, onStack: map[string]bool{}}
+	for _, s := range slices.Sorted(maps.Keys(g.Nodes)) {
+		if _, seen := t.index[s]; seen {
 			continue
 		}
-		call := []frame{{v: s}}
-		index[s], low[s] = next, next
-		next++
-		stack = append(stack, s)
-		onStack[s] = true
-		for len(call) > 0 {
-			f := &call[len(call)-1]
-			edges := g.Out[f.v]
-			if f.i < len(edges) {
-				w := edges[f.i].To
-				f.i++
-				if _, ok := g.Nodes[w]; !ok {
-					continue
-				}
-				if _, seen := index[w]; !seen {
-					index[w], low[w] = next, next
-					next++
-					stack = append(stack, w)
-					onStack[w] = true
-					call = append(call, frame{v: w})
-				} else if onStack[w] && index[w] < low[f.v] {
-					low[f.v] = index[w]
-				}
-				continue
-			}
-			// all edges of f.v visited
-			v := f.v
-			call = call[:len(call)-1]
-			if len(call) > 0 {
-				p := call[len(call)-1].v
-				if low[v] < low[p] {
-					low[p] = low[v]
-				}
-			}
-			if low[v] == index[v] {
-				var comp []string
-				for {
-					w := stack[len(stack)-1]
-					stack = stack[:len(stack)-1]
-					onStack[w] = false
-					comp = append(comp, w)
-					if w == v {
-						break
-					}
-				}
-				sort.Strings(comp)
-				out = append(out, comp)
-			}
+		t.enter(s)
+		for len(t.call) > 0 {
+			t.step()
 		}
 	}
-	return out
+	return t.out
+}
+
+type tarjan struct {
+	g          *model.Graph
+	index, low map[string]int
+	stack      []string
+	onStack    map[string]bool
+	call       []frame // in place of the recursion
+	out        [][]string
+}
+
+type frame struct {
+	v string
+	i int // next edge to visit
+}
+
+func (t *tarjan) enter(v string) {
+	n := len(t.index)
+	t.index[v], t.low[v] = n, n
+	t.stack = append(t.stack, v)
+	t.onStack[v] = true
+	t.call = append(t.call, frame{v: v})
+}
+
+// step follows the next edge of the current node or leaves the node.
+func (t *tarjan) step() {
+	f := &t.call[len(t.call)-1]
+	edges := t.g.Out[f.v]
+	if f.i == len(edges) {
+		t.leave(f.v)
+		return
+	}
+	w := edges[f.i].To
+	f.i++
+	if _, ok := t.g.Nodes[w]; !ok {
+		return
+	}
+	if _, seen := t.index[w]; !seen {
+		t.enter(w)
+	} else if t.onStack[w] {
+		t.low[f.v] = min(t.low[f.v], t.index[w])
+	}
+}
+
+// leave returns to the node before v and takes the component off the stack if
+// v is the first node of one.
+func (t *tarjan) leave(v string) {
+	t.call = t.call[:len(t.call)-1]
+	if len(t.call) > 0 {
+		p := t.call[len(t.call)-1].v
+		t.low[p] = min(t.low[p], t.low[v])
+	}
+	if t.low[v] != t.index[v] {
+		return
+	}
+	i := len(t.stack) - 1
+	for t.stack[i] != v {
+		i--
+	}
+	comp := slices.Clone(t.stack[i:])
+	t.stack = t.stack[:i]
+	for _, w := range comp {
+		t.onStack[w] = false
+	}
+	slices.Sort(comp)
+	t.out = append(t.out, comp)
 }
 
 // Cycles returns the SCCs with more than one node (and self-loops).
