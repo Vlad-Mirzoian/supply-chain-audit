@@ -66,14 +66,15 @@ func TestUncovered(t *testing.T) {
 }
 
 func TestUncoveredUnreadableFolder(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can read every folder")
-	}
 	dir := tree(t, map[string]string{"package-lock.json": "{}", "secret/uv.lock": ""})
-	if err := os.Chmod(filepath.Join(dir, "secret"), 0); err != nil {
+	secret := filepath.Join(dir, "secret")
+	if err := os.Chmod(secret, 0); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(filepath.Join(dir, "secret"), 0o755)
+	defer os.Chmod(secret, 0o755)
+	if _, err := os.ReadDir(secret); err == nil {
+		t.Skip("this user can read every folder") // root, or Windows
+	}
 	un := Uncovered(dir, []string{"package-lock.json"}, "", false, false)
 	if len(un) != 1 || un[0].File != "secret" || !strings.Contains(un[0].Reason, "cannot be read") {
 		t.Errorf("uncovered %+v", un)

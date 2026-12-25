@@ -1,2 +1,3 @@
-# the scripts and checksums of the action also run on Windows runners
-action/* text eol=lf
+# the same bytes on every system: tests compare files, the action checks hashes
+* text=auto eol=lf
+*.tgz binary

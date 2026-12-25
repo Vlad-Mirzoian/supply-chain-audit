@@ -356,7 +356,8 @@ func TestFindProjectPolicy(t *testing.T) {
 	}
 	pf := filepath.Join(dir, ".ssca", "policy.yaml")
 	os.MkdirAll(filepath.Dir(pf), 0o755)
-	os.WriteFile(pf, []byte("version: 1\nvex: [vex/a.json, /abs/b.json]\n"), 0o644)
+	abs := filepath.Join(t.TempDir(), "b.json")
+	os.WriteFile(pf, []byte("version: 1\nvex: [vex/a.json, '"+abs+"']\n"), 0o644)
 	if p, found := Find(dir, ""); p != pf || !found {
 		t.Fatalf("project policy: got %q, %v", p, found)
 	}
@@ -370,7 +371,7 @@ func TestFindProjectPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{filepath.Join(dir, ".ssca", "vex", "a.json"), "/abs/b.json"}
+	want := []string{filepath.Join(dir, ".ssca", "vex", "a.json"), abs}
 	if fmt.Sprint(pol.VEX) != fmt.Sprint(want) {
 		t.Errorf("VEX paths %v, want %v", pol.VEX, want)
 	}
