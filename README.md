@@ -60,7 +60,7 @@ On GitHub the repository is an action, one step in a workflow:
 
 ```yaml
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Vlad-Mirzoian/supply-chain-audit@dd64d416d352ac578235f357512e9e85dc66ed96 # v1.5.0
+      - uses: Vlad-Mirzoian/supply-chain-audit@1309fe6cb7976eb66fb06bf9745c4090ed826667 # v1.5.1
 ```
 
 The complete workflow and the GitLab template are in [Use in CI](#use-in-ci),
@@ -101,13 +101,13 @@ SLSA build provenance and an SBOM attestation signed with Sigstore; verify a
 download with the GitHub CLI:
 
     sha256sum -c SHA256SUMS --ignore-missing
-    gh attestation verify ssca_1.5.0_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
+    gh attestation verify ssca_1.5.1_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
 
 Since 1.2.1 the provenance bundle is also attached to the release as
 `ssca.intoto.jsonl`, so the check works without access to the GitHub
 attestation API:
 
-    gh attestation verify ssca_1.5.0_linux_amd64 --bundle ssca.intoto.jsonl \
+    gh attestation verify ssca_1.5.1_linux_amd64 --bundle ssca.intoto.jsonl \
       --repo Vlad-Mirzoian/supply-chain-audit
 
 ## Commands
@@ -219,10 +219,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Vlad-Mirzoian/supply-chain-audit@dd64d416d352ac578235f357512e9e85dc66ed96 # v1.5.0
+      - uses: Vlad-Mirzoian/supply-chain-audit@1309fe6cb7976eb66fb06bf9745c4090ed826667 # v1.5.1
 ```
 
-The action is pinned to the commit of release 1.5.0, not to the tag: the checksums
+The action is pinned to the commit of release 1.5.1, not to the tag: the checksums
 of the program are part of the action, so the commit fixes the program too. To try
 the audit without blocking anything, add `continue-on-error: true` to the step.
 All inputs, among them the upload to code scanning, are in
