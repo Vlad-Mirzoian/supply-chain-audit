@@ -1,20 +1,70 @@
-# ssca — software supply-chain auditing suite
+# ssca: supply-chain audit for npm, Python and Maven
 
 [![ci](https://github.com/Vlad-Mirzoian/supply-chain-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/Vlad-Mirzoian/supply-chain-audit/actions/workflows/ci.yml)
 
-`ssca` audits the dependencies and the CI configuration of npm, PyPI and Maven
-projects in one run. It builds the full transitive dependency graph, writes
-SBOMs, matches vulnerabilities, verifies hashes and Sigstore provenance, looks
-for signs of malicious packages, audits CI workflows, scores every component
-and turns the result into a pass/fail decision against a policy. Every run can
-be repeated offline from a frozen data snapshot.
+`ssca` checks the dependencies and the CI workflows of a project in one run and
+ends with a verdict for the build:
 
-It is a research prototype developed for the master's thesis *A Study of
-Security and Transparency Issues in Software Supply Chains*. How to repeat the
-experiments of the thesis offline is described in [REPRODUCE.md](REPRODUCE.md);
-live demos of the CI gate are
-[supply-chain-audit-demo-npm](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm)
-and [supply-chain-audit-demo-python](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-python).
+- **`FAIL`**: something breaks the policy, for example a package known to be
+  malicious, a hash or a download address that does not match the registry, signs
+  of dependency confusion, or a critical or actively exploited vulnerability in
+  production code.
+- **`INCOMPLETE`**: something could not be checked, for example a lockfile that
+  was not read or a data source that did not answer. It is not reported as a pass.
+- **`PASS`**: nothing breaks the policy and the analysis has no known gap.
+  Warnings are listed.
+
+It is one program without an account or a server. It reads lockfiles and
+manifests, does not install or run the packages, and does not upload your code:
+the public services it asks (OSV.dev, deps.dev, the package registries, EPSS,
+CISA KEV) get package names, versions and vulnerability IDs.
+
+## Try it
+
+This example project uses `eslint-config-prettier` 10.1.7, a release of a popular
+npm package that was published by an attacker in July 2025:
+
+    go install github.com/Vlad-Mirzoian/supply-chain-audit/cmd/ssca@latest
+    git clone -b s4-compromised-dev-tool https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm
+    ssca scan supply-chain-audit-demo-npm
+
+Without Go, take a ready-made program for Linux, macOS or Windows, see
+[Installation](#installation). The scan takes about five seconds and prints (shortened):
+
+```
+## ❌ ssca supply-chain audit: FAIL
+
+Project `pkg:npm/acme-orders-api@1.4.0` (npm), 103 components (5 direct, max depth 6), scanned in 4.6 s.
+
+Lockfile hashes: 102 of 103 components verified against the registry; 1 version not on the registry.
+
+### Policy violations (build blocked)
+
+| Rule | Component / file | Finding | Message |
+|---|---|---|---|
+| band-critical | `pkg:npm/eslint-config-prettier@10.1.7` |  | CRS 100.0 (critical) |
+| known-malicious | `pkg:npm/eslint-config-prettier@10.1.7` | MAL-2025-6022 | Malicious code in eslint-config-prettier (npm) |
+```
+
+Do not run `npm install` in that branch. The full reports (HTML, Markdown, JSON,
+SARIF) and the SBOMs are in `ssca-out/`. CRS is the risk score of a component,
+from 0 to 100.
+
+## Audit your project
+
+    ssca scan .                # one project: the directory with its lockfile
+    ssca scan --recursive .    # every project of a repository, the worst verdict counts
+    ssca ci-audit .            # only the CI workflows; exits with 1 if it finds something
+
+On GitHub the repository is an action, one step in a workflow:
+
+```yaml
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Vlad-Mirzoian/supply-chain-audit@dd64d416d352ac578235f357512e9e85dc66ed96 # v1.5.0
+```
+
+The complete workflow and the GitLab template are in [Use in CI](#use-in-ci),
+what blocks a build is set in the [policy](#policy).
 
 ## Features
 
@@ -60,49 +110,6 @@ attestation API:
     gh attestation verify ssca_1.5.0_linux_amd64 --bundle ssca.intoto.jsonl \
       --repo Vlad-Mirzoian/supply-chain-audit
 
-## Quick start
-
-Audit a project (the directory with its lockfile) and write the reports to
-`ssca-out/`:
-
-    ssca scan --out ssca-out path/to/project
-
-```
-## ❌ ssca supply-chain audit: FAIL
-
-Project `pkg:pypi/pygoat@0.0.0` (pypi), 45 components (32 direct, max depth 3), scanned in 2.0 s.
-Policy: built-in default policy (the project has no .ssca/policy.yaml).
-
-| Band | Components |
-|---|---|
-| critical | 8 |
-| high | 6 |
-| medium | 15 |
-| low | 16 |
-
-### Policy violations (build blocked)
-
-| Rule | Component / file | Finding | Message |
-|---|---|---|---|
-| band-critical | `pkg:pypi/django@4.2` |  | CRS 100.0 (critical) |
-| critical-reachable-cve | `pkg:pypi/django@4.2` | GHSA-frmv-pr5f-9mcr | Django vulnerable to SQL injection … |
-…
-```
-
-A repository with several projects (a front end, services, tools) is audited in
-one run; every project gets its own report and the worst verdict counts:
-
-    ssca scan --recursive --out ssca-out path/to/repository
-
-Other commands:
-
-    ssca graph --tree --depth 2 .          # dependency graph and tree
-    ssca sbom --out sbom/ .                # CycloneDX and SPDX SBOMs
-    ssca sbom --validate other-tool.cdx.json
-    ssca diff --mode release-vs-release old.cdx.json new.cdx.json
-    ssca typosquat loadsh crossenv         # -> lodash, cross-env
-    ssca ci-audit .                        # workflows and local actions
-
 ## Commands
 
 | Command | Purpose |
@@ -116,6 +123,14 @@ Other commands:
 | `verify-artifact FILE` | verify a file against a Sigstore bundle |
 | `cache` / `cache seal` | inspect or freeze the data snapshot |
 | `version` | print the version (also `--version`) |
+
+Examples:
+
+    ssca graph --tree --depth 2 .          # dependency graph and tree
+    ssca sbom --out sbom/ .                # CycloneDX and SPDX SBOMs
+    ssca sbom --validate other-tool.cdx.json
+    ssca diff --mode release-vs-release old.cdx.json new.cdx.json
+    ssca typosquat loadsh crossenv         # -> lodash, cross-env
 
 Main `scan` flags: `--recursive`, `--out`, `--policy`, `--vex`, `--offline`, `--now`,
 `--include-dev`, `--runtime-only`, `--reachability`. Every command prints its
@@ -262,6 +277,15 @@ SHA-256 manifest; a changed file then stops an offline run with exit code 4.
   When one of them cannot be reached the result is incomplete (exit code 2),
   not a pass.
 - It is a research prototype: interfaces and report formats may change.
+
+## Background
+
+`ssca` was developed for the master's thesis *A Study of Security and
+Transparency Issues in Software Supply Chains*. How to repeat the experiments of
+the thesis offline is described in [REPRODUCE.md](REPRODUCE.md). Two demo
+repositories show the CI gate with one pull request per attack:
+[supply-chain-audit-demo-npm](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm)
+and [supply-chain-audit-demo-python](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-python).
 
 ## Development
 
