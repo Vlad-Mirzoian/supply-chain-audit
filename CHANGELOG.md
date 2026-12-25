@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-25
+
 ### Fixed
 
 - `--reachability`: source files of the project over 2 MB and files or folders that could not be read were skipped without a word, and the
@@ -208,7 +210,8 @@ A project that passed with 1.3.1 can end with `INCOMPLETE` (exit code 2) in this
 First public version: dependency graph, SBOMs, vulnerabilities, integrity and provenance, package risk, CI audit, policy and reports for
 npm, PyPI and Maven.
 
-[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...main
+[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.2...main
+[1.5.2]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.3.1...v1.4.0
