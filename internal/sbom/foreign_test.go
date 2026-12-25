@@ -1,6 +1,7 @@
 package sbom
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,7 +99,7 @@ func TestWriteLicencesAndGitSource(t *testing.T) {
 	flat := func(b []byte) string { return strings.Join(strings.Fields(string(b)), "") }
 	for doc, wants := range map[string][]string{
 		flat(cdx):  {`"licenses":[{"expression":"MITORISC"}]`, `"licenses":[{"license":{"id":"MIT"}}]`, `"type":"vcs"`},
-		flat(spdx): {`"licenseDeclared":"MIT"`, `"downloadLocation":"git+https://h.example/a.git#0a1b"`},
+		flat(spdx): {`"licenseDeclared":"MIT"`, `"licenseDeclared":"MITORISC"`, `"downloadLocation":"git+https://h.example/a.git#0a1b"`},
 	} {
 		for _, w := range wants {
 			if !strings.Contains(doc, w) {
@@ -140,5 +141,38 @@ func TestPackagesWithoutPURL(t *testing.T) {
 		if el["identifier"] != 0.25 || el["version"] != 0.5 || el["component_name"] != 1 {
 			t.Errorf("%s: %v", name, el)
 		}
+	}
+}
+
+// Both formats allow a licence expression; other text is no expression. Before,
+// SPDX got NOASSERTION for "MIT OR ISC", and CycloneDX got "SEE LICENSE IN
+// LICENSE.md" as an expression, which makes the document invalid.
+func TestLicenceForms(t *testing.T) {
+	const id, expr, text = "id", "expression", "name"
+	for l, want := range map[string]string{
+		"MIT": id, "GPL-2.0+": id, "LicenseRef-Own": id,
+		"MIT OR ISC": expr, "(MIT AND Zlib)": expr, "PSF-2.0 AND (Apache-2.0 OR BSD-3-Clause)": expr, "Apache-2.0 WITH LLVM-exception": expr, "((MIT))": expr,
+		"SEE LICENSE IN LICENSE.md": text, "MIT/X11": text, "Apache License, Version 2.0": text, "MIT OR": text, "OR MIT": text, "(MIT": text, "MIT)": text,
+		"MIT (ISC)": text, "()": text, "MIT ISC": text, "MIT OR OR ISC": text, "AND": id,
+	} {
+		c := Comp{PURL: "pkg:npm/a@1", Licenses: []string{l}}
+		b, err := json.Marshal(c.cycloneDX().Licenses)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(b); !strings.Contains(got, fmt.Sprintf(`"%s":%q`, want, l)) {
+			t.Errorf("%q in CycloneDX: %s, want %s", l, got, want)
+		}
+		declared := l
+		if want == text {
+			declared = "NOASSERTION"
+		}
+		if got := c.spdx().LicenseDeclared; got != declared {
+			t.Errorf("%q in SPDX: %q, want %q", l, got, declared)
+		}
+	}
+	two := Comp{PURL: "pkg:maven/a/a@1", Licenses: []string{"MIT OR ISC", "MIT"}}
+	if b, _ := json.Marshal(two.cycloneDX().Licenses); string(b) != `[{"license":{"name":"MIT OR ISC"}},{"license":{"id":"MIT"}}]` {
+		t.Errorf("two licences: %s", b)
 	}
 }

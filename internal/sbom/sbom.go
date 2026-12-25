@@ -157,6 +157,35 @@ func decodeHash(h string) (string, string) {
 	return "", ""
 }
 
+// licenseID matches what has the form of an SPDX license identifier.
+var licenseID = regexp.MustCompile(`^[A-Za-z0-9.+-]+$`)
+
+// isExpression reports whether s has the form of an SPDX license expression
+// ("MIT OR (ISC AND Zlib)"), which both formats allow. Registries also have
+// free text there ("SEE LICENSE IN LICENSE.md").
+func isExpression(s string) bool {
+	s = strings.NewReplacer("(", " ( ", ")", " ) ").Replace(s)
+	open, operand := 0, false // operand: the last token was an identifier or ")"
+	for _, t := range strings.Fields(s) {
+		operator := t == "AND" || t == "OR" || t == "WITH"
+		switch {
+		case (operator || t == ")") != operand: // two identifiers or two operators in a row
+			return false
+		case t == "(":
+			open++
+		case t == ")":
+			if open--; open < 0 {
+				return false
+			}
+		case !licenseID.MatchString(t):
+			return false
+		default:
+			operand = !operator
+		}
+	}
+	return operand && open == 0
+}
+
 // ---------------------------------------------------------------- CycloneDX
 
 type (
@@ -278,10 +307,14 @@ func (c *Comp) cycloneDX() cdxComponent {
 		}
 	}
 	for _, l := range c.Licenses {
-		if strings.ContainsAny(l, " ()") {
-			x.Licenses = append(x.Licenses, cdxLicense{Expression: l})
-		} else {
+		switch {
+		case l == "": // a POM may declare a license without a name
+		case licenseID.MatchString(l):
 			x.Licenses = append(x.Licenses, cdxLicense{License: &cdxLicenseID{ID: l}})
+		case len(c.Licenses) == 1 && isExpression(l): // CycloneDX allows one, and nothing next to it
+			x.Licenses = append(x.Licenses, cdxLicense{Expression: l})
+		default:
+			x.Licenses = append(x.Licenses, cdxLicense{License: &cdxLicenseID{Name: l}})
 		}
 	}
 	return x
@@ -365,7 +398,7 @@ func (c *Comp) spdx() spdxPackage {
 	if c.Download != "" {
 		p.Download = c.Download
 	}
-	if len(c.Licenses) == 1 && !strings.ContainsAny(c.Licenses[0], " ") {
+	if len(c.Licenses) == 1 && (licenseID.MatchString(c.Licenses[0]) || isExpression(c.Licenses[0])) {
 		p.LicenseDeclared = c.Licenses[0]
 	}
 	if c.Supplier != "" {
