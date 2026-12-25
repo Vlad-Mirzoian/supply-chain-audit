@@ -432,7 +432,8 @@ func (a *Analyzer) npmPackage(ctx context.Context, c *model.Component) imports {
 	if err != nil {
 		return im
 	}
-	// a damaged archive hides imports: nothing can be said about its children
+	// a damaged archive or a file that is too large hides imports: nothing can
+	// be said about its children
 	tr := tar.NewReader(gz)
 	for {
 		h, err := tr.Next()
@@ -444,10 +445,13 @@ func (a *Analyzer) npmPackage(ctx context.Context, c *model.Component) imports {
 		}
 		name := h.Name
 		ext := filepath.Ext(name)
-		if h.Typeflag != tar.TypeReg || isTestPath(name) || !(ext == ".js" || ext == ".mjs" || ext == ".cjs") || h.Size > 4<<20 {
+		if h.Typeflag != tar.TypeReg || isTestPath(name) || !(ext == ".js" || ext == ".mjs" || ext == ".cjs") {
 			continue
 		}
-		src, err := io.ReadAll(io.LimitReader(tr, 4<<20))
+		if h.Size > MaxArchive {
+			return im
+		}
+		src, err := io.ReadAll(tr)
 		if err != nil {
 			return im
 		}
@@ -495,7 +499,7 @@ func (a *Analyzer) pyPackage(ctx context.Context, c *model.Component) (imports, 
 			mod = mod[:i]
 		}
 		top[mod] = true
-		if !strings.HasSuffix(f.Name, ".py") || isTestPath(f.Name) || f.UncompressedSize64 > 4<<20 {
+		if !strings.HasSuffix(f.Name, ".py") || isTestPath(f.Name) {
 			continue
 		}
 		src, err := readZip(f)
@@ -514,10 +518,13 @@ func (a *Analyzer) pyPackage(ctx context.Context, c *model.Component) (imports, 
 }
 
 func readZip(f *zip.File) ([]byte, error) {
+	if f.UncompressedSize64 > MaxArchive {
+		return nil, errors.New("too large")
+	}
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
-	return io.ReadAll(io.LimitReader(rc, 4<<20))
+	return io.ReadAll(rc)
 }

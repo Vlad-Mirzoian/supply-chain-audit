@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/npm"
@@ -55,7 +56,11 @@ func wheel(t *testing.T, files ...string) []byte {
 	var b bytes.Buffer
 	zw := zip.NewWriter(&b)
 	for i := 0; i < len(files); i += 2 {
-		w, err := zw.CreateHeader(&zip.FileHeader{Name: files[i], Method: zip.Store})
+		method := zip.Store
+		if len(files[i+1]) > 1<<20 {
+			method = zip.Deflate
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: files[i], Method: method})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,13 +89,24 @@ func TestDamagedArchive(t *testing.T) {
 	if bytes.Equal(py, badCRC) {
 		t.Fatal("wheel was not changed")
 	}
+	// a parent whose second file has n more bytes
+	padded := func(n int) (npm, pypi []byte) {
+		pad := strings.Repeat(" ", n)
+		return gz(t, tarball(t, "package/a.js", "require('used')\n", "package/b.js", "require('child')\n"+pad)),
+			wheel(t, "parent/__init__.py", "import used\n", "parent/b.py", "import child\n"+pad)
+	}
+	largeJS, largePy := padded(5 << 20)
+	hugeJS, hugePy := padded(MaxArchive)
 	for name, c := range map[string]struct {
 		npm, pypi    []byte
 		child, other string
 	}{
-		"whole":     {gz(t, js), py, Yes, No},
-		"damaged":   {gz(t, badHeader), badCRC, Yes, Yes},
-		"truncated": {gz(t, js[:1024+512+4]), py[:len(py)-10], Yes, Yes},
+		// before, files over 4 MB were skipped without a word
+		"large file":     {largeJS, largePy, Yes, No},
+		"file too large": {hugeJS, hugePy, Yes, Yes},
+		"whole":          {gz(t, js), py, Yes, No},
+		"damaged":        {gz(t, badHeader), badCRC, Yes, Yes},
+		"truncated":      {gz(t, js[:1024+512+4]), py[:len(py)-10], Yes, Yes},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mux := http.NewServeMux()

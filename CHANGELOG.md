@@ -11,6 +11,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 - `--reachability`: source files of the project over 2 MB and files or folders that could not be read were skipped without a word, and the
   packages that only they use counted as not reachable: their vulnerabilities did not block the build, and the VEX document called them
   "not affected". Now files up to 40 MB are read; if a file cannot be read, these packages are `unknown`, and the report names the file.
+- `--reachability`: source files over 4 MB inside a package were skipped too, so a package that only they use counted as not reachable. Now
+  files up to 40 MB are read, and a package with a larger one may use all its dependencies.
 - npm without a lockfile: a package that the project installs under another name (`"vite": "npm:rolldown-vite@7.3.1"`) is used for every
   dependency on that name if the version fits, as npm does it. Before, the graph had an additional package that npm does not install.
 
