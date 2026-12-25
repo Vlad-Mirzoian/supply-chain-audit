@@ -30,7 +30,7 @@ const (
 
 // Version of the suite. "go install" takes it from here; action/build.sh sets it
 // with -ldflags as well and refuses to build a release with another version.
-var Version = "1.5.2"
+var Version = "1.5.3"
 
 type global struct {
 	cacheDir string
