@@ -114,157 +114,204 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 	if opt.Net == nil {
 		return nil, fmt.Errorf("Maven resolution needs network access (no lockfile format exists)")
 	}
-	repo := NewRepo(opt.Net)
 	rootPOM, err := ReadLocal(filepath.Join(dir, "pom.xml"))
 	if err != nil {
 		return nil, err
 	}
-	// collect reactor modules; one that cannot be read leaves its dependencies
-	// out of the graph, so the analysis is incomplete
-	var modules []*POM
-	var unread []string
-	var walk func(p *POM, depth int)
-	walk = func(p *POM, depth int) {
-		modules = append(modules, p)
-		if depth > 6 {
-			return
-		}
-		mods := append([]string{}, p.Modules...)
-		for _, pr := range p.Profiles {
-			if strings.TrimSpace(pr.Activation.ActiveByDefault) == "true" {
-				mods = append(mods, pr.Modules...)
-			}
-		}
-		for _, m := range mods {
-			path := filepath.Join(p.dir, m)
-			if !strings.HasSuffix(path, ".xml") {
-				path = filepath.Join(path, "pom.xml")
-			}
-			mp, err := ReadLocal(path)
-			if err != nil {
-				// the report names the file relative to the project
-				why := err.Error()
-				if rel, e := filepath.Rel(dir, path); e == nil {
-					why = strings.ReplaceAll(why, path, rel)
-				}
-				unread = append(unread, fmt.Sprintf("module %s: its POM could not be read, so its dependencies are not analysed: %s", m, why))
-				continue
-			}
-			walk(mp, depth+1)
-		}
+	p := &loader{dir: dir, repo: NewRepo(opt.Net), reactor: map[string]bool{}}
+	p.collect(rootPOM, 0)
+	if err := p.buildModels(ctx); err != nil {
+		return nil, err
 	}
-	walk(rootPOM, 0)
-	// the modules are known before the first effective model is built: a parent
-	// POM may import a BOM that is itself a module (Maven takes it from the
-	// project as well)
-	for _, m := range modules {
-		if err := repo.addLocal(ctx, m); err != nil {
+	p.startGraph()
+	for _, m := range p.modules {
+		if err := p.resolveModule(ctx, m, opt); err != nil {
 			return nil, err
 		}
 	}
-	effs := make([]*Effective, len(modules))
-	reactor := map[string]bool{}
-	for i, m := range modules {
-		e, err := repo.EffectiveLocal(ctx, m)
+	setSources(p.merged, p.repo)
+	p.merged.ComputeDepths()
+	return p.merged, nil
+}
+
+// loader builds the graph of a Maven project.
+type loader struct {
+	dir     string
+	repo    *Repo
+	modules []*module // the reactor, the POM of the project first
+	unread  []string  // modules whose POM could not be read
+	reactor map[string]bool
+	merged  *model.Graph
+}
+
+type module struct {
+	pom *POM
+	eff *Effective
+}
+
+// collect adds a module and the modules below it; one that cannot be read
+// leaves its dependencies out of the graph, so the analysis is incomplete.
+func (p *loader) collect(pom *POM, depth int) {
+	p.modules = append(p.modules, &module{pom: pom})
+	if depth > 6 {
+		return
+	}
+	names := append([]string{}, pom.Modules...)
+	for _, pr := range pom.Profiles {
+		if strings.TrimSpace(pr.Activation.ActiveByDefault) == "true" {
+			names = append(names, pr.Modules...)
+		}
+	}
+	for _, name := range names {
+		path := filepath.Join(pom.dir, name)
+		if !strings.HasSuffix(path, ".xml") {
+			path = filepath.Join(path, "pom.xml")
+		}
+		sub, err := ReadLocal(path)
 		if err != nil {
-			return nil, err
+			// the report names the file relative to the project
+			why := err.Error()
+			if rel, e := filepath.Rel(p.dir, path); e == nil {
+				why = strings.ReplaceAll(why, path, rel)
+			}
+			p.unread = append(p.unread, fmt.Sprintf("module %s: its POM could not be read, so its dependencies are not analysed: %s", name, why))
+			continue
 		}
-		effs[i] = e
-		reactor[e.GroupID+":"+e.ArtifactID] = true
+		p.collect(sub, depth+1)
+	}
+}
+
+// buildModels builds the effective POMs of the modules. All modules are known
+// before the first one is built: a parent POM may import a BOM that is itself
+// a module (Maven takes it from the project as well).
+func (p *loader) buildModels(ctx context.Context) error {
+	for _, m := range p.modules {
+		if err := p.repo.addLocal(ctx, m.pom); err != nil {
+			return err
+		}
+	}
+	for _, m := range p.modules {
+		e, err := p.repo.EffectiveLocal(ctx, m.pom)
+		if err != nil {
+			return err
+		}
+		m.eff = e
+		p.reactor[e.GroupID+":"+e.ArtifactID] = true
 	}
 	// the declared repositories are searched after Maven Central (Maven
 	// itself searches them first: M3 reports them); plain HTTP is not used
-	for _, u := range effs[0].Repos {
+	for _, u := range p.modules[0].eff.Repos {
 		if u != "" && !strings.Contains(u, "${") && strings.HasPrefix(strings.ToLower(u), "https://") {
-			repo.URLs = append(repo.URLs, strings.TrimSuffix(u, "/"))
+			p.repo.URLs = append(p.repo.URLs, strings.TrimSuffix(u, "/"))
 		}
 	}
-	root := model.NewComponent(model.Maven, effs[0].GroupID, effs[0].ArtifactID, effs[0].Version)
+	return nil
+}
+
+// startGraph makes the graph of the project, still without dependencies.
+func (p *loader) startGraph() {
+	top := p.modules[0].eff
+	root := model.NewComponent(model.Maven, top.GroupID, top.ArtifactID, top.Version)
 	root.Source = "pom.xml"
-	merged := model.NewGraph(root)
-	seenRepo := map[model.Repository]bool{}
-	for _, e := range effs {
-		for _, d := range e.RepoDecls {
-			if d.URL != "" && !seenRepo[d] {
-				seenRepo[d] = true
-				merged.Repositories = append(merged.Repositories, d)
+	p.merged = model.NewGraph(root)
+	p.merged.Inputs = []string{"pom.xml"}
+	p.merged.Incomplete = append(p.merged.Incomplete, p.unread...)
+	seen := map[model.Repository]bool{}
+	for _, m := range p.modules {
+		for _, d := range m.eff.RepoDecls {
+			if d.URL != "" && !seen[d] {
+				seen[d] = true
+				p.merged.Repositories = append(p.merged.Repositories, d)
 			}
 		}
 	}
-	merged.Inputs = []string{"pom.xml"}
-	for _, m := range modules[1:] {
-		if rel, err := filepath.Rel(dir, m.dir); err == nil {
-			merged.Covers = append(merged.Covers, filepath.ToSlash(rel))
+	for _, m := range p.modules[1:] {
+		if rel, err := filepath.Rel(p.dir, m.pom.dir); err == nil {
+			p.merged.Covers = append(p.merged.Covers, filepath.ToSlash(rel))
 		}
 	}
-	merged.Incomplete = append(merged.Incomplete, unread...)
-	for i, e := range effs {
-		if e.Packaging == "pom" && len(e.Deps) == 0 {
+}
+
+// resolveModule adds the dependencies of a module to the graph.
+func (p *loader) resolveModule(ctx context.Context, m *module, opt common.Options) error {
+	e := m.eff
+	if e.Packaging == "pom" && len(e.Deps) == 0 {
+		return nil
+	}
+	src := &source{repo: p.repo, managed: map[string]pomDep{}, reactor: p.reactor}
+	for _, d := range e.Managed {
+		k := d.GroupID + ":" + d.ArtifactID
+		if _, ok := src.managed[k]; !ok {
+			src.managed[k] = d
+		}
+	}
+	root := p.merged.Nodes[p.merged.Root]
+	g, err := resolve.Resolve(ctx, src, root, p.directDeps(m, opt.IncludeDev), 1)
+	if err != nil {
+		return err
+	}
+	if n := src.undefinedNote(); n != "" {
+		g.Notes = append(g.Notes, fmt.Sprintf("module %s: %s", m.pom.ArtifactID, n))
+	}
+	for _, x := range src.incomplete(g) {
+		if !slices.Contains(p.merged.Incomplete, x) { // the same dependency in several modules
+			p.merged.Incomplete = append(p.merged.Incomplete, x)
+		}
+	}
+	for _, x := range e.Problems {
+		p.incomplete(m, x)
+	}
+	collapseReactor(g, p.reactor)
+	mergeGraph(p.merged, g)
+	return nil
+}
+
+func (p *loader) incomplete(m *module, why string) {
+	p.merged.Incomplete = append(p.merged.Incomplete, "module "+m.pom.ArtifactID+": "+why)
+}
+
+// directDeps returns the dependencies that a module declares. A sibling
+// module is resolved like any dependency, from its local POM, because the
+// versions it brings in take part in the nearest-wins mediation of this
+// module, as in Maven's reactor; collapseReactor then removes it from the
+// graph.
+func (p *loader) directDeps(m *module, includeDev bool) []resolve.Dep {
+	var deps []resolve.Dep
+	for _, d := range m.eff.Deps {
+		s, ok := scopeOf(d.Scope)
+		if !ok || (s == model.ScopeTest && !includeDev) {
 			continue
 		}
-		src := &source{repo: repo, managed: map[string]pomDep{}, reactor: reactor}
-		for _, m := range e.Managed {
-			k := m.GroupID + ":" + m.ArtifactID
-			if _, ok := src.managed[k]; !ok {
-				src.managed[k] = m
-			}
+		if d.Type != "" && d.Type != "jar" && d.Type != "bundle" {
+			continue
 		}
-		var deps []resolve.Dep
-		for _, d := range e.Deps {
-			// A sibling module is resolved like any dependency, from its local
-			// POM, because the versions it brings in take part in the
-			// nearest-wins mediation of this module, as in Maven's reactor;
-			// collapseReactor then removes it from the graph.
-			s, ok := scopeOf(d.Scope)
-			if !ok || (s == model.ScopeTest && !opt.IncludeDev) {
-				continue
+		if why := d.unusable(); why != "" {
+			// When a parent POM or BOM could not be read, what is missing is
+			// probably defined there, and that problem (reported by
+			// resolveModule) is the reason.
+			if len(m.eff.Problems) == 0 {
+				p.incomplete(m, why)
 			}
-			if d.Type != "" && d.Type != "jar" && d.Type != "bundle" {
-				continue
-			}
-			if d.GroupID == "" || d.ArtifactID == "" || strings.TrimSpace(d.Version) == "" {
-				// Maven rejects the POM; resolving it would pick an arbitrary
-				// version. When a parent POM or BOM could not be read, the
-				// version is probably defined there, and that problem
-				// (reported below) is the reason.
-				if len(e.Problems) == 0 {
-					merged.Incomplete = append(merged.Incomplete, fmt.Sprintf("module %s: dependency %s:%s has no groupId, artifactId or version", modules[i].ArtifactID, d.GroupID, d.ArtifactID))
-				}
-				continue
-			}
-			if strings.Contains(d.GroupID+d.ArtifactID+d.Version, "${") {
-				// a property that no POM defines: Maven stops ("must be a
-				// valid version"), so nothing can be said about what it
-				// would build; as above, an unreadable parent POM or BOM is
-				// the more likely reason and is reported instead
-				if len(e.Problems) == 0 {
-					merged.Incomplete = append(merged.Incomplete, fmt.Sprintf("module %s: dependency %s:%s:%s uses an undefined property", modules[i].ArtifactID, d.GroupID, d.ArtifactID, d.Version))
-				}
-				continue
-			}
-			deps = append(deps, depOf(d, s))
+			continue
 		}
-		g, err := resolve.Resolve(ctx, src, root, deps, 1)
-		if err != nil {
-			return nil, err
-		}
-		if n := src.undefinedNote(); n != "" {
-			g.Notes = append(g.Notes, fmt.Sprintf("module %s: %s", modules[i].ArtifactID, n))
-		}
-		for _, p := range src.incomplete(g) {
-			if !slices.Contains(merged.Incomplete, p) { // the same dependency in several modules
-				merged.Incomplete = append(merged.Incomplete, p)
-			}
-		}
-		for _, p := range e.Problems {
-			merged.Incomplete = append(merged.Incomplete, fmt.Sprintf("module %s: %s", modules[i].ArtifactID, p))
-		}
-		collapseReactor(g, reactor)
-		mergeGraph(merged, g)
+		deps = append(deps, depOf(d, s))
 	}
-	setSources(merged, repo)
-	merged.ComputeDepths()
-	return merged, nil
+	return deps
+}
+
+// unusable says why Maven would reject the POM that declares the dependency
+// ("" if it would not).
+func (d pomDep) unusable() string {
+	if d.GroupID == "" || d.ArtifactID == "" || strings.TrimSpace(d.Version) == "" {
+		// resolving it would pick an arbitrary version
+		return fmt.Sprintf("dependency %s:%s has no groupId, artifactId or version", d.GroupID, d.ArtifactID)
+	}
+	if strings.Contains(d.GroupID+d.ArtifactID+d.Version, "${") {
+		// a property that no POM defines: Maven stops ("must be a valid
+		// version"), so nothing can be said about what it would build
+		return fmt.Sprintf("dependency %s:%s:%s uses an undefined property", d.GroupID, d.ArtifactID, d.Version)
+	}
+	return ""
 }
 
 // setSources records where Maven looks for each component: in the
