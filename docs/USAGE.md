@@ -55,6 +55,12 @@ manifest, requirements that cannot be analysed, a CI workflow that cannot be
 parsed, a local action without `action.yml`, and a policy condition that fails
 at run time. The answer "not found" from a registry is not a failure.
 
+Lockfiles, requirements files, CI files and the policy of the project are read
+only if they belong to its git repository or, without one, to the scanned
+folder. So `-r ../base.txt` works within a repository; in a copy without `.git`,
+scan the folder that holds both files with `--recursive`. Files in `.git` and
+links that lead out of the repository are not read either.
+
 ## Commands
 
 ### scan

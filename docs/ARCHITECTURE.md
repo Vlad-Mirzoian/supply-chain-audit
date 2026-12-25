@@ -70,7 +70,9 @@ all its files, and the packages it depends on.
 | A pull request changes the policy so that it passes | three baseline rules cannot be removed: known malware, failed integrity, exploited vulnerabilities; the report names the policy file and its hash | other rules can be relaxed: review changes of the policy, or give it with `--policy` from outside the pull request |
 | A service does not answer or sends an empty answer | the result is incomplete, not a pass | a wrong answer gives a wrong result |
 | Someone changes the stored answers | `ssca cache seal`: a changed file stops an offline run with exit code 4 | an unsealed cache is not protected |
-| A package name or an advisory text inserts HTML into a report | the HTML and Markdown reports escape such text | |
+| A project names a file of the computer, for example `-r ../../secret`, or holds a link to one, so that its content appears in the report | lockfiles, requirements, CI files and the policy are read only if they belong to the git repository (without one: to the scanned folder), and `.git` is left out (`boundary`); lines of a requirements file that are no requirements are not quoted | parent POMs, Maven modules, `package.json` files of workspaces and VEX documents that the policy names are read outside of it too; the report can then list their packages |
+| The lockfile names an address of the internal network | archives come from the package registry only; other addresses are compared, not requested | |
+| A package name or an advisory text inserts HTML into a report, controls the terminal or gives a command to GitHub Actions | the reports escape such text; control characters and command prefixes are replaced in every output | `report.json` and SARIF keep the names as they are, escaped as JSON |
 | A forged release of `ssca` | checksums, signed build provenance, a build that can be repeated; the GitHub action checks the checksum of the program | whoever takes over the repository can publish a release |
 
 Scan projects of other people in a job without secrets and without access to
