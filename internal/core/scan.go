@@ -322,9 +322,16 @@ func (s *scan) countProvenance(results map[string]integrity.Result) {
 func (s *scan) checkSignals(ctx context.Context) []*model.Finding {
 	defer s.lap("m4_signals")()
 	indexes := map[string]*risk.Index{} // typosquat index per ecosystem
-	for _, eco := range s.ecos {
-		if corpus, _, err := data.Corpus(eco, 0); err == nil && len(corpus) > 0 {
-			indexes[eco] = risk.NewIndex(eco, corpus, s.Policy.Internal.Names)
+	if s.project != nil {
+		indexes = s.project.indexes
+	}
+	for _, c := range s.heurComps {
+		if _, ok := indexes[c.Ecosystem]; ok {
+			continue
+		}
+		indexes[c.Ecosystem] = nil
+		if corpus, _, err := data.Corpus(c.Ecosystem, 0); err == nil && len(corpus) > 0 {
+			indexes[c.Ecosystem] = risk.NewIndex(c.Ecosystem, corpus, s.Policy.Internal.Names)
 		}
 	}
 	s.signals = map[string][]model.Signal{}
