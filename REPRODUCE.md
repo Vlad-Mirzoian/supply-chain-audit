@@ -119,13 +119,16 @@ A later version may change a run on purpose. `expected.json` lists such a change
 | 1.4.0 | – | the risk score of some components is lower; no compared field changes, so `expected.json` lists nothing |
 | 1.5.0 | 28 runs with prereleases | need the second supplement; only the ID differs, except in `a-prime/freeCodeCamp`, where the provenance regression of chromium-bidi is no longer reported |
 | 1.5.0 | `a/paperless-ngx` | one finding more: a lockfile hash of zensical that belongs to no file on PyPI |
+| 1.5.2 | `a-prime/java-design-patterns` | needs the third supplement; one package less: junit-jupiter-engine 5.11.0, which Maven does not install either |
 
 The supplements hold data that the thesis versions did not read: 1.3.0 also compares a Maven release with its previous
-version, and 1.5.0 compares a prerelease with the version before it of any kind. The data was downloaded after the
-thesis runs, but every version in it was published before 25 November 2026. The supplements are available on request,
+version, and 1.5.0 compares a prerelease with the version before it of any kind. This data was downloaded after the
+thesis runs, but every version in it was published before 25 November 2026. The third supplement was not downloaded: it
+is the stored answer of OSV.dev for the project without the result of the package that is gone. The supplements are available on request,
 like the snapshot. `replay.py` joins them with the snapshot in a separate directory and leaves the snapshot unchanged.
 
 | Archive | Downloaded | Content | SHA-256 |
 |---|---|---|---|
 | ssca-snapshot-2026-11-25-maven.tar.gz (3.7 MB) | 20 December 2026 | 1 409 POMs of Maven Central, 1 answer of deps.dev | `91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c` |
 | ssca-snapshot-2026-11-25-prerelease.tar.gz (0.5 MB) | 25 December 2026 | records of single versions: 202 of npm, 3 of PyPI; 39 POMs of Maven Central | `a11ae210b82e85dbd258ebe452edc118d58f09149210520e8104c26117ef9a6d` |
+| ssca-snapshot-2026-11-25-bom.tar.gz (6 KB) | – | 1 answer of OSV.dev | `31d66b635881cee9b98fab90b453168b4839cb7dfe2aac3f85f9546017a45baa` |

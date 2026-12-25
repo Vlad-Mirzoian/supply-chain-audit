@@ -3,7 +3,8 @@
  "snapshots_sha256": {
   "ssca-snapshot-2026-11-25.tar.gz": "cb643ef42ed3ca03407ab7aa86060342a6243a1548ab2ff968aa1ac5f25978e9",
   "ssca-snapshot-2026-11-25-maven.tar.gz": "91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c",
-  "ssca-snapshot-2026-11-25-prerelease.tar.gz": "a11ae210b82e85dbd258ebe452edc118d58f09149210520e8104c26117ef9a6d"
+  "ssca-snapshot-2026-11-25-prerelease.tar.gz": "a11ae210b82e85dbd258ebe452edc118d58f09149210520e8104c26117ef9a6d",
+  "ssca-snapshot-2026-11-25-bom.tar.gz": "31d66b635881cee9b98fab90b453168b4839cb7dfe2aac3f85f9546017a45baa"
  },
  "runs": [
   {
@@ -2043,6 +2044,15 @@
       "data_snapshot": "sha256:4d299ff9592146e8c8186c1be058fe45"
      },
      "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    },
+    {
+     "since": "1.5.2",
+     "supplement": "ssca-snapshot-2026-11-25-bom.tar.gz",
+     "expected": {
+      "components": 466,
+      "data_snapshot": "sha256:103ee9073bb4955d5b59b7b08ffc97a1"
+     },
+     "reason": "a version that the project declares wins over an imported BOM, as in Maven: junit-jupiter-engine 5.11.0 is no longer listed next to 5.11.4, so the run also reads the third supplement of the snapshot"
     }
    ]
   },
