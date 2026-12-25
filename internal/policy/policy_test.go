@@ -476,3 +476,14 @@ func TestPolicyExtendsBuiltin(t *testing.T) {
 		}
 	}
 }
+
+func TestNegativeSignalAge(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "p.yaml")
+	os.WriteFile(f, []byte("version: 1\nweights: {signal_max_age_days: -1}\n"), 0o644)
+	if _, err := Load(f); err == nil || !strings.Contains(err.Error(), "signal_max_age_days: -1 is negative") {
+		t.Errorf("error %v", err)
+	}
+	if _, err := Load(f + ".none"); !os.IsNotExist(err) {
+		t.Errorf("no such file: %v", err)
+	}
+}

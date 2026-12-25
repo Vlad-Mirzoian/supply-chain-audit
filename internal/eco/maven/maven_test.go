@@ -695,3 +695,34 @@ func TestBOMCycle(t *testing.T) {
 		}
 	}
 }
+
+// Without a network, without a readable root POM or when the run is cancelled
+// there is no graph. The modules of a profile count only when the profile is
+// active by default.
+func TestLoadErrorsAndProfileModules(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opt := common.Options{Net: netx.New("", false)}
+	if _, err := (Plugin{}).Load(context.Background(), dir, common.Options{}); err == nil || !strings.Contains(err.Error(), "needs network access") {
+		t.Errorf("no network: %v", err)
+	}
+	write("pom.xml", "<project>")
+	if _, err := (Plugin{}).Load(context.Background(), dir, opt); err == nil {
+		t.Error("broken root POM read")
+	}
+	profile := func(active, module string) string {
+		return "<profile><id>p</id><activation><activeByDefault>" + active + "</activeByDefault></activation><modules><module>" + module + "</module></modules></profile>"
+	}
+	write("pom.xml", pom("x", "app", "1", "<packaging>pom</packaging><profiles>"+profile("true", "on/pom.xml")+profile("false", "off")+"</profiles>"))
+	write("on/pom.xml", pom("x", "on", "1", ""))
+	write("off/pom.xml", pom("x", "off", "1", ""))
+	g, err := Plugin{}.Load(context.Background(), dir, opt)
+	if err != nil || strings.Join(g.Covers, " ") != "on" || len(g.Incomplete) != 0 {
+		t.Errorf("modules %+v, %v", g, err)
+	}
+}

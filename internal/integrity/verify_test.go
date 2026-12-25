@@ -494,6 +494,8 @@ func TestPyPIHashesUnknown(t *testing.T) {
 		"sha256:aa11 sha256:AA22 sha256:aa33": HashVerified + " ",
 		"sha256:bb11 sha256:aa11 sha256:bb22": HashPartly + " signal unknown-hash 2 of 3 hashes, the first is sha256:bb11",
 		"sha256:bb11 sha256:bb22":             HashMismatch + " integrity hash-mismatch 2 lockfile hashes, 2 published files",
+		"md5:aa11":                            HashNoReference + " ", // PyPI publishes SHA-256 only
+		"aa11 sha256:aa11":                    HashVerified + " ",
 	} {
 		c := model.NewComponent(model.PyPI, "", "demo", "1.0")
 		c.Integrity = strings.Fields(in)
@@ -504,6 +506,25 @@ func TestPyPIHashesUnknown(t *testing.T) {
 		}
 		if got, _, _ = strings.Cut(got, ";"); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A release without an attestation has no provenance result, also when a file
+// matches a hash of the lockfile.
+func TestPyPIReleaseWithoutProvenance(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"name":"demo","files":[{"filename":"demo-1.0.tar.gz","hashes":{"sha256":"aa22"},"provenance":""}]}`)
+	}))
+	defer srv.Close()
+	old := pypi.Index
+	pypi.Index = srv.URL
+	defer func() { pypi.Index = old }()
+	for _, hash := range []string{"sha256:aa22", ""} {
+		c := model.NewComponent(model.PyPI, "", "demo", "1.0")
+		c.Integrity = strings.Fields(hash)
+		if fs, r, _ := (&Verifier{Net: netx.New("", false), Provenance: true}).checkOne(context.Background(), c); r != nil || len(fs) != 0 {
+			t.Errorf("hash %q: %+v %+v", hash, r, fs)
 		}
 	}
 }
