@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -16,153 +17,50 @@ import (
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
+type pipfileEntry struct {
+	Version string   `json:"version"`
+	Hashes  []string `json:"hashes"`
+	Extras  []string `json:"extras"`
+}
+
+// pipfileGraph is the graph of a Pipfile.lock while it is built.
+type pipfileGraph struct {
+	g      *model.Graph
+	ids    map[string]string          // normalised name -> component
+	active map[string]map[string]bool // extras requested for each entry
+}
+
 func loadPipfile(ctx context.Context, dir string, root *model.Component, opt common.Options) (*model.Graph, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "Pipfile.lock"))
 	if err != nil {
 		return nil, err
 	}
 	var lf struct {
-		Default map[string]struct {
-			Version string   `json:"version"`
-			Hashes  []string `json:"hashes"`
-			Markers string   `json:"markers"`
-			Extras  []string `json:"extras"`
-		} `json:"default"`
-		Develop map[string]struct {
-			Version string   `json:"version"`
-			Hashes  []string `json:"hashes"`
-			Extras  []string `json:"extras"`
-		} `json:"develop"`
+		Default map[string]pipfileEntry `json:"default"`
+		Develop map[string]pipfileEntry `json:"develop"`
 	}
 	if err := json.Unmarshal(b, &lf); err != nil {
 		return nil, fmt.Errorf("Pipfile.lock: %w", err)
 	}
 	g := model.NewGraph(root)
 	g.Inputs = []string{"Pipfile.lock"}
-	ids := map[string]string{}
-	active := map[string]map[string]bool{} // extras requested for each entry
-	activate := func(n string, extras []string) bool {
-		k, grew := Normalise(n), false
-		if active[k] == nil {
-			active[k] = map[string]bool{}
-		}
-		for _, x := range extras {
-			if x = Normalise(x); !active[k][x] {
-				active[k][x], grew = true, true
-			}
-		}
-		return grew
-	}
-	// entries without a version come from git, a path or a URL (pipenv
-	// installs every entry of the section)
-	unversioned := func(section, n string) {
-		g.Incomplete = append(g.Incomplete, fmt.Sprintf("Pipfile.lock: %s (%s) has no index version and was not analysed", n, section))
-	}
-	for _, n := range sortedKeys(lf.Default) {
-		e := lf.Default[n]
-		activate(n, e.Extras)
-		if e.Version == "" {
-			unversioned("default", n)
-			continue
-		}
-		c := comp(n, strings.TrimPrefix(e.Version, "=="))
-		c.Integrity, c.Source = e.Hashes, "Pipfile.lock"
-		ids[Normalise(n)] = g.AddNode(c).PURL
-	}
+	p := &pipfileGraph{g: g, ids: map[string]string{}, active: map[string]map[string]bool{}}
+	p.addSection("default", lf.Default, "")
 	if opt.IncludeDev {
-		for _, n := range sortedKeys(lf.Develop) {
-			e := lf.Develop[n]
-			activate(n, e.Extras)
-			if _, ok := ids[Normalise(n)]; ok {
-				continue
-			}
-			if e.Version == "" {
-				unversioned("develop", n)
-				continue
-			}
-			c := comp(n, strings.TrimPrefix(e.Version, "=="))
-			c.Integrity, c.Source, c.Scope = e.Hashes, "Pipfile.lock", model.ScopeDev
-			ids[Normalise(n)] = g.AddNode(c).PURL
-		}
+		p.addSection("develop", lf.Develop, model.ScopeDev)
 	}
-	// Pipfile.lock is flat: edges are restored from registry metadata. The
-	// file is valid for several environments (its entries have markers), so
-	// a requirement counts if its target is locked, whatever the Python
-	// version or platform of this analysis. An edge to "pkg[extra]" activates
-	// the extra, whose requirements are then read again.
 	if opt.Net != nil {
-		src := newSource(opt.Net)
-		queue, failed := sortedKeys(ids), map[string]bool{}
-		for len(queue) > 0 {
-			n := queue[0]
-			queue = queue[1:]
-			if failed[n] {
-				continue
-			}
-			id := ids[n]
-			deps, err := src.depsAnyEnv(ctx, n, g.Nodes[id].Version, sortedKeys(active[n]))
-			if err != nil {
-				failed[n] = true
-				g.Incomplete = append(g.Incomplete, "edges of "+n+" unavailable")
-				continue
-			}
-			for _, d := range deps {
-				k := Normalise(d.Name)
-				to, ok := ids[k]
-				if !ok {
-					continue
-				}
-				if to != id {
-					g.AddEdge(model.Edge{From: id, To: to, Range: d.Range})
-				}
-				if activate(k, d.Extras) {
-					queue = append(queue, k)
-				}
-			}
-		}
+		p.addEdges(ctx, newSource(opt.Net))
 	}
 	direct, dev := pipfileDirect(dir)
-	// the Pipfile must agree with the lockfile: its packages must be locked
-	// in the default section, its development packages in either section
-	inSection := func(sections ...map[string]bool) func(string) bool {
-		return func(n string) bool {
-			for _, s := range sections {
-				if s[n] {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	lockedDefault, lockedDevelop := map[string]bool{}, map[string]bool{}
-	for n := range lf.Default {
-		lockedDefault[Normalise(n)] = true
-	}
-	for n := range lf.Develop {
-		lockedDevelop[Normalise(n)] = true
-	}
-	reportUnlocked(g, "Pipfile.lock", "Pipfile", declaredNames(dir, direct, nil, nil, false), inSection(lockedDefault))
-	if opt.IncludeDev {
-		var devOnly []string
-		for _, n := range declaredNames(dir, nil, dev, nil, true) {
-			if !direct[n] {
-				devOnly = append(devOnly, n)
-			}
-		}
-		reportUnlocked(g, "Pipfile.lock", "Pipfile [dev-packages]", devOnly, inSection(lockedDefault, lockedDevelop))
-	}
+	checkPipfile(g, dir, direct, dev, lf.Default, lf.Develop, opt.IncludeDev)
 	if len(direct) == 0 && len(dev) == 0 {
 		// no Pipfile: the entries that nothing depends on are direct, those of
 		// the develop section development dependencies
-		hasParent := map[string]bool{}
-		for _, es := range g.Out {
-			for _, e := range es {
-				hasParent[e.To] = true
-			}
-		}
-		for n, id := range ids {
+		required := requiredByOthers(g)
+		for n, id := range p.ids {
 			switch {
-			case hasParent[id]:
+			case required[id]:
 			case g.Nodes[id].Scope == model.ScopeDev:
 				dev[n] = true
 			default:
@@ -171,11 +69,104 @@ func loadPipfile(ctx context.Context, dir string, root *model.Component, opt com
 		}
 	}
 	ix := lockIndex{}
-	for n, id := range ids {
+	for n, id := range p.ids {
 		ix.add(n, g.Nodes[id].Version, id, "")
 	}
 	linkDirect(g, ix, direct, dev, nil, opt.IncludeDev)
 	return g, nil
+}
+
+// addSection adds the entries of a section; a package that the default section
+// has too stays a runtime package.
+func (p *pipfileGraph) addSection(section string, entries map[string]pipfileEntry, scope model.Scope) {
+	for _, n := range sortedKeys(entries) {
+		e := entries[n]
+		p.activate(n, e.Extras)
+		if _, ok := p.ids[Normalise(n)]; ok && scope == model.ScopeDev {
+			continue
+		}
+		if e.Version == "" {
+			// entries without a version come from git, a path or a URL (pipenv
+			// installs every entry of the section)
+			p.g.Incomplete = append(p.g.Incomplete, fmt.Sprintf("Pipfile.lock: %s (%s) has no index version and was not analysed", n, section))
+			continue
+		}
+		c := comp(n, strings.TrimPrefix(e.Version, "=="))
+		c.Integrity, c.Source = e.Hashes, "Pipfile.lock"
+		if scope != "" {
+			c.Scope = scope
+		}
+		p.ids[Normalise(n)] = p.g.AddNode(c).PURL
+	}
+}
+
+// activate requests extras of an entry and reports whether one of them is new.
+func (p *pipfileGraph) activate(n string, extras []string) bool {
+	k, grew := Normalise(n), false
+	if p.active[k] == nil {
+		p.active[k] = map[string]bool{}
+	}
+	for _, x := range extras {
+		if x = Normalise(x); !p.active[k][x] {
+			p.active[k][x], grew = true, true
+		}
+	}
+	return grew
+}
+
+// addEdges restores the edges from registry metadata: Pipfile.lock is flat.
+// The file is valid for several environments (its entries have markers), so
+// a requirement counts if its target is locked, whatever the Python
+// version or platform of this analysis. An edge to "pkg[extra]" activates
+// the extra, whose requirements are then read again.
+func (p *pipfileGraph) addEdges(ctx context.Context, src *source) {
+	queue, failed := sortedKeys(p.ids), map[string]bool{}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if failed[n] {
+			continue
+		}
+		deps, err := src.depsAnyEnv(ctx, n, p.g.Nodes[p.ids[n]].Version, sortedKeys(p.active[n]))
+		if err != nil {
+			failed[n] = true
+			p.g.Incomplete = append(p.g.Incomplete, "edges of "+n+" unavailable")
+			continue
+		}
+		for _, d := range deps {
+			k := Normalise(d.Name)
+			to, ok := p.ids[k]
+			if !ok {
+				continue
+			}
+			if to != p.ids[n] {
+				p.g.AddEdge(model.Edge{From: p.ids[n], To: to, Range: d.Range})
+			}
+			if p.activate(k, d.Extras) {
+				queue = append(queue, k)
+			}
+		}
+	}
+}
+
+// checkPipfile compares the Pipfile with the lockfile: its packages must be
+// locked in the default section, its development packages in either section.
+func checkPipfile(g *model.Graph, dir string, direct, dev map[string]bool, def, develop map[string]pipfileEntry, includeDev bool) {
+	locked := map[string]bool{}
+	add := func(entries map[string]pipfileEntry) {
+		for n := range entries {
+			locked[Normalise(n)] = true
+		}
+	}
+	isLocked := func(n string) bool { return locked[n] }
+	add(def)
+	reportUnlocked(g, "Pipfile.lock", "Pipfile", declaredNames(dir, direct, nil, nil, false), isLocked)
+	if !includeDev {
+		return
+	}
+	add(develop)
+	devOnly := slices.DeleteFunc(declaredNames(dir, nil, dev, nil, true), func(n string) bool { return direct[n] })
+	reportUnlocked(g, "Pipfile.lock", "Pipfile [dev-packages]", devOnly, isLocked)
 }
 
 func pipfileDirect(dir string) (map[string]bool, map[string]bool) {

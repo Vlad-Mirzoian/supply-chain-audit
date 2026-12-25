@@ -5,6 +5,7 @@ package pypi
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -151,52 +152,51 @@ func reportUnlocked(g *model.Graph, lockfile, manifest string, declared []string
 func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]bool, includeDev bool) {
 	if len(direct) == 0 && len(dev) == 0 {
 		// no manifest: every package that nothing depends on is direct
-		hasParent := map[string]bool{}
-		for _, es := range g.Out {
-			for _, e := range es {
-				hasParent[e.To] = true
-			}
-		}
+		required := requiredByOthers(g)
 		for n, es := range ix {
-			for _, e := range es {
-				if !hasParent[e.id] {
-					direct[n] = true
-				}
+			if slices.ContainsFunc(es, func(e lockEntry) bool { return !required[e.id] }) {
+				direct[n] = true
 			}
 		}
 	}
-	for n := range direct {
-		for _, id := range ix.find(n, "", "") {
-			g.AddEdge(model.Edge{From: g.Root, To: id, Scope: model.ScopeRuntime})
+	link := func(names map[string]bool, scope model.Scope, stronger ...map[string]bool) {
+		for n := range names {
+			if slices.ContainsFunc(stronger, func(m map[string]bool) bool { return m[n] }) {
+				continue
+			}
+			for _, id := range ix.find(n, "", "") {
+				g.AddEdge(model.Edge{From: g.Root, To: id, Scope: scope})
+			}
 		}
 	}
+	link(direct, model.ScopeRuntime)
 	if includeDev {
-		for n := range extras {
-			if direct[n] {
-				continue
-			}
-			for _, id := range ix.find(n, "", "") {
-				g.AddEdge(model.Edge{From: g.Root, To: id, Scope: model.ScopeExtra})
-			}
-		}
-		for n := range dev {
-			if direct[n] || extras[n] {
-				continue
-			}
-			for _, id := range ix.find(n, "", "") {
-				g.AddEdge(model.Edge{From: g.Root, To: id, Scope: model.ScopeDev})
-			}
-		}
+		link(extras, model.ScopeExtra, direct)
+		link(dev, model.ScopeDev, direct, extras)
 	}
 	// scope: runtime if reachable from a runtime direct dependency
 	g.PropagateScopes()
 	g.ComputeDepths()
+	dropUnreachable(g)
+}
+
+// requiredByOthers returns the packages that another package depends on.
+func requiredByOthers(g *model.Graph) map[string]bool {
+	required := map[string]bool{}
+	for _, es := range g.Out {
+		for _, e := range es {
+			required[e.To] = true
+		}
+	}
+	return required
+}
+
+// dropUnreachable removes the lockfile entries that the selected direct
+// dependencies do not need.
+func dropUnreachable(g *model.Graph) {
 	var drop []string
 	for id, c := range g.Nodes {
-		if id == g.Root {
-			continue
-		}
-		if c.Depth <= 0 {
+		if id != g.Root && c.Depth <= 0 {
 			drop = append(drop, id)
 		}
 	}

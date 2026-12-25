@@ -5,8 +5,6 @@ package pypi
 
 import (
 	"context"
-	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -14,7 +12,6 @@ import (
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
-	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/resolve"
 )
 
 // Plugin implements common.Plugin for PyPI.
@@ -130,101 +127,5 @@ func (p Plugin) Load(ctx context.Context, dir string, opt common.Options) (*mode
 			return loadPipfile(ctx, dir, root, opt)
 		}
 	}
-	var lines, constraints []reqLine
-	var skipped []string
-	var input string
-	runtimeSeen := map[string]bool{} // runtime files, also when a dev file includes them
-	var repos []model.Repository
-	for _, f := range reqFiles {
-		if common.Exists(dir, f) {
-			l, skip, err := readRequirements(filepath.Join(dir, f), runtimeSeen, &repos)
-			if err != nil {
-				return nil, err
-			}
-			for _, x := range l {
-				if x.constraint {
-					constraints = append(constraints, x)
-				} else {
-					lines = append(lines, x)
-				}
-			}
-			skipped, input = skip, f
-			break
-		}
-	}
-	if input == "" && common.Exists(dir, "pyproject.toml") {
-		l, skip, err := pyprojectDeps(filepath.Join(dir, "pyproject.toml"))
-		if err != nil {
-			return nil, err
-		}
-		lines, skipped, input = l, skip, "pyproject.toml"
-	}
-	if input == "" {
-		return nil, fmt.Errorf("no supported Python project file")
-	}
-	if opt.Net == nil {
-		return nil, fmt.Errorf("Python graph resolution needs network access")
-	}
-	src := newSource(opt.Net)
-	src.locked = map[string]string{}
-	src.constraints = map[string][]string{}
-	for _, c := range constraints {
-		if c.Spec != "" {
-			src.constraints[c.Name] = append(src.constraints[c.Name], c.Spec)
-		}
-	}
-	// A fully pinned file (pip freeze / pip-compile) fixes the versions:
-	// only the edges are taken from registry metadata.
-	allPinned := len(lines) > 0
-	for _, l := range lines {
-		v, ok := pinned(l.Spec)
-		if !ok {
-			allPinned = false
-		}
-		src.locked[l.Name] = v
-	}
-	var deps []resolve.Dep
-	viaKnown := false
-	for _, l := range lines {
-		if len(l.via) > 0 {
-			viaKnown = true
-		}
-	}
-	for _, l := range lines {
-		if viaKnown && !isDirectVia(l.via) {
-			continue
-		}
-		deps = append(deps, resolve.Dep{Name: l.Name, Range: l.Spec, Marker: l.Marker, Extras: l.Extras, Scope: model.ScopeRuntime})
-	}
-	src.closed = allPinned
-	g, err := resolve.Resolve(ctx, src, root, deps, opt.MaxRounds)
-	if err != nil {
-		return nil, err
-	}
-	g.Inputs = []string{input}
-	g.Repositories = append(g.Repositories, repos...)
-	for _, s := range skipped {
-		g.Incomplete = append(g.Incomplete, input+": requirement not analysed: "+s)
-	}
-	hashes := map[string][]string{}
-	for _, l := range lines {
-		hashes[l.Name] = l.Hashes
-	}
-	for _, c := range g.Components() {
-		if h := hashes[c.Name]; len(h) > 0 {
-			c.Integrity = h
-		}
-		c.Source = input
-		if src.closed {
-			if _, ok := src.locked[c.Name]; !ok {
-				c.Source = "resolver"
-			}
-		}
-	}
-	if opt.IncludeDev {
-		if err := addDevRequirements(ctx, dir, g, root, src.constraints, runtimeSeen, opt); err != nil {
-			return nil, err
-		}
-	}
-	return g, nil
+	return loadRequirements(ctx, dir, root, opt)
 }

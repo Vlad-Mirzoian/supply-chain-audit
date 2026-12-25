@@ -5,8 +5,11 @@ package pypi
 import (
 	"bufio"
 	"context"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
@@ -36,6 +39,9 @@ type reqLine struct {
 	Requirement
 	via        []string
 	constraint bool // from a constraints file (-c): limits versions, adds nothing
+	// the file of the project that has the line or includes it, and its scope
+	file  string
+	scope model.Scope
 }
 
 // readRequirements parses a requirements file and the files it includes.
@@ -55,87 +61,113 @@ func readRequirements(file string, seen map[string]bool, idx *[]model.Repository
 		return nil, nil, err
 	}
 	defer f.Close()
-	var cur *reqLine
-	inVia := false
+	r := &reqReader{file: file, seen: seen, idx: idx}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<22)
-	var cont string
 	for sc.Scan() {
-		raw := sc.Text()
-		t := strings.TrimSpace(raw)
-		// pip-compile "# via" annotations give the parents of a requirement
-		if strings.HasPrefix(t, "#") {
-			c := strings.TrimSpace(strings.TrimPrefix(t, "#"))
-			if cur != nil && strings.HasPrefix(c, "via") {
-				inVia = true
-				c = strings.TrimSpace(strings.TrimPrefix(c, "via"))
-			}
-			if cur != nil && inVia && c != "" {
-				cur.via = append(cur.via, c)
-			}
-			continue
+		if t := r.join(strings.TrimSpace(sc.Text())); t != "" {
+			r.line(t)
 		}
-		inVia = false
-		if strings.HasSuffix(t, "\\") {
-			cont += strings.TrimSuffix(t, "\\") + " "
-			continue
-		}
-		t = cont + t
-		cont = ""
-		if i := strings.Index(t, " #"); i >= 0 {
-			t = strings.TrimSpace(t[:i])
-		}
-		if t == "" {
-			continue
-		}
-		if inc, constraint, ok := includeOf(t); ok {
-			sub, skip, err := readRequirements(filepath.Join(filepath.Dir(file), inc), seen, idx)
-			if err != nil {
-				skipped = append(skipped, t+" (cannot be read)")
-				continue
-			}
-			for _, l := range sub {
-				l.constraint = l.constraint || constraint
-				out = append(out, l)
-			}
-			skipped = append(skipped, skip...)
-			continue
-		}
-		if strings.HasPrefix(t, "-e") || strings.HasPrefix(t, "--editable") {
-			skipped = append(skipped, t)
-			continue
-		}
-		if strings.HasPrefix(t, "-") {
-			if kind, u, ok := indexOption(t); ok && idx != nil {
-				*idx = append(*idx, model.Repository{URL: u, DeclaredIn: filepath.Base(file), Kind: kind})
-			}
-			continue // index and install options
-		}
-		var hashes []string
-		parts := strings.Fields(t)
-		var keep []string
-		for _, p := range parts {
-			if strings.HasPrefix(p, "--hash=") {
-				hashes = append(hashes, strings.TrimPrefix(p, "--hash="))
-			} else if !strings.HasPrefix(p, "--") {
-				keep = append(keep, p)
-			}
-		}
-		line := strings.Join(keep, " ")
-		if i := strings.Index(line, " #"); i >= 0 {
-			line = line[:i]
-		}
-		name, _, _ := strings.Cut(line, ";")
-		r, ok := ParseRequirement(line)
-		if !ok || r.URL || strings.Contains(line, "://") || strings.ContainsAny(name, `/\`) || !validSpec(r.Spec) {
-			skipped = append(skipped, line) // VCS or URL requirement, local path, malformed line
-			continue
-		}
-		r.Hashes = hashes
-		out = append(out, reqLine{Requirement: r})
-		cur = &out[len(out)-1]
 	}
-	return out, skipped, sc.Err()
+	return r.out, r.skipped, sc.Err()
+}
+
+// reqReader is the state of readRequirements for one file.
+type reqReader struct {
+	file    string
+	seen    map[string]bool
+	idx     *[]model.Repository
+	out     []reqLine
+	skipped []string
+	cur     *reqLine // the last requirement of this file, which "# via" comments follow
+	inVia   bool     // the last line was a part of such a comment
+	cont    string   // the beginning of a line that goes on after a backslash
+}
+
+// join removes the comments and joins continued lines; it returns "" while
+// there is nothing to read yet.
+func (r *reqReader) join(t string) string {
+	if strings.HasPrefix(t, "#") {
+		r.comment(t)
+		return ""
+	}
+	r.inVia = false
+	if strings.HasSuffix(t, "\\") {
+		r.cont += strings.TrimSuffix(t, "\\") + " "
+		return ""
+	}
+	t, r.cont = r.cont+t, ""
+	if i := strings.Index(t, " #"); i >= 0 {
+		t = strings.TrimSpace(t[:i])
+	}
+	return t
+}
+
+// comment reads the "# via" annotations of pip-compile, which give the parents
+// of a requirement.
+func (r *reqReader) comment(t string) {
+	if r.cur == nil {
+		return
+	}
+	c := strings.TrimSpace(strings.TrimPrefix(t, "#"))
+	if strings.HasPrefix(c, "via") {
+		r.inVia = true
+		c = strings.TrimSpace(strings.TrimPrefix(c, "via"))
+	}
+	if r.inVia && c != "" {
+		r.cur.via = append(r.cur.via, c)
+	}
+}
+
+func (r *reqReader) line(t string) {
+	if inc, constraint, ok := includeOf(t); ok {
+		r.include(t, inc, constraint)
+		return
+	}
+	switch {
+	case strings.HasPrefix(t, "-e") || strings.HasPrefix(t, "--editable"):
+		r.skipped = append(r.skipped, t)
+	case strings.HasPrefix(t, "-"): // index and install options
+		if kind, u, ok := indexOption(t); ok && r.idx != nil {
+			*r.idx = append(*r.idx, model.Repository{URL: u, DeclaredIn: filepath.Base(r.file), Kind: kind})
+		}
+	default:
+		r.requirement(t)
+	}
+}
+
+func (r *reqReader) include(t, inc string, constraint bool) {
+	sub, skip, err := readRequirements(filepath.Join(filepath.Dir(r.file), inc), r.seen, r.idx)
+	if err != nil {
+		r.skipped = append(r.skipped, t+" (cannot be read)")
+		return
+	}
+	for _, l := range sub {
+		l.constraint = l.constraint || constraint
+		r.out = append(r.out, l)
+	}
+	r.skipped = append(r.skipped, skip...)
+}
+
+func (r *reqReader) requirement(t string) {
+	var hashes, keep []string
+	for _, p := range strings.Fields(t) {
+		if h, ok := strings.CutPrefix(p, "--hash="); ok {
+			hashes = append(hashes, h)
+		} else if !strings.HasPrefix(p, "--") {
+			keep = append(keep, p)
+		}
+	}
+	line, _, _ := strings.Cut(strings.Join(keep, " "), " #")
+	name, _, _ := strings.Cut(line, ";")
+	q, ok := ParseRequirement(line)
+	if !ok || q.URL || strings.Contains(line, "://") || strings.ContainsAny(name, `/\`) || !validSpec(q.Spec) {
+		r.skipped = append(r.skipped, line) // VCS or URL requirement, local path, malformed line
+		return
+	}
+	q.Hashes = hashes
+	r.out = append(r.out, reqLine{Requirement: q})
+	r.cur = &r.out[len(r.out)-1]
 }
 
 // indexOption recognises "--index-url URL", "-i URL", "--extra-index-url URL"
@@ -181,99 +213,193 @@ func pinned(spec string) (string, bool) {
 	return "", false
 }
 
-// addDevRequirements resolves the development and test requirement files
-// (devReqFiles) and adds their packages to the runtime graph g. They are
-// resolved separately, with the versions of the runtime graph fixed, so that
-// the production part of the graph is the same as without them (as in a
-// production install of the runtime requirements only) and a package shared
-// with runtime code keeps its runtime version and scope. Runtime files that
-// a dev file includes ("-r requirements.txt") are not read again, and an
-// editable install of the project itself ("-e .") is not a dependency.
-func addDevRequirements(ctx context.Context, dir string, g *model.Graph, root *model.Component, constraints map[string][]string, runtimeSeen map[string]bool, opt common.Options) error {
-	type devLine struct {
-		reqLine
-		scope model.Scope
-		file  string
+// requirements are the requirements of a project without a lockfile: those of
+// the runtime files or those of the development files.
+type requirements struct {
+	inputs      []string // the files that the project has
+	lines       []reqLine
+	constraints map[string][]string
+	skipped     []string           // what is not analysed, as the report names it
+	repos       []model.Repository // package sources that the files name
+	seen        map[string]bool    // files read, also as an include of another file
+}
+
+func (rq *requirements) add(file string, scope model.Scope, lines []reqLine) {
+	rq.inputs = append(rq.inputs, file)
+	for _, l := range lines {
+		if !l.constraint {
+			l.file, l.scope = file, scope
+			rq.lines = append(rq.lines, l)
+		} else if l.Spec != "" {
+			rq.constraints[l.Name] = append(rq.constraints[l.Name], l.Spec)
+		}
 	}
-	var lines []devLine
-	var skipped, inputs []string
-	cons := map[string][]string{}
-	for n, c := range constraints {
-		cons[n] = append([]string(nil), c...)
+}
+
+func (rq *requirements) skip(file, line string) {
+	rq.skipped = append(rq.skipped, file+": requirement not analysed: "+line)
+}
+
+// pins returns the versions that the lines fix ("" for a line without an exact
+// version) and whether every line fixes one.
+func (rq *requirements) pins() (map[string]string, bool) {
+	versions, all := map[string]string{}, len(rq.lines) > 0
+	for _, l := range rq.lines {
+		v, ok := pinned(l.Spec)
+		versions[l.Name] = v
+		all = all && ok
+	}
+	return versions, all
+}
+
+// direct returns the dependencies of the project itself: every line, or, in a
+// file of pip-compile, those that the "# via" comments give no other parent.
+func (rq *requirements) direct() []resolve.Dep {
+	viaKnown := slices.ContainsFunc(rq.lines, func(l reqLine) bool { return len(l.via) > 0 })
+	var deps []resolve.Dep
+	for _, l := range rq.lines {
+		if !viaKnown || isDirectVia(l.via) {
+			deps = append(deps, resolve.Dep{Name: l.Name, Range: l.Spec, Marker: l.Marker, Extras: l.Extras, Scope: l.scope})
+		}
+	}
+	return deps
+}
+
+// runtimeRequirements reads the first runtime requirements file that the
+// project has, or the dependencies declared in pyproject.toml.
+func runtimeRequirements(dir string) (*requirements, error) {
+	rq := &requirements{constraints: map[string][]string{}, seen: map[string]bool{}}
+	var lines []reqLine
+	var skipped []string
+	var err error
+	i := slices.IndexFunc(reqFiles, func(f string) bool { return common.Exists(dir, f) })
+	input := "pyproject.toml"
+	switch {
+	case i >= 0:
+		input = reqFiles[i]
+		lines, skipped, err = readRequirements(filepath.Join(dir, input), rq.seen, &rq.repos)
+	case common.Exists(dir, input):
+		lines, skipped, err = pyprojectDeps(filepath.Join(dir, input))
+	default:
+		err = fmt.Errorf("no supported Python project file")
+	}
+	if err != nil {
+		return nil, err
+	}
+	rq.add(input, model.ScopeRuntime, lines)
+	for _, s := range skipped {
+		rq.skip(input, s)
+	}
+	return rq, nil
+}
+
+// loadRequirements resolves the requirements of a project without a lockfile.
+func loadRequirements(ctx context.Context, dir string, root *model.Component, opt common.Options) (*model.Graph, error) {
+	rq, err := runtimeRequirements(dir)
+	if err != nil {
+		return nil, err
+	}
+	if opt.Net == nil {
+		return nil, fmt.Errorf("Python graph resolution needs network access")
+	}
+	src := newSource(opt.Net)
+	src.constraints = rq.constraints
+	// A fully pinned file (pip freeze / pip-compile) fixes the versions:
+	// only the edges are taken from registry metadata.
+	src.locked, src.closed = rq.pins()
+	g, err := resolve.Resolve(ctx, src, root, rq.direct(), opt.MaxRounds)
+	if err != nil {
+		return nil, err
+	}
+	g.Inputs = rq.inputs
+	g.Repositories = append(g.Repositories, rq.repos...)
+	g.Incomplete = append(g.Incomplete, rq.skipped...)
+	hashes := map[string][]string{}
+	for _, l := range rq.lines {
+		hashes[l.Name] = l.Hashes
+	}
+	for _, c := range g.Components() {
+		if h := hashes[c.Name]; len(h) > 0 {
+			c.Integrity = h
+		}
+		c.Source = rq.inputs[0]
+		if _, ok := src.locked[c.Name]; src.closed && !ok {
+			c.Source = "resolver"
+		}
+	}
+	if opt.IncludeDev {
+		if err := addDevRequirements(ctx, dir, g, root, rq, opt); err != nil {
+			return nil, err
+		}
+	}
+	return g, nil
+}
+
+// devRequirements reads the development and test requirement files
+// (devReqFiles). The constraints of the runtime files hold for them too;
+// runtime files that they include ("-r requirements.txt") are not read again,
+// and an editable install of the project itself ("-e .") is not a dependency.
+func devRequirements(dir string, runtime *requirements) (*requirements, error) {
+	rq := &requirements{constraints: map[string][]string{}}
+	for n, c := range runtime.constraints {
+		rq.constraints[n] = slices.Clone(c)
 	}
 	for _, df := range devReqFiles {
 		if !common.Exists(dir, df.file) {
 			continue
 		}
-		seen := map[string]bool{}
-		for f := range runtimeSeen {
-			seen[f] = true
-		}
-		l, skip, err := readRequirements(filepath.Join(dir, df.file), seen, &g.Repositories)
+		lines, skipped, err := readRequirements(filepath.Join(dir, df.file), maps.Clone(runtime.seen), &rq.repos)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		inputs = append(inputs, df.file)
-		for _, x := range l {
-			if x.constraint {
-				if x.Spec != "" {
-					cons[x.Name] = append(cons[x.Name], x.Spec)
-				}
-				continue
-			}
-			lines = append(lines, devLine{x, df.scope, df.file})
-		}
-		for _, sk := range skip {
-			if !selfReference(sk) {
-				skipped = append(skipped, df.file+": requirement not analysed: "+sk)
+		rq.add(df.file, df.scope, lines)
+		for _, s := range skipped {
+			if !selfReference(s) {
+				rq.skip(df.file, s)
 			}
 		}
 	}
-	if len(inputs) == 0 {
-		return nil
+	return rq, nil
+}
+
+// addDevRequirements resolves the development and test requirements and adds
+// their packages to the runtime graph g. They are resolved separately, with
+// the versions of the runtime graph fixed, so that the production part of the
+// graph is the same as without them (as in a production install of the runtime
+// requirements only) and a package shared with runtime code keeps its runtime
+// version and scope.
+func addDevRequirements(ctx context.Context, dir string, g *model.Graph, root *model.Component, rt *requirements, opt common.Options) error {
+	rq, err := devRequirements(dir, rt)
+	if err != nil {
+		return err
 	}
-	g.Inputs = append(g.Inputs, inputs...)
-	g.Incomplete = append(g.Incomplete, skipped...)
-	if len(lines) == 0 {
+	g.Inputs = append(g.Inputs, rq.inputs...)
+	g.Repositories = append(g.Repositories, rq.repos...)
+	g.Incomplete = append(g.Incomplete, rq.skipped...)
+	if len(rq.lines) == 0 {
 		return nil
 	}
 	src := newSource(opt.Net)
-	src.locked, src.constraints = map[string]string{}, cons
+	src.constraints = rq.constraints
+	src.locked, src.closed = rq.pins()
 	runtime := map[string]bool{}
 	for _, c := range g.Components() {
 		src.locked[c.Name] = c.Version
 		runtime[c.Name] = true
 	}
-	allPinned, viaKnown := true, false
-	for _, l := range lines {
-		v, ok := pinned(l.Spec)
-		if !ok {
-			allPinned = false
-		}
-		if !runtime[l.Name] {
-			src.locked[l.Name] = v
-		}
-		viaKnown = viaKnown || len(l.via) > 0
+	devRoot := model.NewComponent(model.PyPI, "", root.Name, root.Version)
+	dg, err := resolve.Resolve(ctx, src, devRoot, rq.direct(), opt.MaxRounds)
+	if err != nil {
+		return err
 	}
-	var deps []resolve.Dep
 	hashes, files := map[string][]string{}, map[string]string{}
-	for _, l := range lines {
+	for _, l := range rq.lines {
 		if len(l.Hashes) > 0 {
 			hashes[l.Name] = l.Hashes
 		}
 		if _, ok := files[l.Name]; !ok {
 			files[l.Name] = l.file
 		}
-		if viaKnown && !isDirectVia(l.via) {
-			continue
-		}
-		deps = append(deps, resolve.Dep{Name: l.Name, Range: l.Spec, Marker: l.Marker, Extras: l.Extras, Scope: l.scope})
-	}
-	src.closed = allPinned
-	devRoot := model.NewComponent(model.PyPI, "", root.Name, root.Version)
-	dg, err := resolve.Resolve(ctx, src, devRoot, deps, opt.MaxRounds)
-	if err != nil {
-		return err
 	}
 	for id, c := range dg.Nodes {
 		if id == dg.Root || g.Nodes[id] != nil {
@@ -286,7 +412,18 @@ func addDevRequirements(ctx context.Context, dir string, g *model.Graph, root *m
 		if c.Source == "" || src.closed && !runtime[c.Name] && src.locked[c.Name] == "" {
 			c.Source = "resolver"
 		}
-		g.Nodes[id] = c
+	}
+	mergeDev(g, dg)
+	return nil
+}
+
+// mergeDev adds the packages and edges of the development graph dg to g. A
+// package that g has already stays as it is.
+func mergeDev(g, dg *model.Graph) {
+	for id, c := range dg.Nodes {
+		if id != dg.Root && g.Nodes[id] == nil {
+			g.Nodes[id] = c
+		}
 	}
 	for from, es := range dg.Out {
 		for _, e := range es {
@@ -300,7 +437,6 @@ func addDevRequirements(ctx context.Context, dir string, g *model.Graph, root *m
 	g.Incomplete = append(g.Incomplete, dg.Incomplete...)
 	g.Notes = append(g.Notes, dg.Notes...)
 	g.ComputeDepths()
-	return nil
 }
 
 // selfReference reports whether a skipped requirement installs the project

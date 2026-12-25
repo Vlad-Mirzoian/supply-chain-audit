@@ -14,28 +14,29 @@ import (
 )
 
 type poetryLock struct {
-	Package []struct {
-		Name         string         `toml:"name"`
-		Version      string         `toml:"version"`
-		Category     string         `toml:"category"`
-		Optional     bool           `toml:"optional"`
-		Dependencies map[string]any `toml:"dependencies"`
-		Source       struct {
-			Type      string `toml:"type"`
-			URL       string `toml:"url"`
-			Reference string `toml:"resolved_reference"`
-		} `toml:"source"`
-		Files []struct {
-			File string `toml:"file"`
-			Hash string `toml:"hash"`
-		} `toml:"files"`
-	} `toml:"package"`
+	Package  []poetryPackage `toml:"package"`
 	Metadata struct {
-		Files map[string][]struct {
-			File string `toml:"file"`
-			Hash string `toml:"hash"`
-		} `toml:"files"`
+		Files map[string][]poetryFile `toml:"files"`
 	} `toml:"metadata"`
+}
+
+type poetryPackage struct {
+	Name         string         `toml:"name"`
+	Version      string         `toml:"version"`
+	Category     string         `toml:"category"`
+	Optional     bool           `toml:"optional"`
+	Dependencies map[string]any `toml:"dependencies"`
+	Source       struct {
+		Type      string `toml:"type"`
+		URL       string `toml:"url"`
+		Reference string `toml:"resolved_reference"`
+	} `toml:"source"`
+	Files []poetryFile `toml:"files"`
+}
+
+type poetryFile struct {
+	File string `toml:"file"`
+	Hash string `toml:"hash"`
 }
 
 // poetrySource describes a non-index source; "legacy" is a private package
@@ -76,40 +77,11 @@ func loadPoetry(dir string, root *model.Component, opt common.Options) (*model.G
 	ix, external := lockIndex{}, map[string]string{}
 	ids := make([]string, len(lf.Package))
 	for i, p := range lf.Package {
-		index := ""
-		if p.Source.Type == "legacy" {
-			index = p.Source.URL
-		}
-		c := lockNode(g, ix, external, "poetry.lock", p.Name, p.Version, poetrySource(p.Source.Type, p.Source.URL, p.Source.Reference), index)
-		files := p.Files
-		if len(files) == 0 {
-			files = lf.Metadata.Files[p.Name]
-		}
-		for _, f := range files {
-			c.Integrity = append(c.Integrity, f.Hash)
-		}
-		if p.Category == "dev" {
-			c.Scope = model.ScopeDev
-		}
-		ids[i] = c.PURL
+		ids[i] = p.addTo(g, ix, external, lf.Metadata.Files[p.Name])
 	}
 	for i, p := range lf.Package {
 		for n, v := range p.Dependencies {
-			// with several versions of n, link those the constraint allows
-			// (all of them if it cannot be evaluated)
-			all := ix.find(n, "", "")
-			var match []string
-			if spec := poetryConstraint(v); spec != "" {
-				for _, id := range all {
-					if Satisfies(g.Nodes[id].Version, spec) {
-						match = append(match, id)
-					}
-				}
-			}
-			if len(match) == 0 {
-				match = all
-			}
-			for _, to := range match {
+			for _, to := range allowedEntries(g, ix.find(n, "", ""), poetryConstraint(v)) {
 				g.AddEdge(model.Edge{From: ids[i], To: to})
 			}
 		}
@@ -120,4 +92,39 @@ func loadPoetry(dir string, root *model.Component, opt common.Options) (*model.G
 	linkDirect(g, ix, direct, devDirect, extras, opt.IncludeDev)
 	spliceExternal(g, external, "poetry.lock")
 	return g, nil
+}
+
+// addTo adds the package to the graph and returns its identifier. files are the
+// hashes in the metadata section, where older lockfiles have them.
+func (p poetryPackage) addTo(g *model.Graph, ix lockIndex, external map[string]string, files []poetryFile) string {
+	index := ""
+	if p.Source.Type == "legacy" {
+		index = p.Source.URL
+	}
+	c := lockNode(g, ix, external, "poetry.lock", p.Name, p.Version, poetrySource(p.Source.Type, p.Source.URL, p.Source.Reference), index)
+	if len(p.Files) > 0 {
+		files = p.Files
+	}
+	for _, f := range files {
+		c.Integrity = append(c.Integrity, f.Hash)
+	}
+	if p.Category == "dev" {
+		c.Scope = model.ScopeDev
+	}
+	return c.PURL
+}
+
+// allowedEntries returns those of several locked versions of a package that the
+// constraint allows, or all of them if it cannot be evaluated.
+func allowedEntries(g *model.Graph, ids []string, spec string) []string {
+	var match []string
+	for _, id := range ids {
+		if spec != "" && Satisfies(g.Nodes[id].Version, spec) {
+			match = append(match, id)
+		}
+	}
+	if len(match) == 0 {
+		return ids
+	}
+	return match
 }
