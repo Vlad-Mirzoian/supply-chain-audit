@@ -293,3 +293,41 @@ func TestScanMavenNewDependency(t *testing.T) {
 		}
 	}
 }
+
+// A dependency whose parent POM (or BOM) cannot be read may bring in more than
+// the graph shows, so the verdict is INCOMPLETE. Its own dependencies stay.
+func TestScanMavenUnreadableParent(t *testing.T) {
+	const parent = "<parent><groupId>org.x</groupId><artifactId>%s</artifactId><version>1</version></parent>"
+	const bom = "<dependencyManagement><dependencies><dependency><groupId>org.x</groupId><artifactId>gone-bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>"
+	w := mavenWorld{poms: map[string]string{
+		"org.x:good-parent:1": "", "org.x:closed-parent:1": "", "org.x:base:1.0": "",
+		"org.x:good:1.0":   fmt.Sprintf(parent, "good-parent"),
+		"org.x:lost:1.0":   fmt.Sprintf(parent, "gone-parent") + mvnDeps("org.x:base:1.0"),
+		"org.x:closed:1.0": fmt.Sprintf(parent, "closed-parent"),
+		"org.x:bom:1.0":    bom,
+	}, released: map[string]map[string]string{}, failing: []string{"closed-parent"}}
+	w.start(t)
+	for _, c := range []struct {
+		dep, reason string
+	}{
+		{"good", ""},
+		{"lost", "dependencies of org.x:lost:1.0 may be missing: parent: "},
+		{"closed", "dependencies of org.x:closed:1.0 may be missing: parent: "},
+		{"bom", "dependencies of org.x:bom:1.0 may be missing: BOM org.x:gone-bom: "},
+	} {
+		rep := scanMaven(t, mvnDeps("org.x:"+c.dep+":1.0"), "")
+		text := strings.Join(rep.Incomplete, "\n")
+		if c.reason == "" {
+			if strings.Contains(text, "may be missing") {
+				t.Errorf("%s: incomplete %q", c.dep, rep.Incomplete)
+			}
+			continue
+		}
+		if rep.Decision.Verdict != "INCOMPLETE" || strings.Count(text, c.reason) != 1 {
+			t.Errorf("%s: %s %q, want %q", c.dep, rep.Decision.Verdict, rep.Incomplete, c.reason)
+		}
+		if c.dep == "lost" {
+			component(t, rep, "org.x:base")
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -240,6 +241,11 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		if n := src.undefinedNote(); n != "" {
 			g.Notes = append(g.Notes, fmt.Sprintf("module %s: %s", modules[i].ArtifactID, n))
 		}
+		for _, p := range src.incomplete(g) {
+			if !slices.Contains(merged.Incomplete, p) { // the same dependency in several modules
+				merged.Incomplete = append(merged.Incomplete, p)
+			}
+		}
 		for _, p := range e.Problems {
 			merged.Incomplete = append(merged.Incomplete, fmt.Sprintf("module %s: %s", modules[i].ArtifactID, p))
 		}
@@ -411,6 +417,38 @@ type source struct {
 	// transitive dependencies (if any) will not be available"), so they are
 	// left out as Maven does and listed in a note
 	undefined map[string]bool
+	// problems holds, by g:a:v, what could not be read for a dependency: a
+	// parent POM or a BOM. The versions and further dependencies that it
+	// defines are then missing from the graph. Maven leaves out all
+	// dependencies of such an artifact with a warning.
+	problems map[string][]string
+}
+
+func (s *source) noteProblems(gav string, ps []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.problems == nil {
+		s.problems = map[string][]string{}
+	}
+	s.problems[gav] = ps
+}
+
+// incomplete names the components of g whose POM is only partly known. The
+// modules of the project are left out: their problems are reported by module.
+func (s *source) incomplete(g *model.Graph) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, c := range g.Components() {
+		ga := c.Namespace + ":" + c.Name
+		if s.reactor[ga] {
+			continue
+		}
+		for _, p := range s.problems[ga+":"+c.Version] {
+			out = append(out, fmt.Sprintf("dependencies of %s:%s may be missing: %s", ga, c.Version, p))
+		}
+	}
+	return out
 }
 
 func (s *source) noteUndefined(owner string, d pomDep) {
@@ -459,6 +497,9 @@ func (s *source) Deps(ctx context.Context, name, version string, _ []string) ([]
 	e, err := s.repo.Effective(ctx, g, a, version)
 	if err != nil {
 		return nil, err
+	}
+	if len(e.Problems) > 0 {
+		s.noteProblems(name+":"+version, e.Problems)
 	}
 	var out []resolve.Dep
 	for _, d := range e.Deps {
