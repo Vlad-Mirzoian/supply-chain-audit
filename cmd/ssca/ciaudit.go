@@ -25,7 +25,7 @@ func cmdCIAudit(args []string) int {
 		return code
 	}
 	if *asJSON && *asSARIF {
-		fmt.Fprintln(os.Stderr, "error: --json and --sarif exclude each other")
+		fmt.Fprintln(stderr, "error: --json and --sarif exclude each other")
 		return exitUsage
 	}
 	dir, ok := projectDir(fs)
@@ -33,7 +33,7 @@ func cmdCIAudit(args []string) int {
 		return exitUsage
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		fmt.Fprintf(os.Stderr, "error: %s is not a directory\n", dir)
+		fmt.Fprintf(stderr, "error: %s is not a directory\n", dir)
 		return exitUsage
 	}
 	findings, files, problems := ciaudit.Audit(dir)
@@ -43,7 +43,7 @@ func cmdCIAudit(args []string) int {
 	case *asSARIF:
 		b, err := ciAuditSARIF(dir, findings, problems)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "error: SARIF:", err)
+			fmt.Fprintln(stderr, "error: SARIF:", err)
 			return exitIncomplete
 		}
 		fmt.Fprintln(console, string(b))

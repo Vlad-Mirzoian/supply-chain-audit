@@ -414,15 +414,29 @@ func (u *usage) reached() map[string]bool {
 	return reached
 }
 
+// npmArchive returns the address of the archive of c on the public registry, ""
+// if there is none. The address in the lockfile is used only if it is on the
+// registry: the project could name a host of the internal network. A package
+// that comes from another place is read from the registry if the lockfile has
+// the hash of the archive there; otherwise its content is not known.
+func (a *Analyzer) npmArchive(ctx context.Context, c *model.Component) string {
+	for _, u := range []string{c.Resolved, strings.Replace(c.Resolved, "http://", "https://", 1)} {
+		if npm.OnRegistry(u) {
+			return u
+		}
+	}
+	vd, err := npm.NewRegistry(a.Net).Version(ctx, c.FullName(), c.Version)
+	if err != nil || c.Resolved != "" && !slices.Contains(strings.Fields(strings.Join(c.Integrity, " ")), vd.Dist.Integrity) {
+		return ""
+	}
+	return vd.Dist.Tarball
+}
+
 func (a *Analyzer) npmPackage(ctx context.Context, c *model.Component) imports {
 	im := imports{names: map[string]bool{}}
-	url := c.Resolved
-	if !strings.HasPrefix(url, "https://") {
-		vd, err := npm.NewRegistry(a.Net).Version(ctx, c.FullName(), c.Version)
-		if err != nil {
-			return im
-		}
-		url = vd.Dist.Tarball
+	url := a.npmArchive(ctx, c)
+	if url == "" {
+		return im
 	}
 	b, err := a.Net.Get(ctx, url, "application/octet-stream")
 	if err != nil || len(b) > MaxArchive {

@@ -137,14 +137,14 @@ func betterSource(a, b string) bool {
 		return false
 	case b == "":
 		return true
-	case onRegistry(a) != onRegistry(b):
-		return !onRegistry(a)
+	case OnRegistry(a) != OnRegistry(b):
+		return !OnRegistry(a)
 	}
 	return a < b
 }
 
-// onRegistry reports whether a lockfile URL points to the public registry.
-func onRegistry(u string) bool {
+// OnRegistry reports whether a lockfile URL points to the public registry.
+func OnRegistry(u string) bool {
 	for _, b := range []string{Registry + "/", "https://registry.npmjs.org/", "https://registry.yarnpkg.com/"} {
 		if strings.HasPrefix(u, b) {
 			return true

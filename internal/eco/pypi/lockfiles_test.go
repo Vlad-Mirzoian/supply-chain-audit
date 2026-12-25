@@ -179,7 +179,7 @@ func TestPipfileUnversioned(t *testing.T) {
 // reported instead of being read as other requirements.
 func TestMalformedAndDirectReferences(t *testing.T) {
 	dir := writeProject(t, map[string]string{"requirements.txt": "requests==2.32.3\nfoo ===== 1\npkg[extra; python_version < \"3\"\n"})
-	_, skipped, err := readRequirements(filepath.Join(dir, "requirements.txt"), map[string]bool{}, nil)
+	_, skipped, err := readRequirements(dir, filepath.Join(dir, "requirements.txt"), map[string]bool{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,27 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-25
+
+### Changed
+
+- Within 1.x the commands, flags, exit codes, the policy format and the fields of `report.json` stay compatible. The README no longer calls
+  `ssca` a research prototype whose interfaces may change.
+- `--reachability`: for a package that the lockfile takes from another place than the npm registry (a mirror, git), the archive of the registry
+  is analysed only if the lockfile has its hash. Otherwise all dependencies of the package count as used.
+
+### Security
+
+These three matter if you scan projects that you do not trust.
+
+- Files outside of the git repository of the project (without one: outside of the scanned folder) and the files in `.git` are not read as
+  requirements, lockfiles, CI files or policy. Before, `-r ../../file` in a requirements file or a symbolic link could bring lines of any
+  readable file into the report. Such an entry makes the result incomplete, and a line that is no valid requirement is no longer quoted.
+- `--reachability` requested the download address that `package-lock.json` or `yarn.lock` names, whatever the host was, also one of the internal
+  network. Now only the npm registry is asked.
+- Control characters in names of packages and files reached the terminal and the reports, and after a line break a name could give commands to
+  GitHub Actions (`::error::`). They are replaced now.
+
 ## [1.5.2] - 2026-12-25
 
 ### Fixed
@@ -210,7 +231,8 @@ A project that passed with 1.3.1 can end with `INCOMPLETE` (exit code 2) in this
 First public version: dependency graph, SBOMs, vulnerabilities, integrity and provenance, package risk, CI audit, policy and reports for
 npm, PyPI and Maven.
 
-[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.2...main
+[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.3...main
+[1.5.3]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.4.0...v1.5.0

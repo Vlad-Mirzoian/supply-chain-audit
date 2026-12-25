@@ -30,7 +30,7 @@ func TestVerifyArtifactUnsigned(t *testing.T) {
 		unavailable bool
 	}{
 		{"no bundle", []string{"--cache", cache, app}, exitViolation, "app.tgz.sigstore.json not found (--bundle gives another path)", "unsigned artifact: no Sigstore bundle: ", false},
-		{"bundle that cannot be read", []string{"--cache", cache, "--bundle", dir, app}, exitViolation, "is a directory", "unsigned artifact: no Sigstore bundle: ", false},
+		{"bundle that cannot be read", []string{"--cache", cache, "--bundle", dir, app}, exitViolation, "read " + dir + ": ", "unsigned artifact: no Sigstore bundle: ", false},
 		{"no trusted root", []string{"--cache", t.TempDir(), "--bundle", filepath.Join(dir, "bad.json"), app}, exitIncomplete, "INCOMPLETE signature not checked:", "trusted root: ", true},
 		{"no valid bundle", []string{"--cache", cache, "--bundle", filepath.Join(dir, "bad.json"), app}, exitViolation, "the bundle is not a valid Sigstore bundle", "bundle: ", false},
 	} {

@@ -477,7 +477,7 @@ func (r *Report) Markdown() string {
 		fmt.Fprintf(&b, "\n> incomplete: %s", esc(s))
 	}
 	b.WriteString("\n")
-	return b.String()
+	return Printable(b.String())
 }
 
 // icons mark the verdicts in the summaries.
@@ -760,7 +760,7 @@ func (r *Report) HTML() ([]byte, error) {
 	}
 	var b bytes.Buffer
 	err := page.Execute(&b, v)
-	return b.Bytes(), err
+	return []byte(Printable(b.String())), err
 }
 
 // ---------------------------------------------------------------- evidence

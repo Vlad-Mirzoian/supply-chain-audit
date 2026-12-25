@@ -42,7 +42,7 @@ func cmdVerifyArtifact(args []string) int {
 		return code
 	}
 	if fset.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: ssca verify-artifact [--bundle B] [--repo REPO] [--builder IDS] [--sha512 HEX] [--json] ARTIFACT")
+		fmt.Fprintln(stderr, "usage: ssca verify-artifact [--bundle B] [--repo REPO] [--builder IDS] [--sha512 HEX] [--json] ARTIFACT")
 		return exitUsage
 	}
 	a.path = fset.Arg(0)
@@ -66,7 +66,7 @@ func (a *artifactCheck) checkFlags(digest string) (ok bool) {
 	// project, also in subgroups, or its URL); anything else could never match
 	if a.repo != "" {
 		if !integrity.SigningRepo(a.repo) {
-			fmt.Fprintf(os.Stderr, "error: --repo %q is not a GitHub repository (owner/name) or a GitLab.com project (gitlab.com/group/project)\n", a.repo)
+			fmt.Fprintf(stderr, "error: --repo %q is not a GitHub repository (owner/name) or a GitLab.com project (gitlab.com/group/project)\n", a.repo)
 			return false
 		}
 		a.repo = strings.TrimPrefix(integrity.NormalizeRepo(a.repo), "github.com/")
@@ -74,12 +74,12 @@ func (a *artifactCheck) checkFlags(digest string) (ok bool) {
 	if digest != "" {
 		d, err := hex.DecodeString(digest)
 		if err != nil || len(d) != 64 {
-			fmt.Fprintf(os.Stderr, "error: --sha512 %q is not a hex SHA-512 digest (128 hex digits)\n", digest)
+			fmt.Fprintf(stderr, "error: --sha512 %q is not a hex SHA-512 digest (128 hex digits)\n", digest)
 			return false
 		}
 		a.digest = d
 	} else if st, err := os.Stat(a.path); err != nil || st.IsDir() {
-		fmt.Fprintf(os.Stderr, "error: artifact %s is not a readable file\n", a.path)
+		fmt.Fprintf(stderr, "error: artifact %s is not a readable file\n", a.path)
 		return false
 	}
 	if a.bundle == "" {
@@ -116,7 +116,7 @@ func (a *artifactCheck) run() int {
 	var body []byte
 	if a.digest == nil {
 		if body, err = os.ReadFile(a.path); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
+			fmt.Fprintln(stderr, "error:", err)
 			return exitUsage
 		}
 	}
@@ -182,7 +182,7 @@ func rootSelfCheck(g *global) bool {
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error: self-check failed:", err)
+		fmt.Fprintln(stderr, "error: self-check failed:", err)
 		return false
 	}
 	return true

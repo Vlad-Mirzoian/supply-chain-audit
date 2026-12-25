@@ -30,7 +30,7 @@ const (
 
 // Version of the suite. "go install" takes it from here; action/build.sh sets it
 // with -ldflags as well and refuses to build a release with another version.
-var Version = "1.5.2"
+var Version = "1.5.3"
 
 type global struct {
 	cacheDir string
@@ -116,7 +116,7 @@ func parseArgs(fs *flag.FlagSet, args []string) (int, bool) {
 	}
 	for _, a := range fs.Args() {
 		if len(a) > 1 && strings.HasPrefix(a, "-") {
-			fmt.Fprintf(os.Stderr, "error: %s after the arguments would not be applied: flags go before the arguments (ssca %s -h)\n", a, fs.Name())
+			fmt.Fprintf(stderr, "error: %s after the arguments would not be applied: flags go before the arguments (ssca %s -h)\n", a, fs.Name())
 			return exitUsage, false
 		}
 	}
@@ -132,7 +132,7 @@ func projectDir(fs *flag.FlagSet) (string, bool) {
 	case 1:
 		return fs.Arg(0), true
 	}
-	fmt.Fprintf(os.Stderr, "error: one project directory expected, got %d arguments (%s)\n", fs.NArg(), strings.Join(fs.Args(), " "))
+	fmt.Fprintf(stderr, "error: one project directory expected, got %d arguments (%s)\n", fs.NArg(), strings.Join(fs.Args(), " "))
 	return "", false
 }
 
@@ -151,7 +151,7 @@ func (g *global) client() *netx.Client {
 			c.TTL = d
 		} else if !cacheTTLWarned {
 			cacheTTLWarned = true
-			fmt.Fprintf(os.Stderr, "warning: SSCA_CACHE_TTL=%q is not a positive Go duration such as 24h; the default of %s is used\n", v, c.TTL)
+			fmt.Fprintf(stderr, "warning: SSCA_CACHE_TTL=%q is not a positive Go duration such as 24h; the default of %s is used\n", v, c.TTL)
 		}
 	}
 	return c
@@ -162,23 +162,23 @@ func (g *global) client() *netx.Client {
 // before any analysis.
 func (g *global) checkTarget(dir string) bool {
 	if g.dev && g.runtime {
-		fmt.Fprintln(os.Stderr, "error: --include-dev and --runtime-only exclude each other")
+		fmt.Fprintln(stderr, "error: --include-dev and --runtime-only exclude each other")
 		return false
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		fmt.Fprintf(os.Stderr, "error: %s is not a directory\n", dir)
+		fmt.Fprintf(stderr, "error: %s is not a directory\n", dir)
 		return false
 	}
 	switch g.eco {
 	case "", "npm", "pypi", "maven":
 		return true
 	}
-	fmt.Fprintf(os.Stderr, "error: unknown ecosystem %q (npm, pypi or maven)\n", g.eco)
+	fmt.Fprintf(stderr, "error: unknown ecosystem %q (npm, pypi or maven)\n", g.eco)
 	return false
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `ssca - software supply-chain auditing suite
+	fmt.Fprint(stderr, `ssca - software supply-chain auditing suite
 
 Usage:
   ssca scan [flags] [dir]        full audit with policy evaluation (M0-M6)
@@ -197,7 +197,7 @@ func run(args []string) int {
 	console.err = nil
 	code := dispatch(args)
 	if console.err != nil {
-		fmt.Fprintln(os.Stderr, "error: the output is not complete:", console.err)
+		fmt.Fprintln(stderr, "error: the output is not complete:", console.err)
 		if code == exitOK {
 			return exitIncomplete
 		}
@@ -258,7 +258,7 @@ func parseNow(s string) (time.Time, bool) {
 	}
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error: --now:", err)
+		fmt.Fprintln(stderr, "error: --now:", err)
 		return time.Time{}, false
 	}
 	return t, true
@@ -288,7 +288,7 @@ func selfCheck(net *netx.Client) bool {
 		return true
 	}
 	if err := net.SealError(); err != nil {
-		fmt.Fprintln(os.Stderr, "error: self-check failed:", err)
+		fmt.Fprintln(stderr, "error: self-check failed:", err)
 		return false
 	}
 	return true

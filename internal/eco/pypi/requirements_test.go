@@ -37,7 +37,7 @@ bar @ git+https://github.com/foo/bar.git
 	write("constraints.txt", "idna==3.10\nflask<3\n")
 	write("extra.txt", "urllib3>=2 ; python_version >= \"3.8\"\n-i http://mirror.example/simple\n")
 	var idx []model.Repository
-	lines, skipped, err := readRequirements(filepath.Join(dir, "requirements.txt"), map[string]bool{}, &idx)
+	lines, skipped, err := readRequirements(dir, filepath.Join(dir, "requirements.txt"), map[string]bool{}, &idx)
 	if err != nil {
 		t.Fatal(err)
 	}
