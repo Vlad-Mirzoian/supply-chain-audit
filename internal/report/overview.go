@@ -137,8 +137,12 @@ func (o *Overview) intro() string {
 	for _, p := range o.Projects {
 		n += p.Components
 	}
-	return fmt.Sprintf("%d %s with %d %s, scanned in %.1f s. The verdict is the worst one of the projects.",
-		len(o.Projects), plural(len(o.Projects), "project", "projects"), n, plural(n, "component", "components"), o.DurationSec)
+	s := fmt.Sprintf("%d %s with %d %s, scanned in %.1f s.", len(o.Projects), plural(len(o.Projects), "project", "projects"),
+		n, plural(n, "component", "components"), o.DurationSec)
+	if len(o.Projects) > 1 {
+		s += " The verdict is the worst one of the projects."
+	}
+	return s
 }
 
 // remarks are the sentences about what was not scanned and the notes.
