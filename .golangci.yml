@@ -1,0 +1,17 @@
+# Only the complexity limit: a function above it is split into steps.
+version: "2"
+linters:
+  default: none
+  enable:
+    - gocognit
+  settings:
+    gocognit:
+      min-complexity: 30
+  exclusions:
+    rules:
+      # a test is one long scenario or one table
+      - path: _test\.go$
+        linters: [gocognit]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
