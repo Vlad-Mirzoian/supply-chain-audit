@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,41 @@ func TestWriteLicencesAndGitSource(t *testing.T) {
 			if !strings.Contains(doc, w) {
 				t.Errorf("no %s in %s", w, doc)
 			}
+		}
+	}
+}
+
+// Packages without a purl count in the assessment. Before, they were skipped:
+// an SBOM with one good component and four that have only a name had a score of
+// 100 % and passed. Files, lockfiles and the operating system are no packages.
+func TestPackagesWithoutPURL(t *testing.T) {
+	for name, text := range map[string]string{
+		"CycloneDX": `{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"bom-ref":"app","type":"library","name":"app"}},"components":[
+{"type":"library","bom-ref":"app","name":"app"},
+{"type":"library","bom-ref":"a","name":"a","version":"1","purl":"pkg:npm/a@1","components":[{"type":"framework","name":"in a"}]},
+{"type":"library","name":"b","version":"2"},{"type":"library","name":"c"},
+{"type":"application","name":"package-lock.json"},{"type":"operating-system","name":"debian"},{"type":"file","name":"/a"}]}`,
+		"SPDX": `{"spdxVersion":"SPDX-2.3","documentDescribes":["app"],"packages":[{"SPDXID":"app","name":"app"},
+{"SPDXID":"a","name":"a","versionInfo":"1","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:npm/a@1"}]},
+{"SPDXID":"b","name":"b","versionInfo":"2","primaryPackagePurpose":"LIBRARY"},{"SPDXID":"c","name":"c"},{"SPDXID":"d","name":"in a","primaryPackagePurpose":"FRAMEWORK"},
+{"SPDXID":"l","name":"package-lock.json","primaryPackagePurpose":"APPLICATION"},{"SPDXID":"o","name":"debian","primaryPackagePurpose":"OPERATING-SYSTEM"}],
+"relationships":[{"spdxElementId":"SPDXRef-DOCUMENT","relatedSpdxElement":"app","relationshipType":"DESCRIBES"}]}`,
+	} {
+		d, err := readText(t, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, c := range d.NoPURL {
+			names = append(names, c.Name)
+		}
+		slices.Sort(names)
+		if got := componentText(d); got != "a@1 supplier= licenses=" || strings.Join(names, ",") != "b,c,in a" || d.Root != "app" {
+			t.Errorf("%s: root %s, components %s, without purl %v", name, d.Root, got, names)
+		}
+		el := d.Assess().Elements
+		if el["identifier"] != 0.25 || el["version"] != 0.5 || el["component_name"] != 1 {
+			t.Errorf("%s: %v", name, el)
 		}
 	}
 }

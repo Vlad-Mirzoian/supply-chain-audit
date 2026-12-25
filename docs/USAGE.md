@@ -179,7 +179,8 @@ Exit code 1 if a change is high or critical (a phantom component, changed
 provenance, a hash mismatch of the same version, a young added package);
 otherwise 2 if one of the SBOMs states that it is incomplete (its missing
 packages may be no real change; `--json` lists the reasons under
-`incomplete`) or the age of an added package is unknown (`unknown_age`),
+`incomplete`), one has packages without a purl, which cannot be compared
+(`no_purl`), or the age of an added package is unknown (`unknown_age`),
 else 0.
 
 ### typosquat

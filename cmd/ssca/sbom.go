@@ -129,7 +129,7 @@ func validateSBOM(path string, minScore float64, asJSON bool) int {
 	c := d.Assess()
 	verdict, code := assessVerdict(d, c, minScore)
 	if asJSON {
-		printJSON(map[string]any{"format": d.Format, "components": len(d.Components), "edges": len(d.Edges),
+		printJSON(map[string]any{"format": d.Format, "components": len(d.Components) + len(d.NoPURL), "edges": len(d.Edges),
 			"completeness": c, "incomplete": d.Incomplete, "min_score": minScore, "verdict": verdict})
 	} else {
 		printAssessment(console, path, d, c, minScore, verdict)
@@ -198,7 +198,7 @@ func assessVerdict(d *sbom.Doc, c sbom.Completeness, minScore float64) (string, 
 	switch {
 	case len(d.Incomplete) > 0:
 		return "INCOMPLETE", exitIncomplete
-	case len(d.Components) == 0 || c.Score*100 < minScore:
+	case len(d.Components)+len(d.NoPURL) == 0 || c.Score*100 < minScore:
 		return "FAIL", exitViolation
 	}
 	return "PASS", exitOK
@@ -226,7 +226,7 @@ var cisaElements = []struct {
 
 // printAssessment is the text form of sbom --validate.
 func printAssessment(w io.Writer, path string, d *sbom.Doc, c sbom.Completeness, minScore float64, verdict string) {
-	n := len(d.Components)
+	n := len(d.Components) + len(d.NoPURL)
 	mark := incompleteMark(d.Incomplete)
 	if verdict == "FAIL" {
 		mark = fmt.Sprintf(" — FAIL (CISA score %s, required %g %%)", pct(c.Score), minScore)

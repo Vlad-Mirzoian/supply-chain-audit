@@ -176,10 +176,14 @@ func TestValidateExitCodes(t *testing.T) {
 	low := write("low.json", `{"bomFormat":"CycloneDX",`+meta+`},"components":[{"bom-ref":"a","name":"a","purl":"pkg:npm/a@1"}]}`)
 	incomplete := write("incomplete.json", `{"bomFormat":"CycloneDX",`+meta+`,"properties":[{"name":"ssca:incomplete","value":"lockfile out of sync"}]},"components":[`+comp+`],`+deps+`}`)
 	empty := write("empty.json", `{"bomFormat":"CycloneDX",`+meta+`},"components":[],`+deps+`}`)
+	unnamed := write("unnamed.json", `{"bomFormat":"CycloneDX",`+meta+`},"components":[`+comp+strings.Repeat(`,{"type":"library","name":"x"}`, 4)+`],`+deps+`}`)
 	cases := []struct {
 		args []string
 		want int
 	}{
+		{[]string{"sbom", "--validate", unnamed}, exitViolation},
+		{[]string{"diff", good, unnamed}, exitIncomplete},
+		{[]string{"diff", "--json", unnamed, good}, exitIncomplete},
 		{[]string{"sbom", "--validate", good}, exitOK},
 		{[]string{"sbom", "--json", "--validate", good}, exitOK},
 		{[]string{"sbom", "--validate", low}, exitViolation},
@@ -209,6 +213,15 @@ func TestValidateExitCodes(t *testing.T) {
 		if got := run(c.args); got != c.want {
 			t.Errorf("ssca %v: exit %d, want %d", c.args, got, c.want)
 		}
+	}
+	if _, out := stdout(t, "diff", good, unnamed); !strings.Contains(out, "note: 4 packages of "+unnamed+" without a purl not compared: x, x, x, x\n") {
+		t.Errorf("diff:\n%s", out)
+	}
+	if _, out := stdout(t, "diff", "--json", good, unnamed); !strings.Contains(out, `"no_purl": {`) {
+		t.Errorf("diff --json:\n%s", out)
+	}
+	if _, out := stdout(t, "sbom", "--validate", unnamed); !strings.Contains(out, "5 components") || !strings.Contains(out, "1 of 5") {
+		t.Errorf("validate:\n%s", out)
 	}
 }
 

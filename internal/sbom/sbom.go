@@ -29,8 +29,11 @@ type Doc struct {
 	Timestamp  string
 	Context    string // "pre-build" (lockfile) or "post-build"
 	Components []Comp
-	Edges      [][2]string // parent key -> child key (purl without version)
-	Root       string
+	// NoPURL holds the packages of a document that was read which have no
+	// purl: they count in the assessment, but cannot be compared.
+	NoPURL []Comp
+	Edges  [][2]string // parent key -> child key (purl without version)
+	Root   string
 	// RootName and RootVersion name the root component as its ecosystem
 	// does (npm "@scope/name", Maven "group:artifact"); FromGraph sets them.
 	RootName, RootVersion string
@@ -509,6 +512,8 @@ func readCDX(b []byte) (*Doc, error) {
 			if c.PURL != "" {
 				refToPurl[c.BOMRef] = c.PURL
 				d.Components = append(d.Components, c.comp())
+			} else if (c.Type == "library" || c.Type == "framework") && c.BOMRef != d.Root { // no file, operating system or lockfile
+				d.NoPURL = append(d.NoPURL, c.comp())
 			}
 			walk(c.Components)
 		}
@@ -547,6 +552,7 @@ func (x *cdxDoc) incomplete() []string {
 }
 
 type cdxComp struct {
+	Type      string `json:"type"`
 	BOMRef    string `json:"bom-ref"`
 	Name      string `json:"name"`
 	Group     string `json:"group"`
@@ -620,6 +626,7 @@ type spdxPkg struct {
 	Version   string         `json:"versionInfo"`
 	Supplier  string         `json:"supplier"`
 	License   string         `json:"licenseDeclared"`
+	Purpose   string         `json:"primaryPackagePurpose"`
 	Checksums []spdxChecksum `json:"checksums"`
 	Refs      []struct {
 		Type    string `json:"referenceType"`
@@ -652,6 +659,8 @@ func readSPDX(b []byte) (*Doc, error) {
 		if purl := p.purl(); purl != "" {
 			idToPurl[p.SPDXID] = purl
 			d.Components = append(d.Components, p.comp(purl))
+		} else if p.Purpose == "" || p.Purpose == "LIBRARY" || p.Purpose == "FRAMEWORK" {
+			d.NoPURL = append(d.NoPURL, p.comp(""))
 		}
 	}
 	d.addRelations(x.Relationships, idToPurl)
@@ -719,9 +728,13 @@ func (d *Doc) dropSubject(x *spdxDoc, idToPurl map[string]string) {
 			described = append(described, r.B)
 		}
 	}
+	// a document may name the package in both ways
+	slices.Sort(described)
+	described = slices.Compact(described)
 	if len(described) == 1 {
 		d.Root = cmp.Or(idToPurl[described[0]], described[0])
-		d.Components = slices.DeleteFunc(d.Components, func(c Comp) bool { return c.Ref == described[0] })
+		subject := func(c Comp) bool { return c.Ref == described[0] }
+		d.Components, d.NoPURL = slices.DeleteFunc(d.Components, subject), slices.DeleteFunc(d.NoPURL, subject)
 	}
 }
 
@@ -739,7 +752,8 @@ type Completeness struct {
 // element: the number of missing components is unknown, so the shares of the
 // per-component elements cannot be corrected for them.
 func (d *Doc) Assess() Completeness {
-	n := float64(len(d.Components))
+	comps := slices.Concat(d.Components, d.NoPURL)
+	n := float64(len(comps))
 	el := map[string]float64{}
 	doc := func(ok bool) float64 {
 		if ok {
@@ -753,7 +767,7 @@ func (d *Doc) Assess() Completeness {
 	el["generation_context"] = doc(d.Context != "")
 	if n > 0 {
 		var name, ver, id, sup, hash, lic float64
-		for _, c := range d.Components {
+		for _, c := range comps {
 			name += doc(c.Name != "")
 			ver += doc(c.Version != "")
 			id += doc(c.PURL != "")
@@ -770,8 +784,8 @@ func (d *Doc) Assess() Completeness {
 	}
 	el["dependency_relationships"] = doc(len(d.Edges) > 0 && len(d.Incomplete) == 0)
 	var s float64
-	for _, v := range el {
-		s += v
+	for _, k := range slices.Sorted(maps.Keys(el)) { // the last digit of a sum depends on the order
+		s += el[k]
 	}
 	return Completeness{Score: s / float64(len(el)), Elements: el}
 }

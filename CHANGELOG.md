@@ -21,6 +21,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
   incomplete (exit code 2).
 - A result that could not be written to the standard output (`ssca graph --json > file` on a full disk) ended with exit code 0. Now it is 2,
   with the reason; a violation or another error keeps its code.
+- SBOMs of other tools: `ssca sbom --validate` and `ssca diff` skipped packages without a purl, so an SBOM with four such packages out of
+  five could reach 100 %. Now they count in the assessment, and `diff` names them and ends with exit code 2.
 - npm without a lockfile: a package that the project installs under another name (`"vite": "npm:rolldown-vite@7.3.1"`) is used for every
   dependency on that name if the version fits, as npm does it. Before, the graph had an additional package that npm does not install.
 
