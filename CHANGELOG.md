@@ -6,10 +6,6 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
-### Added
-
-- Forms for reports of wrong results and errors, [CONTRIBUTING.md](CONTRIBUTING.md) and this changelog.
-
 ### Fixed
 
 - npm without a lockfile: a package that the project installs under another name (`"vite": "npm:rolldown-vite@7.3.1"`) is used for every
