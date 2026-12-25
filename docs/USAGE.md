@@ -110,11 +110,10 @@ of the release as the PyPI Simple API lists it (with `--offline` from the data
 snapshot; what is not there stays empty). `--no-enrich` writes only what the
 lockfiles and manifests record and needs no network: fast, but without
 suppliers and licenses, and without hashes for projects that have no lockfile,
-so that `--validate` rejects most such SBOMs. (`--enrich` is still accepted; it
-is the default.) The supplier is written only when the package metadata
+so that `--validate` rejects most such SBOMs. The supplier is written only when the package metadata
 declares one. All hashes recorded by the lockfile are kept; hashes from the
 registry are used only when the lockfile records none, and only in the SBOM:
-the integrity check (M3) compares the lockfile with the registry.
+the integrity check compares the lockfile with the registry.
 
 When the npm or PyPI dependencies come without a lockfile (`requirements.txt`,
 `pyproject.toml`, `package.json` alone, or `--resolve`), `sbom`, `graph` and
@@ -166,8 +165,7 @@ Modes: `declared-vs-observed` (default), `release-vs-release`,
 In `release-vs-release` a package that only the second SBOM has is *young*,
 and high instead of medium, when its first release is less than 7 days (the
 `cooldown_days` of the built-in policy) before the creation time of the second
-SBOM, or before `--now`: a new dependency in a patch release, as in the
-hijacked axios releases. The release history comes from deps.dev or, for a
+SBOM, or before `--now`. The release history comes from deps.dev or, for a
 package that deps.dev has not indexed yet, from the npm registry or the PyPI
 Simple API, through the cache (`--cache`, `--offline`); it is read only for
 added packages and only in this mode (`--now`, `--offline` and `--cache` are
@@ -200,10 +198,8 @@ registry is suspect as well. The registry data is read through the cache
 judged. `--names-only` compares the names with the dictionary only and needs
 no network. Exit code 1 if a name looks like a popular package.
 
-The dictionaries are embedded (hashes in `internal/data/SHA256SUMS`, checked at
-start-up): 15 000 PyPI projects (top-pypi-packages, 30-day downloads) and
-16 831 npm packages (the npm-high-impact names with at least 50 000 downloads in
-2026-09-28…2026-10-27, counts from the npm downloads API). A name is compared by
+The built-in dictionaries hold 15 000 PyPI projects and 16 831 npm packages with
+at least 50 000 downloads a month (October 2026). A name is compared by
 weighted edit distance, known affixes (`-js`, `-utils`, `node-`, …), reordered
 tokens and, for npm, a look-alike scope and a known affix around a mistyped name
 (`typecript-cli` → `typescript`, at most 0.85). A match needs a target with at
@@ -512,7 +508,7 @@ could otherwise hide vulnerabilities silently.
 Registry metadata (deps.dev, the npm registry and download counts, PyPI) gives
 the release history, publishers, maintainers, install scripts, attestations
 and new dependencies of each component; for Maven the POMs on Maven Central
-give the dependencies and a relocation. From these the suite computes
+give the dependencies and a relocation. From these ssca computes
 malicious-package indicators (e.g. publisher changed, install script added,
 provenance regression, young new dependency, dependency confusion) that enter
 the composite risk score. Metadata that could not be read for some components
@@ -539,8 +535,7 @@ further releases.
 Three signals are about the circumstances of one publication: *publisher
 changed*, *young new dependency* and *version jump*. They warn of a hijacked
 release that nobody has examined yet, and stop counting when the release is more
-than 90 days old (`weights.signal_max_age_days`): in a grown project nearly all
-of their hits are ordinary changes of maintainers of years ago. An expired signal
+than 90 days old (`weights.signal_max_age_days`). An expired signal
 stays in `report.json` (`expired_signals`) and, marked as not counted, in
 `report.html`; neither the risk score nor a policy rule uses it. Without a known
 release date the signals count. The signals that describe the release itself
@@ -554,11 +549,9 @@ Maven names for the typosquatting check. PGP signatures are not verified.
 vulnerabilities V, the health deficit H and the signals M:
 CRS = 100 · (1 − (1 − c·V)(1 − 0.4·H)(1 − M)). V joins the advisories of a
 component by a noisy-OR of CVSS/10 · (0.3 + 0.7·EPSS). It is limited by the most
-severe advisory: at most 0.39 if all are low and 0.69 if the worst is medium, so
-that thirty low advisories do not count as a critical one. A vulnerability that
-is known to be exploited (CISA KEV) and an advisory without a severity rating
-lift the limit. The limit and the expiry of signals exist since 1.4.0; the thesis
-describes the score without them.
+severe advisory: at most 0.39 if all are low and 0.69 if the worst is medium. A
+vulnerability that is known to be exploited (CISA KEV) and an advisory without a
+severity rating lift the limit.
 
 A typosquat match is dismissed for an established package: first release at
 least two years before the evaluation time, at least five releases, spread over
@@ -618,7 +611,7 @@ cannot be read or parsed make the analysis incomplete.
 
 ### GitHub action
 
-    - uses: Vlad-Mirzoian/supply-chain-audit@dd64d416d352ac578235f357512e9e85dc66ed96 # v1.5.0
+    - uses: Vlad-Mirzoian/supply-chain-audit@1309fe6cb7976eb66fb06bf9745c4090ed826667 # v1.5.1
 
 runs `ssca scan --recursive` on the checked-out repository, writes the summary to
 the job and ends with the exit code of the scan. It runs on Linux (x64, arm64),
@@ -644,7 +637,7 @@ a file of the action and not of the release: a workflow that pins the action to 
 full commit hash runs exactly one program, whatever happens to the release. The
 commit of a release is printed by
 
-    git ls-remote https://github.com/Vlad-Mirzoian/supply-chain-audit 'v1.5.0^{}'
+    git ls-remote https://github.com/Vlad-Mirzoian/supply-chain-audit 'v1.5.1^{}'
 
 ### Templates
 
@@ -654,9 +647,7 @@ hash and the data snapshot is kept in the CI cache; `ssca ci-audit` finds
 nothing in them. A complete GitLab pipeline with audit, keyless signing
 (`cosign sign-blob` with the GitLab ID token) and `ssca verify-artifact` as
 release gate is the
-[`.gitlab-ci.yml` of the case study](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/blob/main/.gitlab-ci.yml).
-The bundle of `cosign sign-blob` is a signature without build provenance: the
-gate checks the signer, the project and that the runner is not self-hosted.
+[`.gitlab-ci.yml` of the demo project](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/blob/main/.gitlab-ci.yml).
 
 ## Policy
 
@@ -677,16 +668,38 @@ its rules. A rule id in `disable` that the built-in policy does not have, a
 baseline rule, a rule of the file itself, and `disable` without `extends` are
 errors. A policy file without `extends` replaces the built-in policy as a
 whole: its thresholds and rules are all that apply, apart from the baseline
-rules below.
+rules below. An example of such a file:
+
+```yaml
+thresholds:
+  fail_on_band: critical
+  warn_on_band: high
+internal:
+  scopes: ["@acme"]
+  registry: https://npm.acme.internal/
+rules:
+  - id: critical-cve
+    when: vuln.severity == 'critical' and component.production and not vuln.suppressed
+    action: fail
+  - id: cooldown
+    when: component.release_age_days < 7
+    action: warn
+exceptions:
+  - component: pkg:npm/lodash
+    rule: critical-cve
+    reason: 'accepted until upgrade (SEC-1)'
+    expires: 2027-06-30
+vex:
+  - vex/not-affected.openvex.json
+```
 
 The built-in policy fails on the critical risk band, warns on high, fails an
 incomplete analysis and contains these rules: `known-malicious`,
 `exploited-in-runtime`, `critical-reachable-cve`, `integrity-failure`,
 `unsigned-artifact`, `dependency-confusion`, `provenance-regression` (fail) and
 `untrusted-builder`, `provenance-unavailable`, `provenance-missing`, `cooldown`,
-`unpinned-ci-action` (warn). Its source is `policy.Default` in
-[`internal/policy/policy.go`](../internal/policy/policy.go) and a good
-starting point for a project policy.
+`unpinned-ci-action` (warn). Their conditions are in
+[`internal/policy/policy.go`](../internal/policy/policy.go).
 
 **Baseline rules.** Every policy also applies three rules that a policy file
 cannot remove or weaken: `known-malicious`, `integrity-failure` and
@@ -702,8 +715,17 @@ report. An expired exception no longer applies and is listed as the warning
 `exception-expired`, which does not change the exit code.
 
 **Type checking.** Policy conditions are type-checked: a misspelt field or key
-stops the scan with exit code 3 (`policy.Schema` lists the fields rules can
-use). A CI rule on `ci.action_ref_type` applies only to the findings about a
+stops the scan with exit code 3. Rules can use these fields:
+
+| Group | Fields |
+|---|---|
+| `component` | `purl`, `name`, `ecosystem`, `version`, `scope`, `production`, `direct`, `depth`, `release_age_days`, `crs`, `band`, `subtree_risk`, `hash_check` |
+| `vuln` | `id`, `aliases`, `cvss`, `epss`, `kev`, `severity`, `reachable`, `suppressed`, `fixed` |
+| `finding` | `id`, `kind`, `rule`, `severity`, `title`, `suppressed` |
+| `ci` | `rule`, `action_ref_type`, `file` |
+| `signals` (true or false), `signal_values` (numbers) | `install_script`, `install_script_added`, `publisher_changed`, `provenance_regression`, `young_new_dependency`, `version_jump`, `cooldown`, `dependency_confusion`, `deprecated`, `typosquat` |
+
+A CI rule on `ci.action_ref_type` applies only to the findings about a
 reference (`unpinned-action` on GitHub, `unpinned-image` and `unpinned-include`
 on GitLab). A condition that fails at run time makes the decision incomplete.
 
@@ -824,4 +846,4 @@ and decision (only timings and the network cache counters may differ).
 | `SSCA_EPSS` | `https://api.first.org/data/v1/epss` |
 | `SSCA_KEV` | CISA KEV catalogue |
 
-The registry and API variables point the suite at mirrors or test servers.
+The registry and API variables point ssca at mirrors or test servers.

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Vulnerability in ssca
+    url: https://github.com/Vlad-Mirzoian/supply-chain-audit/security/advisories/new
+    about: Report it privately, for example a crafted file that makes ssca crash, run code or report PASS.

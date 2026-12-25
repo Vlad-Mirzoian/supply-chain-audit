@@ -1,6 +1,8 @@
 # Builds the release binaries of a version tag, records SLSA build provenance
 # and an SBOM as GitHub artifact attestations and publishes a GitHub release.
 # Runs on a pushed tag v*, or by hand for an existing tag.
+# Before the tag: set Version in cmd/ssca/cli.go, give the version a section in
+# CHANGELOG.md, run "action/build.sh X.Y.Z DIR", copy DIR/SHA256SUMS to action/.
 name: release
 on:
   push:
@@ -33,6 +35,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false   # no cache in release builds
+      - name: Release notes
+        run: .github/release-notes.sh "${TAG#v}" > "$RUNNER_TEMP/notes.md"
       - name: Test
         run: go test ./...
       - name: Build binaries
@@ -80,4 +84,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "ssca ${TAG#v}" --generate-notes
+            --title "ssca ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"

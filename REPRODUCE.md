@@ -4,26 +4,9 @@ The evaluation of ssca in the master's thesis *A Study of Security and Transpare
 Chains* (Section 4) is based on 84 stored ssca runs. All data they use (advisories, registry metadata, POMs, EPSS,
 KEV, the Sigstore trusted root) was collected on one day, 25 November 2026, into one *data snapshot*, which was
 then sealed. Each run can be repeated **offline** on that snapshot and gives the same result as in the thesis.
-The thesis used ssca 1.0.5 to 1.2.0; a later version may change a run on purpose, and `expected.json` then
-lists the change under `known_differences` of that run:
+The thesis used ssca 1.0.5 to 1.2.0; what later versions change is listed [at the end](#later-versions-of-ssca).
 
-- since ssca 1.2.2, in `c3/npm` a release built on a GitLab.com runner is no longer reported as built by an untrusted
-  builder;
-- since ssca 1.3.0, the 19 runs of Maven projects also read the previous versions of the packages, which the snapshot
-  does not contain. They need a [supplement](#the-supplements-for-later-versions); their results are the same, only the
-  ID of the data snapshot differs;
-- since ssca 1.5.0, a prerelease is compared with the version before it of any kind instead of the last stable one. 28 runs
-  need a second supplement. In 27 of them only the ID of the data snapshot differs; in `a-prime/freeCodeCamp` the
-  provenance regression of chromium-bidi, which the thesis calls probably benign, is no longer reported.
-- since ssca 1.5.0, `a/paperless-ngx` has one finding more: a lockfile hash of zensical that belongs to no file on PyPI.
-
-Since ssca 1.4.0 the risk score of some components is lower (signals about the publication of old releases expire, and
-advisories of low and medium severity do not add up to a critical score, see
-[docs/USAGE.md](docs/USAGE.md#malicious-package-signals-and-typosquatting)). No verdict and no other compared field of
-the runs changes, so `expected.json` lists no difference; 10 packages are no longer above the critical threshold in
-one or more of the 84 runs, and one provenance regression of an old release is a warning instead of a violation.
-
-This folder contains what is needed to repeat them:
+What is needed to repeat them:
 
 | File | Content |
 |---|---|
@@ -55,27 +38,18 @@ thesis (Section 4.3):
 
 Corpora (c2) and (c4) have no runs here (see [below](#other-tools-and-analysis)).
 
-All runs use `--now=2026-11-25T00:00:00Z`.
-
-The releases up to 1.2.2 contain this package with other names: `a2` is now `a-prime`, `c` and `c2/mal-npm-dev`
-are `c1`, `c/zeroday` is `c2/zeroday`, `fresh` is `c3`, `nfr01` is `timing` and `d` is `pipfile`. The inputs and the
-expected results are the same.
-
 The case study is also published as a live demo:
-[supply-chain-audit-demo-npm](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm), where every attack
-scenario is a pull request that ssca blocks. The stored runs are the scans of `main`, s2, s3, s4 and s6. Scenario
-s5 (an unsafe workflow) is stopped before the scan, by the CI audit, which needs no data snapshot: in a checkout of
-the branch `s5-unsafe-ci-workflow`, `ssca ci-audit .` reports one critical finding and exits with code 1.
+[supply-chain-audit-demo-npm](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm). The stored runs are the
+scans of `main`, s2, s3, s4 and s6. Scenario s5 (an unsafe workflow) needs no data snapshot: in a checkout of the
+branch `s5-unsafe-ci-workflow`, `ssca ci-audit .` reports one critical finding and exits with code 1.
 
 Compared are the decision and exit code, the number of components and findings, the vulnerability findings per
 severity, the violated rules, the reasons of an incomplete analysis and the data snapshot ID. The stored results
-are those of ssca 1.0.5, except the five case-study runs, which were repeated with ssca 1.2.0 in December 2026 (same
-snapshot and `--now`): the policy of the demo now extends the built-in policy (`extends: builtin`, ssca 1.1.0 or
-newer), and scenario s6 (a tampered lockfile) replaced s1 (a release without provenance). Use the
-`reproduce/` directory of the branch `main`: the one in the releases up to 1.2.2 still lists s1, whose branch no
-longer exists.
+are those of ssca 1.0.5, for the case study those of ssca 1.2.0. All runs use `--now=2026-11-25T00:00:00Z`.
 
 ## Steps
+
+Use the `reproduce/` directory of the branch `main`, also with an older version of ssca.
 
 **1. ssca.** Use a [release](https://github.com/Vlad-Mirzoian/supply-chain-audit/releases) (verify it as described
 in the README) or build it: `go build -o ssca ./cmd/ssca`.
@@ -98,53 +72,31 @@ issue in this repository. Its SHA-256, which `replay.py` checks:
 The snapshot is sealed (`ssca cache seal`, seal `sha256:186cb252091b7c7047a4acb21ec9007e`): an offline run on it
 stops with exit code 4 if any file was changed.
 
-**4. Replay.** Put the archive (for later versions of ssca also the supplements) into a directory and run:
+**4. Replay.** Put the archive into a directory (for ssca 1.3.0 or later also the
+[supplements](#later-versions-of-ssca)) and run:
 
     python3 reproduce/replay.py --ssca ./ssca --snapshots snapshots/ --work work/
 
-Each run prints `same` or the fields that differ; `--only a/` restricts the replay to some runs. A single run can
-also be repeated by hand with the command, working directory and snapshot given in `expected.json`, for example:
+Each run prints `same`, `known` (a change that a later version makes on purpose) or the fields that differ;
+`--only a/` restricts the replay to some runs. A single run can also be repeated by hand with the command, working directory and snapshot given in `expected.json`, for example:
 
     SSCA_CACHE=snapshots/ssca-snapshot-2026-11-25 ssca scan --offline --now=2026-11-25T00:00:00Z --out out corpus/a/NodeGoat
     python3 reproduce/check.py a/NodeGoat out/report.json
 
-### The supplements for later versions
-
-**ssca 1.3.0.** Since 1.3.0 ssca compares the dependencies of a Maven release with those of its previous version. The thesis used
-earlier versions, and the snapshot of 25 November 2026 has no POMs of previous versions. They were downloaded later:
-
-| Archive | Downloaded | Content | SHA-256 |
-|---|---|---|---|
-| ssca-snapshot-2026-11-25-maven.tar.gz (3.7 MB) | 20 December 2026 | 1 409 POMs of Maven Central, 1 answer of deps.dev | `91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c` |
-
-Maven Central does not change a published POM: by their `Last-Modified` dates all 1 409 files were there before the
-snapshot (the newest is of 18 October 2026). Of the deps.dev answer only the date of the first release is used. The
-archive is available on request, like the snapshot, and is never mixed with it: `replay.py` joins the two in a third
-directory, `ssca-snapshot-2026-11-25+maven` (hard links, seal `sha256:e3a2ceb3a0dc74ec38a7cdfb43978b8e`), and uses it only for
-the Maven runs with ssca 1.3.0 or later.
-
-**ssca 1.5.0.** Since 1.5.0 a prerelease such as `157.0.8090-0` is compared with the version published before it, also if
-that is a prerelease. The snapshot has the records of the last stable versions only, so the others were downloaded later:
-
-| Archive | Downloaded | Content | SHA-256 |
-|---|---|---|---|
-| ssca-snapshot-2026-11-25-prerelease.tar.gz (0.5 MB) | 25 December 2026 | records of single versions: 202 of npm, 3 of PyPI; 39 POMs of Maven Central | `a11ae210b82e85dbd258ebe452edc118d58f09149210520e8104c26117ef9a6d` |
-
-All of these versions were published before the versions in the runs. `replay.py` joins this archive with the snapshot (and
-the first supplement) in the same way. To repeat the results of the thesis with the version that it used, the
-supplements are not needed.
-
 ## Other tools and analysis
 
-The comparison runs of 25 November 2026 used Trivy 0.76.1, Grype 0.121.0 with Syft 1.55.0 and OSV-Scanner 2.7.0
-with their default options and databases downloaded that day: the Trivy database UpdatedAt 2026-11-24 19:04:37 UTC,
-the Grype database v6.1.10 built 2026-11-24 (archive checksum
-`sha256:fdf0cdec0b112f6769c3fd38cd5f992a3bb6162a4ab2fe30d639d14ae41ea8a9`), and the OSV exports of npm and PyPI of
-24 November and Maven of 23 November (the latest at the download), which OSV-Scanner read with
-`--offline-vulnerabilities`. The ground truth was taken from the package managers of the projects
-(`mvn dependency:list`, `pip install --dry-run --report` with `--uploaded-prior-to 2026-11-25T01:04:28Z`, `npm ls`,
-`uv export`, Poetry, pnpm, yarn) and, for the advisories, from the OSV.dev query API on 25 November 2026. These databases, the raw outputs of the other tools, the ground truth and
-the analysis scripts that compute the tables of Section 4 are available on request as well.
+The comparison runs of 25 November 2026 used the default options of the tools and databases downloaded that day:
+
+| Tool | Database |
+|---|---|
+| Trivy 0.76.1 | UpdatedAt 2026-11-24 19:04:37 UTC |
+| Grype 0.121.0 with Syft 1.55.0 | v6.1.10 built 2026-11-24, archive checksum `sha256:fdf0cdec0b112f6769c3fd38cd5f992a3bb6162a4ab2fe30d639d14ae41ea8a9` |
+| OSV-Scanner 2.7.0 with `--offline-vulnerabilities` | OSV exports of npm and PyPI of 24 November, of Maven of 23 November (the latest at the download) |
+
+The ground truth was taken from the package managers of the projects (`mvn dependency:list`, `pip install --dry-run
+--report` with `--uploaded-prior-to 2026-11-25T01:04:28Z`, `npm ls`, `uv export`, Poetry, pnpm, yarn) and, for the
+advisories, from the OSV.dev query API on the same day. The databases, the raw outputs, the ground truth and the
+analysis scripts that compute the tables of Section 4 are available on request.
 
 Not reproducible offline from the published material:
 
@@ -155,3 +107,25 @@ Not reproducible offline from the published material:
 - Scan times depend on the machine (measured on 8 virtual cores and 8 GB of memory).
 - The typosquatting evaluation (RQ5) uses corpus (c4), a labelled data set of 23 134 package names that is not part
   of this repository.
+
+## Later versions of ssca
+
+A later version may change a run on purpose. `expected.json` lists such a change under `known_differences` of the run:
+
+| Since | Runs | Change |
+|---|---|---|
+| 1.2.2 | `c3/npm` | a release built on a GitLab.com runner is no longer reported as built by an untrusted builder |
+| 1.3.0 | 19 runs of Maven projects | need the first supplement; only the ID of the data snapshot differs |
+| 1.4.0 | – | the risk score of some components is lower; no compared field changes, so `expected.json` lists nothing |
+| 1.5.0 | 28 runs with prereleases | need the second supplement; only the ID differs, except in `a-prime/freeCodeCamp`, where the provenance regression of chromium-bidi is no longer reported |
+| 1.5.0 | `a/paperless-ngx` | one finding more: a lockfile hash of zensical that belongs to no file on PyPI |
+
+The supplements hold data that the thesis versions did not read: 1.3.0 also compares a Maven release with its previous
+version, and 1.5.0 compares a prerelease with the version before it of any kind. The data was downloaded after the
+thesis runs, but every version in it was published before 25 November 2026. The supplements are available on request,
+like the snapshot. `replay.py` joins them with the snapshot in a separate directory and leaves the snapshot unchanged.
+
+| Archive | Downloaded | Content | SHA-256 |
+|---|---|---|---|
+| ssca-snapshot-2026-11-25-maven.tar.gz (3.7 MB) | 20 December 2026 | 1 409 POMs of Maven Central, 1 answer of deps.dev | `91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c` |
+| ssca-snapshot-2026-11-25-prerelease.tar.gz (0.5 MB) | 25 December 2026 | records of single versions: 202 of npm, 3 of PyPI; 39 POMs of Maven Central | `a11ae210b82e85dbd258ebe452edc118d58f09149210520e8104c26117ef9a6d` |

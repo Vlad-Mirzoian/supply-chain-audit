@@ -30,6 +30,7 @@ const (
 // Dep is one declared dependency.
 type Dep struct {
 	Name       string
+	As         string // npm alias: the name under which Name is installed
 	Range      string
 	Scope      model.Scope
 	Optional   bool
@@ -65,6 +66,8 @@ type item struct {
 	excl   []string
 }
 
+type installed struct{ name, version string }
+
 // Resolve builds the graph from root dependencies. maxRounds bounds the
 // re-selection loop; when it is exhausted the graph is marked incomplete.
 func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep, maxRounds int) (*model.Graph, error) {
@@ -83,7 +86,8 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 		// stronger scope (a test dependency that a runtime dependency also
 		// needs) is expanded again, so that its subtree takes that scope too
 		expanded := map[string]model.Scope{}
-		evicted := map[string][]string{} // name -> versions that lost mediation
+		evicted := map[string][]string{}  // name -> versions that lost mediation
+		renamed := map[string]installed{} // alias of a direct dependency -> package
 		var q []item
 		for _, d := range deps {
 			q = append(q, item{parent: root.PURL, dep: d, depth: 1, scope: d.Scope})
@@ -99,7 +103,15 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 				continue
 			}
 			d, scope := applyManaged(src, it, name)
-			v, err := selectVersion(ctx, src, pf, name, d.Range, selected, constraints)
+			var v string
+			var err error
+			if in, ok := renamed[name]; ok && it.depth > 1 && d.As == "" && src.Satisfies(in.version, d.Range) {
+				// npm looks a package up by the name of its folder, so the
+				// package that the project installs under this name is used
+				name, v = in.name, in.version
+			} else {
+				v, err = selectVersion(ctx, src, pf, name, d.Range, selected, constraints)
+			}
 			if err != nil || v == "" {
 				recordUnresolved(g, it, name, d.Range, err)
 				continue
@@ -119,6 +131,9 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 				}
 			}
 			selected[name] = appendUnique(selected[name], v)
+			if it.depth == 1 && d.As != "" {
+				renamed[d.As] = installed{name, v}
+			}
 			c := src.Component(name, v)
 			c.Declared = d.Range
 			node := addResolved(g, c, scope)

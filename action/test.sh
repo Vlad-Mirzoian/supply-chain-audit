@@ -78,4 +78,5 @@ out=$(SSCA_EXIT_CODE='' SSCA_VERDICT='' bash "$t/action/result.sh"); check "resu
 version=$(sed -n 's/^var Version = "\(.*\)"$/\1/p' "$here/../cmd/ssca/cli.go")
 check "version: the source and the checksums of the action agree" 0 "5 of 5" 0 \
   "$(grep -c "  ssca_${version}_" "$here/SHA256SUMS") of $(wc -l < "$here/SHA256SUMS" | tr -d ' ')"
+out=$("$here/../.github/release-notes.sh" "$version" 2>&1); check "version: the changelog has it" 0 "/compare/" $? "$out"
 exit $bad

@@ -579,5 +579,12 @@ func TestUnalias(t *testing.T) {
 		if name, rng := unalias("x", in); name+" "+rng != want {
 			t.Errorf("%s: %s %s, want %s", in, name, rng, want)
 		}
+		wantAs := ""
+		if strings.HasPrefix(in, "npm:") {
+			wantAs = "x"
+		}
+		if d := dependency("x", in); d.Name+" "+d.Range != want || d.As != wantAs {
+			t.Errorf("%s: %+v, want %s installed as %q", in, d, want, wantAs)
+		}
 	}
 }
