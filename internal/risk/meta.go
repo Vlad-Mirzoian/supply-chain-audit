@@ -153,13 +153,17 @@ func unavailable(m *model.PackageMeta, source string, err error) {
 	m.Unavailable = append(m.Unavailable, source+": "+err.Error())
 }
 
-// previousVersion returns the highest stable version below version that was
-// published before it (cur; zero when unknown), from the publication times
-// of all versions (a zero time counts as "before").
+// previousVersion returns the highest version below version that was published
+// before it (cur; zero when unknown), from the publication times of all
+// versions (a zero time counts as "before"). A stable version is compared with
+// stable ones only. A prerelease is compared with prereleases too: some
+// packages publish nothing else for years (chromium-bidi 157.0.8090-0), and the
+// last stable version then says nothing about who publishes them and how.
 func previousVersion(eco, version string, cur time.Time, published map[string]time.Time) string {
+	pre := isPre(version)
 	var cands []string
 	for v, t := range published {
-		if vuln.Compare(eco, v, version) < 0 && !isPre(v) && (cur.IsZero() || !t.After(cur)) {
+		if vuln.Compare(eco, v, version) < 0 && (pre || !isPre(v)) && (cur.IsZero() || !t.After(cur)) {
 			cands = append(cands, v)
 		}
 	}
@@ -307,6 +311,8 @@ func (c *Collector) History(ctx context.Context, eco, name string) (*model.Packa
 	return m, nil
 }
 
+// isPre reports whether a version is a prerelease or has another suffix, such as
+// the variants of a Maven release ("33.0.0-jre").
 func isPre(v string) bool {
 	l := strings.ToLower(v)
 	for _, s := range []string{"-", "alpha", "beta", "rc", "dev", "snapshot"} {

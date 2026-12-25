@@ -515,6 +515,11 @@ makes the analysis incomplete, with one reason per source, and
 history and the previous version come from the npm registry or the PyPI Simple
 API.
 
+The *previous version* is the highest lower version that was published before the
+release. A stable release is compared with stable ones only. A prerelease, or
+a version with another suffix (`157.0.8090-0`, `33.0.0-jre`), is compared with
+versions of any kind, because some packages publish nothing else.
+
 A *young new dependency* is one that the previous version of the package did not
 have and that was first published less than `cooldown_days` (default 7) before the
 release that adds it. For Maven the compile and runtime dependencies that are not
