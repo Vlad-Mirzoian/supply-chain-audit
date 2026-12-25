@@ -23,6 +23,11 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
   with the reason; a violation or another error keeps its code.
 - SBOMs of other tools: `ssca sbom --validate` and `ssca diff` skipped packages without a purl, so an SBOM with four such packages out of
   five could reach 100 %. Now they count in the assessment, and `diff` names them and ends with exit code 2.
+- SPDX SBOM: a licence expression ("MIT OR ISC") is written as the declared licence, not as `NOASSERTION`. CycloneDX SBOM: licence text that
+  is no SPDX expression is written as a name; as an expression it made the document invalid.
+- Two scans of the same data give the same report: the order of the accepted findings and, for PyPI packages with several GitHub links, the
+  source repository could change from run to run.
+- An answer "gone" (410) of a registry was read from the cache as an empty document.
 - npm without a lockfile: a package that the project installs under another name (`"vite": "npm:rolldown-vite@7.3.1"`) is used for every
   dependency on that name if the version fits, as npm does it. Before, the graph had an additional package that npm does not install.
 

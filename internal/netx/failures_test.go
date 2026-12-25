@@ -65,6 +65,25 @@ func TestFailedRequests(t *testing.T) {
 	}
 }
 
+// "Not found" and "gone" are the same answer from the server and from the
+// cache. Before, a cached "gone" was read as an empty document.
+func TestNotFoundFromCache(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+		cl := New(t.TempDir(), false)
+		cl.HTTP = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("no")), Request: r}, nil
+		})}
+		for range 2 {
+			if b, err := cl.Get(context.Background(), "https://h.example/", ""); !errors.Is(err, ErrNotFound) || b != nil {
+				t.Errorf("%d: %q, %v", status, b, err)
+			}
+		}
+		if cl.Requests.Load() != 1 || cl.CacheHits.Load() != 1 {
+			t.Errorf("%d: %d requests, %d from the cache", status, cl.Requests.Load(), cl.CacheHits.Load())
+		}
+	}
+}
+
 // A cancelled run stops while it waits: for a free place among the requests to
 // the host, before the next attempt and after "try later".
 func TestCancelledRequests(t *testing.T) {

@@ -278,7 +278,7 @@ func (c *Client) cached(k string) (b []byte, found bool, err error) {
 	}
 	c.CacheHits.Add(1)
 	c.record(k, e.Status, e.Body)
-	if e.Status == http.StatusNotFound {
+	if e.Status == http.StatusNotFound || e.Status == http.StatusGone {
 		return nil, true, ErrNotFound
 	}
 	return e.Body, true, nil
