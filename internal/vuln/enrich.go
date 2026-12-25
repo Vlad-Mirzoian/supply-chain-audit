@@ -2,6 +2,7 @@ package vuln
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +46,9 @@ func (e *EPSS) Scores(ctx context.Context, cves []string) (map[string]float64, e
 				} `json:"data"`
 			}
 			err := e.Net.GetJSON(ctx, EPSSURL+"?limit=100&cve="+strings.Join(part, ","), &resp)
+			if err == nil && resp.Data == nil {
+				err = errors.New("the answer has no list of scores")
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -84,6 +88,9 @@ func (k *KEV) Set(ctx context.Context) (map[string]bool, error) {
 			} `json:"vulnerabilities"`
 		}
 		k.err = k.Net.GetJSON(ctx, KEVURL, &cat)
+		if k.err == nil && cat.Vulnerabilities == nil {
+			k.err = errors.New("the answer has no list of vulnerabilities")
+		}
 		k.set = map[string]bool{}
 		for _, v := range cat.Vulnerabilities {
 			k.set[v.CVE] = true

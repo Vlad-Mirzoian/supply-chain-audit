@@ -194,6 +194,11 @@ func (m *Matcher) queryBatch(ctx context.Context, qs []query) ([]queryResult, er
 	if err := m.Net.PostJSON(ctx, API+"/querybatch", map[string]any{"queries": qs}, &resp); err != nil {
 		return nil, fmt.Errorf("OSV querybatch: %w", err)
 	}
+	// one result for each query, in the same order: without it nothing is
+	// known about the component, which is not "no vulnerabilities"
+	if len(resp.Results) != len(qs) {
+		return nil, fmt.Errorf("OSV querybatch: %d results for %d queries", len(resp.Results), len(qs))
+	}
 	return resp.Results, nil
 }
 
@@ -303,7 +308,11 @@ func (m *Matcher) fetchAll(ctx context.Context, ids map[string]bool) error {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			var r OSV
-			if err := m.Net.GetJSON(ctx, API+"/vulns/"+id, &r); err != nil {
+			err := m.Net.GetJSON(ctx, API+"/vulns/"+id, &r)
+			if err == nil && r.ID == "" {
+				err = fmt.Errorf("OSV: the answer for %s is no advisory", id)
+			}
+			if err != nil {
 				emu.Lock()
 				if firstErr == nil {
 					firstErr = err

@@ -121,3 +121,40 @@ func TestMatchRecordUnavailable(t *testing.T) {
 		t.Errorf("findings %v, error %v", fs, err)
 	}
 }
+
+// An answer without the data that was asked for is an error, not "no
+// vulnerabilities". Before, a project with vulnerable packages passed when OSV
+// answered {}.
+func TestMatchUnusableAnswers(t *testing.T) {
+	good := map[string]string{
+		"/osv/querybatch":   `{"results":[{"vulns":[{"id":"GHSA-1"}]},{}]}`,
+		"/osv/vulns/GHSA-1": `{"id":"GHSA-1","aliases":["CVE-2026-1"],"affected":[{"package":{"ecosystem":"npm","name":"a"},"versions":["1.0.0"]}]}`,
+		"/epss":             `{"data":[]}`,
+		"/kev":              `{"vulnerabilities":[]}`,
+	}
+	for _, c := range []struct{ path, answer, want string }{
+		{"", "", ""},
+		{"/osv/querybatch", `{}`, "OSV querybatch: 0 results for 2 queries"},
+		{"/osv/querybatch", `{"results":[{}]}`, "OSV querybatch: 1 results for 2 queries"},
+		{"/osv/querybatch", `{"results":[{},{},{"vulns":[{"id":"GHSA-1"}]}]}`, "OSV querybatch: 3 results for 2 queries"},
+		{"/osv/vulns/GHSA-1", `{}`, "the answer for GHSA-1 is no advisory"},
+		{"/epss", `{}`, "EPSS: the answer has no list of scores"},
+		{"/kev", `{}`, "KEV: the answer has no list of vulnerabilities"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == c.path {
+				fmt.Fprint(w, c.answer)
+				return
+			}
+			fmt.Fprint(w, good[r.URL.Path])
+		}))
+		old := []string{API, EPSSURL, KEVURL}
+		API, EPSSURL, KEVURL = srv.URL+"/osv", srv.URL+"/epss", srv.URL+"/kev"
+		_, err := NewMatcher(netx.New("", false)).Match(context.Background(), npmComponents("a", "b"))
+		if got := fmt.Sprint(err); err == nil && c.want != "" || err != nil && (c.want == "" || !strings.Contains(got, c.want)) {
+			t.Errorf("%s answers %s: error %v, want %q", c.path, c.answer, err, c.want)
+		}
+		srv.Close()
+		API, EPSSURL, KEVURL = old[0], old[1], old[2]
+	}
+}

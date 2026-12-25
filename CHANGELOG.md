@@ -17,6 +17,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
   `test-jar`; a project with only such dependencies passed. Now every type counts, as in Maven.
 - Maven: an artifact with a classifier no longer hides the version of the plain jar. Maven chooses the version of each on its own.
 - Maven: modules are read at any depth. Before, those below the eighth level were left out without a word.
+- An answer of OSV.dev, EPSS or CISA KEV without the data that was asked for (`{}`) counted as "no vulnerabilities". Now the result is
+  incomplete (exit code 2).
 - npm without a lockfile: a package that the project installs under another name (`"vite": "npm:rolldown-vite@7.3.1"`) is used for every
   dependency on that name if the version fits, as npm does it. Before, the graph had an additional package that npm does not install.
 
