@@ -1,7 +1,11 @@
 package vuln
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +17,7 @@ import (
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/npm"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/pypi"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
 )
 
 func TestAffectedBy(t *testing.T) {
@@ -315,5 +320,33 @@ func TestVEXStatementFields(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// The reason of incompleteness names the source that failed and only that one.
+func TestEnrichmentGapNamesTheSource(t *testing.T) {
+	kev := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/osv/querybatch":
+			io.WriteString(w, `{"results":[{"vulns":[{"id":"GHSA-1"}]}]}`)
+		case strings.HasPrefix(r.URL.Path, "/osv/vulns/"):
+			io.WriteString(w, `{"id":"GHSA-1","aliases":["CVE-2026-1"],"affected":[{"package":{"ecosystem":"npm","name":"x"},"versions":["1.0.0"]}]}`)
+		case r.URL.Path == "/kev" && kev:
+			io.WriteString(w, `{"vulnerabilities":[]}`)
+		default:
+			http.Error(w, "gone", http.StatusForbidden)
+		}
+	}))
+	defer srv.Close()
+	old := []string{API, EPSSURL, KEVURL}
+	API, EPSSURL, KEVURL = srv.URL+"/osv", srv.URL+"/epss", srv.URL+"/kev"
+	defer func() { API, EPSSURL, KEVURL = old[0], old[1], old[2] }()
+	for _, kev = range []bool{true, false} {
+		c := model.NewComponent(model.NPM, "", "x", "1.0.0")
+		_, err := NewMatcher(netx.New(t.TempDir(), false)).Match(context.Background(), []*model.Component{c})
+		if err == nil || !strings.Contains(err.Error(), "enrichment incomplete: EPSS: ") || strings.Contains(err.Error(), "KEV: ") == kev || strings.Contains(err.Error(), "nil") {
+			t.Errorf("KEV available %v: %v", kev, err)
+		}
 	}
 }

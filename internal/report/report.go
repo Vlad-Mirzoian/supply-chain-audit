@@ -614,6 +614,7 @@ func (r *Report) devMarkdown() string {
 // in which the summary lists them.
 var hashLabels = []struct{ status, label string }{
 	{integrity.HashMismatch, "differ from the registry"},
+	{integrity.HashPartly, "with some hashes that PyPI does not list"},
 	{integrity.HashUnavailable, "registry data unavailable"},
 	{integrity.HashOtherSource, "not from the public registry"},
 	{integrity.HashNoLockfile, "no hash in the lockfile"},

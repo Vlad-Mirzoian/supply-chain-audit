@@ -15,6 +15,7 @@ lists the change under `known_differences` of that run:
 - since ssca 1.5.0, a prerelease is compared with the version before it of any kind instead of the last stable one. 28 runs
   need a second supplement. In 27 of them only the ID of the data snapshot differs; in `a-prime/freeCodeCamp` the
   provenance regression of chromium-bidi, which the thesis calls probably benign, is no longer reported.
+- since ssca 1.5.0, `a/paperless-ngx` has one finding more: a lockfile hash of zensical that belongs to no file on PyPI.
 
 Since ssca 1.4.0 the risk score of some components is lower (signals about the publication of old releases expire, and
 advisories of low and medium severity do not add up to a critical score, see

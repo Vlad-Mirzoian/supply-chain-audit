@@ -355,7 +355,16 @@
     ],
     "incomplete": 5,
     "data_snapshot": "sha256:825e99c2c18fa3bd3674a8bd979e68a4"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "expected": {
+      "findings": 61
+     },
+     "reason": "one of the 8 lockfile hashes of zensical 0.0.65 belongs to no file on PyPI; until 1.4.0 one matching hash was enough and the others were not mentioned"
+    }
+   ]
   },
   {
    "run": "a/poetry",

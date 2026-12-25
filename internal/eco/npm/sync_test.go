@@ -527,3 +527,57 @@ func TestLockV1WithoutVersion(t *testing.T) {
 		t.Errorf("incomplete %q, want %q", g.Incomplete, want)
 	}
 }
+
+// A resolution for one parent ("a/x") replaces the dependency of this parent
+// only: b keeps the version of its own range, although both are in the lockfile.
+func TestYarnResolutionBelowParent(t *testing.T) {
+	lock := func(deps string) string {
+		return "# yarn lockfile v1\n\n" + `a@^1:
+  version "1.0.0"
+  dependencies:
+    x "^1.0.0"
+
+b@^1:
+  version "1.0.0"
+  dependencies:
+    x "^1.0.0"
+
+"x@^1.0.0":
+  version "1.9.0"
+
+` + deps + `:
+  version "2.0.0"
+`
+	}
+	for key, below := range map[string]string{"a/x": "2.0.0", "**/a/x": "2.0.0", "a@npm:1.0.0/x": "2.0.0", "a@3.0.0/x": "1.9.0", "aa/x": "1.9.0", "z/a/x": "1.9.0"} {
+		g, err := project(t, map[string]string{"yarn.lock": lock("x@2.0.0"),
+			"package.json": `{"name":"app","version":"1.0.0","dependencies":{"a":"^1","b":"^1","x":"2.0.0"},"resolutions":{"` + key + `":"2.0.0"}}`}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for from, es := range g.Out {
+			for _, e := range es {
+				if v, ok := strings.CutPrefix(e.To, "pkg:npm/x@"); ok {
+					got[from] = v
+				}
+			}
+		}
+		if got["pkg:npm/a@1.0.0"] != below || got["pkg:npm/b@1.0.0"] != "1.9.0" {
+			t.Errorf("resolution %q: a gets x %s (want %s), b gets x %s (want 1.9.0)", key, got["pkg:npm/a@1.0.0"], below, got["pkg:npm/b@1.0.0"])
+		}
+		if len(g.Incomplete) > 0 {
+			t.Errorf("resolution %q: %v", key, g.Incomplete)
+		}
+	}
+}
+
+// An alias is the package behind it, with and without a range.
+func TestUnalias(t *testing.T) {
+	for in, want := range map[string]string{"^1.0.0": "x ^1.0.0", "npm:string-width@^4.2.0": "string-width ^4.2.0", "npm:@scope/real@~2": "@scope/real ~2",
+		"npm:@scope/real": "@scope/real *", "npm:real": "real *"} {
+		if name, rng := unalias("x", in); name+" "+rng != want {
+			t.Errorf("%s: %s %s, want %s", in, name, rng, want)
+		}
+	}
+}

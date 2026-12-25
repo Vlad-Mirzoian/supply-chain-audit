@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -470,5 +471,39 @@ func TestNPMProvenanceGitLab(t *testing.T) {
 	}
 	if rules, _ := check(project, nil, []string{"https://builder.example/"}); strings.Join(rules, ",") != "untrusted-builder" {
 		t.Errorf("builder list without GitLab: rules %v; want untrusted-builder", rules)
+	}
+}
+
+// One hash of a lockfile entry that PyPI does not have is reported, because an
+// installer would accept that file too. It is no integrity violation: files of
+// a release can be deleted later. A file whose name hides its version counts
+// as known.
+func TestPyPIHashesUnknown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"name": "demo", "files": []map[string]any{
+			{"filename": "demo-1.0-py3-none-any.whl", "hashes": map[string]string{"sha256": "aa11"}},
+			{"filename": "demo-1.0.tar.gz", "hashes": map[string]string{"sha256": "aa22"}},
+			{"filename": "demo_old_name.exe", "hashes": map[string]string{"sha256": "aa33"}}}})
+	}))
+	defer srv.Close()
+	old := pypi.Index
+	pypi.Index = srv.URL
+	defer func() { pypi.Index = old }()
+	v := &Verifier{Net: netx.New(t.TempDir(), false)}
+	for in, want := range map[string]string{
+		"sha256:aa11 sha256:AA22 sha256:aa33": HashVerified + " ",
+		"sha256:bb11 sha256:aa11 sha256:bb22": HashPartly + " signal unknown-hash 2 of 3 hashes, the first is sha256:bb11",
+		"sha256:bb11 sha256:bb22":             HashMismatch + " integrity hash-mismatch 2 lockfile hashes, 2 published files",
+	} {
+		c := model.NewComponent(model.PyPI, "", "demo", "1.0")
+		c.Integrity = strings.Fields(in)
+		fs, _, h := v.checkOne(context.Background(), c)
+		got := h.Status + " "
+		for _, f := range fs {
+			got += fmt.Sprintf("%s %s %s", f.Kind, f.Rule, f.Detail)
+		}
+		if got, _, _ = strings.Cut(got, ";"); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
 	}
 }

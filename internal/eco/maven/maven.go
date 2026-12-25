@@ -154,6 +154,14 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		}
 	}
 	walk(rootPOM, 0)
+	// the modules are known before the first effective model is built: a parent
+	// POM may import a BOM that is itself a module (Maven takes it from the
+	// project as well)
+	for _, m := range modules {
+		if err := repo.addLocal(ctx, m); err != nil {
+			return nil, err
+		}
+	}
 	effs := make([]*Effective, len(modules))
 	reactor := map[string]bool{}
 	for i, m := range modules {
@@ -163,9 +171,6 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		}
 		effs[i] = e
 		reactor[e.GroupID+":"+e.ArtifactID] = true
-		repo.mu.Lock()
-		repo.local[gav(e.GroupID, e.ArtifactID, e.Version)] = m
-		repo.mu.Unlock()
 	}
 	// the declared repositories are searched after Maven Central (Maven
 	// itself searches them first: M3 reports them); plain HTTP is not used

@@ -568,3 +568,42 @@ func TestShippedTemplatesAreClean(t *testing.T) {
 		t.Errorf("%s:%d %s: %s", f.File, f.Line, f.Rule, f.Title)
 	}
 }
+
+// "$/path" names an action or a reusable workflow of the same repository like
+// "./path" (GitHub.com since July 2026): it has no version to pin, and the
+// action is audited in the context of the workflow that uses it.
+func TestSelfRepositoryReferences(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		".github/workflows/prt.yml": `on: pull_request_target
+permissions: {}
+jobs:
+  b:
+    steps:
+      - uses: $/.github/actions/pr/
+      - uses: $/tools/missing
+  c:
+    uses: $/.github/workflows/other.yml
+  d:
+    steps:
+      - uses: other/action
+`,
+		".github/actions/pr/action.yml": `runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+`,
+	})
+	fs, _, problems := Audit(dir)
+	if len(problems) != 1 || !strings.Contains(problems[0], "prt.yml:7: local action $/tools/missing has no action.yml") {
+		t.Errorf("problems %v", problems)
+	}
+	got := ruleSet(fs)
+	expect(t, got, []string{".github/actions/pr/action.yml:untrusted-checkout:6", ".github/workflows/prt.yml:unpinned-action:12"}, nil)
+	for _, line := range []string{"6", "7", "9"} {
+		if got[".github/workflows/prt.yml:unpinned-action:"+line] > 0 {
+			t.Errorf("line %s: a reference to the same repository reported as unpinned", line)
+		}
+	}
+}

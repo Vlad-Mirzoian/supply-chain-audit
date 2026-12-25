@@ -69,7 +69,8 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			deps = append(deps, resolve.Dep{Name: n, Range: mm[n], Scope: s})
+			name, rng := unalias(n, mm[n])
+			deps = append(deps, resolve.Dep{Name: name, Range: rng, Scope: s})
 		}
 	}
 	add(m.Dependencies, model.ScopeRuntime)
@@ -305,6 +306,20 @@ type source struct {
 	reg *RegistryClient
 }
 
+// unalias returns the package and the range that a dependency installs: for an
+// alias ("string-width-cjs": "npm:string-width@^4.2.0") those of the real
+// package, otherwise its own.
+func unalias(name, rng string) (string, string) {
+	real, ok := strings.CutPrefix(strings.TrimSpace(rng), "npm:")
+	if !ok {
+		return name, rng
+	}
+	if at := strings.LastIndex(real, "@"); at > 0 { // 0: the scope of "@scope/name"
+		return real[:at], real[at+1:]
+	}
+	return real, "*"
+}
+
 func (s *source) Rule() resolve.Rule { return resolve.NPMDedupe }
 func (s *source) Normalise(n string) string {
 	return n
@@ -342,7 +357,8 @@ func (s *source) Deps(ctx context.Context, name, version string, _ []string) ([]
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			out = append(out, resolve.Dep{Name: n, Range: m[n], Scope: sc, Optional: opt})
+			name, rng := unalias(n, m[n])
+			out = append(out, resolve.Dep{Name: name, Range: rng, Scope: sc, Optional: opt})
 		}
 	}
 	add(d.Dependencies, model.ScopeRuntime, false)

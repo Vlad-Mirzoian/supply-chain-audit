@@ -400,11 +400,17 @@ optional dependencies may be missing.
 **Lockfile hashes.** Every lockfile hash is compared with the registry for each
 algorithm both record (npm: sha512 with `dist.integrity`, sha1 with
 `dist.shasum`; PyPI: sha256). Each component records the outcome in
-`hash_check` (`verified`, `mismatch`, `no-lockfile-hash`, `other-source`,
+`hash_check` (`verified`, `partly-verified`, `mismatch`, `no-lockfile-hash`, `other-source`,
 `no-registry-hash`, `not-on-registry`, `unavailable`), which rules can read as
 `component.hash_check`; `report.json` counts the outcomes and the summary
 states how many hashes were verified. Registry data that cannot be fetched
 makes the analysis incomplete.
+
+A PyPI lockfile entry has the hashes of several files, and an installer accepts
+a file with any of them. If some match and others belong to no file on PyPI, the
+finding `SSCA-HASH-UNKNOWN` (medium) names the component. It blocks nothing,
+because maintainers delete broken files of a release and lockfiles keep their
+hashes; compare the entry with a freshly written lockfile.
 
 **Package sources.** An npm package that the lockfile downloads from anywhere
 but the public registry (another host, git, a local path) is an integrity
@@ -564,7 +570,7 @@ npm the downloads and maintainer checks follow). The dismissal is counted
 ## CI audit
 
 `ci-audit` (and `scan`) audits the workflows of `.github/workflows`, the local
-actions they use (`uses: ./path`, also through another local action; composite
+actions they use (`uses: ./path` or `uses: $/path`, also through another local action; composite
 steps get the same checks as workflow steps, in the context of the workflows
 that use them; container actions get the image check), the other `action.yml`
 files of `.github` and of the repository root, and `.gitlab-ci.yml`. Every
