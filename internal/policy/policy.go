@@ -5,6 +5,7 @@ package policy
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -499,6 +500,8 @@ type Violation struct {
 	Action    string `json:"action"`
 	Component string `json:"component,omitempty"`
 	Finding   string `json:"finding,omitempty"`
+	File      string `json:"file,omitempty"` // of a finding in a file, not in a component
+	Line      int    `json:"line,omitempty"`
 	Message   string `json:"message"`
 	Excepted  string `json:"excepted,omitempty"`
 	// Baseline marks a violation of a baseline rule that the policy file
@@ -570,9 +573,9 @@ func (p *Policy) Evaluate(sub Subject) Decision {
 	}
 	// record files a triggered rule; it reports whether the result is
 	// settled (a violation or an exception)
-	record := func(r *Rule, comp, finding, msg string, baseline bool) bool {
-		v := Violation{Rule: r.ID, Action: r.Action, Component: comp, Finding: finding, Message: msg, Baseline: baseline}
-		if ex := p.exception(comp, finding, r.ID, now); ex != "" {
+	record := func(r *Rule, v Violation) bool {
+		v.Rule, v.Action = r.ID, r.Action
+		if ex := p.exception(v.Component, v.Finding, r.ID, now); ex != "" {
 			v.Excepted = ex
 			d.Excepted = append(d.Excepted, v)
 			return true
@@ -610,12 +613,16 @@ func (p *Policy) Evaluate(sub Subject) Decision {
 			env["ci"] = map[string]any{"rule": f.Rule, "action_ref_type": ref, "file": f.File}
 			has["ci"], has[actionRef] = true, ref != ""
 		}
+		v := Violation{Component: f.Component, Finding: f.ID, Message: f.Title}
+		if f.Component == "" {
+			v.File, v.Line = f.File, f.Line
+		}
 		settled := false
 		for _, r := range p.Rules {
 			if !covers(r.roots, has) || onlyComponent(r.roots) {
 				continue
 			}
-			if run(r, env, f.ID) && record(r, f.Component, f.ID, f.Title, false) {
+			if run(r, env, f.ID) && record(r, v) {
 				settled = true
 			}
 		}
@@ -624,7 +631,8 @@ func (p *Policy) Evaluate(sub Subject) Decision {
 				continue
 			}
 			if run(r, env, f.ID) {
-				settled = record(r, f.Component, f.ID, f.Title, true)
+				v.Baseline = true
+				settled = record(r, v)
 			}
 		}
 	}
@@ -638,14 +646,14 @@ func (p *Policy) Evaluate(sub Subject) Decision {
 				continue
 			}
 			if run(r, env, c.PURL) {
-				record(r, c.PURL, "", signalMessage(r, s), false)
+				record(r, Violation{Component: c.PURL, Message: signalMessage(r, s)})
 			}
 		}
 		if s != nil {
 			if p.Thresholds.FailOnBand != "" && model.SeverityRank(s.Band) >= model.SeverityRank(p.Thresholds.FailOnBand) {
-				record(&Rule{ID: "band-" + p.Thresholds.FailOnBand, Action: "fail"}, c.PURL, "", fmt.Sprintf("CRS %.1f (%s)", s.CRS, s.Band), false)
+				record(&Rule{ID: "band-" + p.Thresholds.FailOnBand, Action: "fail"}, Violation{Component: c.PURL, Message: fmt.Sprintf("CRS %.1f (%s)", s.CRS, s.Band)})
 			} else if p.Thresholds.WarnOnBand != "" && model.SeverityRank(s.Band) >= model.SeverityRank(p.Thresholds.WarnOnBand) {
-				record(&Rule{ID: "band-" + p.Thresholds.WarnOnBand, Action: "warn"}, c.PURL, "", fmt.Sprintf("CRS %.1f (%s)", s.CRS, s.Band), false)
+				record(&Rule{ID: "band-" + p.Thresholds.WarnOnBand, Action: "warn"}, Violation{Component: c.PURL, Message: fmt.Sprintf("CRS %.1f (%s)", s.CRS, s.Band)})
 			}
 		}
 	}
@@ -663,11 +671,9 @@ func (p *Policy) Evaluate(sub Subject) Decision {
 			Message: fmt.Sprintf("exception for %s expired on %s (%s)", what, e.Expires, e.Reason)})
 	}
 	sortV := func(v []Violation) {
-		sort.Slice(v, func(i, j int) bool {
-			if v[i].Rule != v[j].Rule {
-				return v[i].Rule < v[j].Rule
-			}
-			return v[i].Component+v[i].Finding < v[j].Component+v[j].Finding
+		slices.SortStableFunc(v, func(a, b Violation) int {
+			return cmp.Or(cmp.Compare(a.Rule, b.Rule), cmp.Compare(a.Component+a.Finding, b.Component+b.Finding),
+				cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
 		})
 	}
 	sortV(d.Violations)

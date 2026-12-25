@@ -82,12 +82,17 @@ Policy: built-in default policy (the project has no .ssca/policy.yaml).
 
 ### Policy violations (build blocked)
 
-| Rule | Component | Finding | Message |
+| Rule | Component / file | Finding | Message |
 |---|---|---|---|
 | band-critical | `pkg:pypi/django@4.2` |  | CRS 100.0 (critical) |
 | critical-reachable-cve | `pkg:pypi/django@4.2` | GHSA-frmv-pr5f-9mcr | Django vulnerable to SQL injection … |
 …
 ```
+
+A repository with several projects (a front end, services, tools) is audited in
+one run; every project gets its own report and the worst verdict counts:
+
+    ssca scan --recursive --out ssca-out path/to/repository
 
 Other commands:
 
@@ -112,7 +117,7 @@ Other commands:
 | `cache` / `cache seal` | inspect or freeze the data snapshot |
 | `version` | print the version (also `--version`) |
 
-Main `scan` flags: `--out`, `--policy`, `--vex`, `--offline`, `--now`,
+Main `scan` flags: `--recursive`, `--out`, `--policy`, `--vex`, `--offline`, `--now`,
 `--include-dev`, `--runtime-only`, `--reachability`. Every command prints its
 flags with `-h` (or `ssca help COMMAND`); all details are in
 [docs/USAGE.md](docs/USAGE.md).
@@ -144,11 +149,12 @@ thresholds:
 coverage_ignore: [examples]     # lockfiles in this folder need no scan
 ```
 
-A scan covers one directory. Lockfiles in other folders and those of package
-managers that ssca does not read (Cargo, Composer, Go, …) are listed in the
-report, and the verdict is `INCOMPLETE` instead of `PASS` until they are scanned
-on their own and named in `coverage_ignore`, or the policy sets
-`uncovered_lockfiles: warn`.
+A scan covers one directory, with `--recursive` every project below it as well.
+Lockfiles that were not read, for example those of package managers that ssca
+does not support (Cargo, Composer, Go, …), are listed in the report, and the
+verdict is `INCOMPLETE` instead of `PASS` until the policy names them in
+`coverage_ignore` or sets `uncovered_lockfiles: warn`. `--recursive` does not
+scan projects that `coverage_ignore` names.
 
 Without `extends` the file replaces the built-in policy and lists every rule
 that applies:
@@ -184,8 +190,31 @@ apply and cannot be removed by a policy file. See
 
 ## Use in CI
 
-Ready templates for GitHub Actions and GitLab CI are in [docs/ci](docs/ci).
-They pin every action and image, verify the ssca binary against its checksum,
+On GitHub the repository is an action. This workflow audits every project of the
+repository, shows the summary in the job, keeps the reports as an artifact and
+fails if the policy is violated or the analysis is incomplete:
+
+```yaml
+name: supply-chain
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Vlad-Mirzoian/supply-chain-audit@v1.5.0
+```
+
+Pin the action to the commit of the release instead of the tag: the checksums of
+the program are part of the action, so the commit fixes the program too. To try
+the audit without blocking anything, add `continue-on-error: true` to the step.
+All inputs, among them the upload to code scanning, are in
+[docs/USAGE.md](docs/USAGE.md#github-action).
+
+Templates without the action, for GitHub Actions and GitLab CI, are in
+[docs/ci](docs/ci). They pin every action and image, verify the ssca binary against its checksum,
 keep the data snapshot in the CI cache and keep the reports (on GitHub the
 SARIF report goes to code scanning); `ssca ci-audit` finds nothing in them.
 `ssca verify-artifact --repo` checks a release signed by a GitHub workflow or

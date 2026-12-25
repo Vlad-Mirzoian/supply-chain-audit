@@ -2,7 +2,8 @@
  "description": "Expected results of every stored ssca run of the thesis, Section 4. Run each command in cwd with SSCA_CACHE pointing at the extracted snapshot; reproduce/check.py compares a report.json with the entry. known_differences lists the changes that a later version of ssca makes on purpose.",
  "snapshots_sha256": {
   "ssca-snapshot-2026-11-25.tar.gz": "cb643ef42ed3ca03407ab7aa86060342a6243a1548ab2ff968aa1ac5f25978e9",
-  "ssca-snapshot-2026-11-25-maven.tar.gz": "91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c"
+  "ssca-snapshot-2026-11-25-maven.tar.gz": "91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c",
+  "ssca-snapshot-2026-11-25-prerelease.tar.gz": "a11ae210b82e85dbd258ebe452edc118d58f09149210520e8104c26117ef9a6d"
  },
  "runs": [
   {
@@ -37,7 +38,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:306d5a2d344305db3b4b053a690c2e89"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:7bb046bc4ac3299bbf2b22537f18519a"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a/WebGoat",
@@ -78,6 +89,14 @@
       "data_snapshot": "sha256:b8d208419cdc94fa61115ede90ff74c5"
      },
      "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    },
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:db306d6e2baafbf4c42431a8a57bd88f"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
     }
    ]
   },
@@ -109,7 +128,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:cc17b605d91f5a0a10ba5d7146850a0b"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:4a1492264d139cf9aae3b39781cc93dd"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a/dependency-track",
@@ -145,6 +174,14 @@
       "data_snapshot": "sha256:a29105c0bc08871c628f681d3c8fd2d0"
      },
      "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    },
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:ee34ec9b9de5c10e123506d4239a50cf"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
     }
    ]
   },
@@ -178,7 +215,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:e489e9f679c0fb4d95ba7ea5f17afa70"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:6423dd1ad95134c3f6a433537b67548f"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a/mitmproxy",
@@ -239,7 +286,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:5175771baf85977efefe0bff32d2f524"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:d2a5d8eb51b01591789acf48abee2445"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a/netbox",
@@ -298,7 +355,16 @@
     ],
     "incomplete": 5,
     "data_snapshot": "sha256:825e99c2c18fa3bd3674a8bd979e68a4"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "expected": {
+      "findings": 61
+     },
+     "reason": "one of the 8 lockfile hashes of zensical 0.0.65 belongs to no file on PyPI; until 1.4.0 one matching hash was enough and the others were not mentioned"
+    }
+   ]
   },
   {
    "run": "a/poetry",
@@ -414,7 +480,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:db2f740ea909e9842e040ab3d5b0f688"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:8038e415188c723cc343e15cee96eb3f"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a/spring-petclinic",
@@ -484,7 +560,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:e66a178c0602ce3cccd3da6d414bd9cc"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:5caf4dd711dcfa2f259283f2788dabef"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a/vscode",
@@ -514,7 +600,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:f79fb671c71c3c3046177aab07634809"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:e51e3a2faa3364317c07dc0cbda49423"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/NodeGoat",
@@ -590,6 +686,14 @@
       "data_snapshot": "sha256:7227a313b72350814bcffeb8cb445822"
      },
      "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    },
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:94b8093589aa45c86ffa36b7947a6bbb"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
     }
    ]
   },
@@ -622,7 +726,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:0ecccd3986c5cf485f3f1288737305a2"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:7ba9ee1fdea460d366075216911043a8"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/dependency-track",
@@ -659,6 +773,14 @@
       "data_snapshot": "sha256:c5faeff0b61c57ffa3944c859281c4c4"
      },
      "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    },
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:eb7fc786a8f82b32e0eb3a4dfc5c5ceb"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
     }
    ]
   },
@@ -755,7 +877,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:1d7a8ea492f63489908683bcc3e402b5"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:93e223f942e1f93883d51d5a2018091f"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/netbox",
@@ -1008,7 +1140,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:dfb438d9d62040899cd4b99cf7418120"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:2aa641b26e83fde883e110090418603c"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/vscode",
@@ -1039,7 +1181,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:572b93d24d5b14e8095e53bdd97ef301"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:f9c8a7d91f8fa417169a2e1eeed2d4cc"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "b/NodeGoat",
@@ -1073,7 +1225,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:306d5a2d344305db3b4b053a690c2e89"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:7bb046bc4ac3299bbf2b22537f18519a"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "b/dvpwa",
@@ -1147,6 +1309,14 @@
       "data_snapshot": "sha256:d5344e12025c45fa114e385d628a3c83"
      },
      "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    },
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:29f7a91c5b372d1cab799bd79d90d0a8"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
     }
    ]
   },
@@ -1627,7 +1797,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:336b6aa1c5de3df5a16677aa5e4a4ec2"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:0f7f2bbc760b2678d951f644adc40c21"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "pipfile/sales-lead-qualifier",
@@ -1683,7 +1863,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:d42f701efe3918d6b8edafe89bafab98"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:6d6e2bccb421794eab1d21d039377829"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a-prime/awesome-python",
@@ -1738,7 +1928,21 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:8970075cf098b37acc89dae4865b747e"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "findings": 115,
+      "violations": [
+       "band-critical"
+      ],
+      "data_snapshot": "sha256:24dc5a57a22b10aac9215c76164d357d"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses; chromium-bidi 157.0.8090-0, published by the same account as the versions before it, no longer counts as a provenance regression"
+    }
+   ]
   },
   {
    "run": "a-prime/hermes-agent",
@@ -1831,6 +2035,14 @@
       "data_snapshot": "sha256:7cd6bfa6d909a212cb568008982474e8"
      },
      "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    },
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:4d299ff9592146e8c8186c1be058fe45"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
     }
    ]
   },
@@ -1875,6 +2087,14 @@
       "data_snapshot": "sha256:9b0d2f1aceebd893e695ab7db48ac288"
      },
      "reason": "the dependencies of each Maven release are compared with those of its previous version, so the run also reads the supplement of the snapshot and its data snapshot ID covers more responses"
+    },
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:07876e65661c6e9262a77a61bf39aceb"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
     }
    ]
   },
@@ -1933,7 +2153,17 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:2789e970d7cb38d497ed915f05a615d8"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:c99766b360b5d2c40db00b4b23d96f26"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "a-prime/storybook",
@@ -1965,7 +2195,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:25cb68267f2f938bb002972c8eb1504f"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:9e81405cbc94ae08269609e2f871ba60"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "c1/mal-npm",
@@ -2030,7 +2270,17 @@
     ],
     "incomplete": 98,
     "data_snapshot": "sha256:cabb01ae010a59fc3edfd0a844baf069"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:94cda465a7412de2dad14ea575f834d9"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "c1/mal-npm-dev-runtime-only",
@@ -2182,7 +2432,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:0c44a8564c20dd747efa81fe5de3ed8b"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:7d74c5dc0f6396a94b5684cf65061971"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "timing/novu",
@@ -2215,7 +2475,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:4dddeab16355d819db081c99e7117d09"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:08d89f17526351a5515d924becade379"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "reach/NodeGoat",
@@ -2285,7 +2555,17 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:acdcddb3466a86dd98b9c717e516e951"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.5.0",
+     "supplement": "ssca-snapshot-2026-11-25-prerelease.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:88e6c2dd58da4cb357e2068245c7610f"
+     },
+     "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    }
+   ]
   },
   {
    "run": "reach/NodeGoat_vex",

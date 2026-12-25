@@ -67,6 +67,7 @@ decision. Writes its reports to `--out` (default `ssca-out`).
 
 | Flag | Meaning |
 |---|---|
+| `--recursive` | scan every project in the directory and its folders, see [Several projects](#several-projects-in-one-repository) |
 | `--out DIR` | output directory for reports and the evidence bundle |
 | `--policy FILE` | policy file; `builtin` forces the built-in policy |
 | `--vex FILE` | VEX document (OpenVEX or CycloneDX), repeatable |
@@ -306,9 +307,39 @@ after the directory (`pkg:generic/NAME`, with the version that all manifests
 state if they agree), not the package of one of its ecosystems.
 `--resolve` ignores lockfiles and resolves versions from the manifests.
 
+### Several projects in one repository
+
+`ssca scan --recursive DIR` scans every project in the directory and its folders
+on its own, as `ssca scan FOLDER` would, and ends with the worst verdict: `FAIL`
+if one project has a violation, else `INCOMPLETE` if one could not be analysed
+completely, else `PASS`.
+
+- **What is a project.** A folder with one of the project files in the table
+  above. A workspace member (npm, yarn, pnpm, uv) or a Maven module whose
+  dependencies are already in the graph of another project is not scanned again,
+  unless it has a lockfile or a `requirements.txt` of its own. Folders with
+  a manifest without dependencies are counted, not scanned.
+- **The repository itself** is always the first project (`.`), even without
+  dependencies: the CI configuration is audited there, once, and there the
+  report lists the lockfiles that no project reads (see [Coverage](#coverage)).
+- **Policy.** One policy applies to all projects: `--policy` or
+  `.ssca/policy.yaml` of `DIR`. A policy file in a folder below it is not
+  applied, and the summary says so. Projects whose lockfile (without one, whose
+  manifest) `coverage_ignore` names are not scanned; the summary counts them.
+- A project that cannot be loaded makes the verdict `INCOMPLETE` and does not
+  stop the scan of the others.
+- A `package.json` without a lockfile is resolved from the registry and is always
+  an incomplete analysis. Examples and test data are best left out:
+  `coverage_ignore: [examples, tests]`.
+
+The output is described under
+[Output files](#output-files-and-reproducibility). `graph` and `sbom` read one
+directory.
+
 ### Coverage
 
-A scan reads the project files of one directory. It also looks through the
+A scan reads the project files of one directory or, with `--recursive`, of all
+projects below it. It also looks through the
 folders below it for lockfiles that it does not read: those of other projects in
 the repository (`api/uv.lock` next to a front end) and those of package managers
 that ssca does not support (Bun, Deno, PDM, pixi, Gradle, Cargo, Composer, Go,
@@ -328,9 +359,9 @@ one for the whole repository.
 
 Folders with installed packages, build output and caches are not searched
 (`node_modules`, `vendor`, `dist`, `build`, `target`, `coverage`, `.venv`,
-`.tox`, `.cache` and similar). Only lockfiles are looked for: a
-`requirements.txt` or a `pom.xml` in another folder is not reported. `graph` and
-`sbom` do not make this check.
+`.tox`, `.cache` and similar). Only lockfiles are looked for: without
+`--recursive` a `requirements.txt` or a `pom.xml` in another folder is not
+reported. `graph` and `sbom` do not make this check.
 
 ### Lockfiles that are out of sync
 
@@ -369,11 +400,17 @@ optional dependencies may be missing.
 **Lockfile hashes.** Every lockfile hash is compared with the registry for each
 algorithm both record (npm: sha512 with `dist.integrity`, sha1 with
 `dist.shasum`; PyPI: sha256). Each component records the outcome in
-`hash_check` (`verified`, `mismatch`, `no-lockfile-hash`, `other-source`,
+`hash_check` (`verified`, `partly-verified`, `mismatch`, `no-lockfile-hash`, `other-source`,
 `no-registry-hash`, `not-on-registry`, `unavailable`), which rules can read as
 `component.hash_check`; `report.json` counts the outcomes and the summary
 states how many hashes were verified. Registry data that cannot be fetched
 makes the analysis incomplete.
+
+A PyPI lockfile entry has the hashes of several files, and an installer accepts
+a file with any of them. If some match and others belong to no file on PyPI, the
+finding `SSCA-HASH-UNKNOWN` (medium) names the component. It blocks nothing,
+because maintainers delete broken files of a release and lockfiles keep their
+hashes; compare the entry with a freshly written lockfile.
 
 **Package sources.** An npm package that the lockfile downloads from anywhere
 but the public registry (another host, git, a local path) is an integrity
@@ -484,6 +521,11 @@ makes the analysis incomplete, with one reason per source, and
 history and the previous version come from the npm registry or the PyPI Simple
 API.
 
+The *previous version* is the highest lower version that was published before the
+release. A stable release is compared with stable ones only. A prerelease, or
+a version with another suffix (`157.0.8090-0`, `33.0.0-jre`), is compared with
+versions of any kind, because some packages publish nothing else.
+
 A *young new dependency* is one that the previous version of the package did not
 have and that was first published less than `cooldown_days` (default 7) before the
 release that adds it. For Maven the compile and runtime dependencies that are not
@@ -528,7 +570,7 @@ npm the downloads and maintainer checks follow). The dismissal is counted
 ## CI audit
 
 `ci-audit` (and `scan`) audits the workflows of `.github/workflows`, the local
-actions they use (`uses: ./path`, also through another local action; composite
+actions they use (`uses: ./path` or `uses: $/path`, also through another local action; composite
 steps get the same checks as workflow steps, in the context of the workflows
 that use them; container actions get the image check), the other `action.yml`
 files of `.github` and of the repository root, and `.gitlab-ci.yml`. Every
@@ -573,6 +615,38 @@ Checks of GitLab CI (`.gitlab-ci.yml`; files that it includes are not read):
 
 A local action without `action.yml` in the repository and a workflow file that
 cannot be read or parsed make the analysis incomplete.
+
+### GitHub action
+
+    - uses: Vlad-Mirzoian/supply-chain-audit@v1.5.0
+
+runs `ssca scan --recursive` on the checked-out repository, writes the summary to
+the job and ends with the exit code of the scan. It runs on Linux (x64, arm64),
+macOS and Windows (x64) and needs only `permissions: contents: read`.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | `.` | directory to audit |
+| `recursive` | `true` | `false`: the directory alone, without the projects below it |
+| `policy` | | policy file or `builtin`; without it `.ssca/policy.yaml` applies if it exists |
+| `args` | | more flags of `ssca scan`, separated by spaces: `--include-dev --reachability` |
+| `upload-sarif` | `false` | show the findings in code scanning; the job needs `security-events: write`, and `path` has to be the root of the repository, because the paths of the findings are relative to it |
+| `artifact` | `ssca-report` | name of the artifact with the reports and SBOMs, empty for none; two uses in one workflow need two names |
+| `cache` | `true` | keep the downloaded registry and advisory data between the runs; ssca refreshes it after a day |
+| `binary` | | an ssca program to use instead of the release, for runners without access to github.com releases |
+
+The outputs are `verdict` (`PASS`, `FAIL`, `INCOMPLETE` or `ERROR`), `exit-code` and
+`report`, the directory with the reports. Later steps of the job can call `ssca`.
+
+The version of the action decides the version of ssca. The action downloads the
+program from the release and compares it with the SHA-256 in `action/SHA256SUMS`,
+a file of the action and not of the release: a workflow that pins the action to a
+full commit hash runs exactly one program, whatever happens to the release. The
+commit of a release is printed by
+
+    git ls-remote https://github.com/Vlad-Mirzoian/supply-chain-audit 'v1.5.0^{}'
+
+### Templates
 
 The templates in [`docs/ci`](ci) (GitHub Actions and GitLab CI) follow these
 rules: every action and image is pinned, the ssca binary is checked against its
@@ -691,12 +765,23 @@ online runs refresh the cache and ignore the seal.
 
 | File | Content |
 |---|---|
-| `summary.md` | the printed summary: decision, bands, lockfiles that are not covered, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; long tables are cut |
+| `summary.md` | the printed summary: decision, bands, lockfiles that are not covered, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; entries that differ only in the component or file are one row, which names three of them, and long tables are cut |
 | `report.json` | full machine-readable report: components, findings, scores, fixed versions, decision |
-| `report.html` | standalone HTML page: the sections of the summary in the same order without the cuts, then the 40 highest scores with their parts, all findings and the notes |
+| `report.html` | standalone HTML page: the sections of the summary in the same order without the cuts (the components or files that a row does not name unfold in it), then the 40 highest scores with their parts, all findings and the notes |
 | `findings.sarif` | findings for GitHub code scanning |
 | `sbom.cdx.json`, `sbom.spdx.json` | CycloneDX 1.6 and SPDX 2.3 SBOMs |
 | `manifest.json` | evidence bundle: SHA-256 of every output, tool version, policy, data snapshot ID |
+
+`scan --recursive --out DIR` writes the overview of the repository to `DIR` and
+the files above for every project to `DIR/projects/FOLDER`, laid out like the
+repository (`DIR/projects` itself holds those of the root):
+
+| File | Content |
+|---|---|
+| `summary.md`, `report.html` | the overall verdict, a table of the projects, the violations of all projects, lockfiles that are not covered, reasons of incompleteness |
+| `repository.json` | the same as data: verdict, exit code and the projects with their verdicts and the folders of their reports |
+| `findings.sarif` | the findings of all projects in one run, with paths relative to the repository |
+| `manifest.json` | SHA-256 of the files above and of the `manifest.json` of every project |
 
 **Fixed versions.** For every component with reported advisories the reports
 name the version in which they are fixed and the direct dependency that brings
@@ -717,8 +802,8 @@ it. Every component is looked at on its own, so modules of one product can
 have different versions in the table; update them together. In `vuln.fixed` a
 finding lists all fixed versions of the package, one per release line.
 
-Each scan removes the outputs of an earlier run from `--out` before writing the
-new ones, so `manifest.json` covers every ssca file in the directory. With
+Each scan removes the outputs of an earlier run from `--out` (and from its folder
+`projects`) before writing the new ones, so `manifest.json` covers every ssca file in the directory. With
 `--now` the manifest, the generated VEX document and `report.json`
 (`evaluated_at`) carry that time, and two
 runs over the same data snapshot give the same findings, scores, worst paths

@@ -74,6 +74,7 @@ func Resolve(ctx context.Context, src Source, root *model.Component, deps []Dep,
 	constraints := map[string][]string{} // PyPI: all ranges seen for a name
 	var g *model.Graph
 	pf := newPrefetcher(ctx, src)
+	defer pf.wg.Wait()
 	for round := 1; ; round++ {
 		g = model.NewGraph(root)
 		changed := false
@@ -311,13 +312,16 @@ func appendUnique(xs []string, x string) []string {
 }
 
 // prefetcher issues metadata requests ahead of the traversal so that the
-// network latency of the N registry requests overlaps.
+// network latency of the N registry requests overlaps. Resolve waits for all of
+// them, also for those that it did not need: a request that is still running
+// writes to the cache and belongs to the data snapshot of the run.
 type prefetcher struct {
 	ctx context.Context
 	src Source
 	mu  sync.Mutex
 	vs  map[string]*vres
 	sem chan struct{}
+	wg  sync.WaitGroup
 }
 
 type vres struct {
@@ -351,11 +355,11 @@ func (p *prefetcher) hint(name, rng string) {
 	if _, ok := p.src.Pinned(rng); ok && p.src.Rule() == MavenNearest {
 		return
 	}
-	go func() {
+	p.wg.Go(func() {
 		p.sem <- struct{}{}
 		defer func() { <-p.sem }()
 		_, _ = p.versions(name)
-	}()
+	})
 }
 
 func (p *prefetcher) deps(name, v string, extras []string) ([]Dep, error) {

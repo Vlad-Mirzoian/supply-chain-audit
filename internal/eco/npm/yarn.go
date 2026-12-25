@@ -110,12 +110,15 @@ func parseYarnLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 	l.index(entries)
 	for _, wm := range m.members {
 		l.members[wm.Name] = true
+		if wm.dir != "" && wm.dir != "." {
+			l.g.Covers = append(l.g.Covers, wm.dir)
+		}
 	}
 	for _, wm := range append([]*manifest{m}, m.members...) {
-		l.addDirect(wm.Dependencies, model.ScopeRuntime)
-		l.addDirect(wm.OptionalDependencies, model.ScopeOptional)
+		l.addDirect(wm.Name, wm.Dependencies, model.ScopeRuntime)
+		l.addDirect(wm.Name, wm.OptionalDependencies, model.ScopeOptional)
 		if includeDev {
-			l.addDirect(wm.DevDependencies, model.ScopeDev)
+			l.addDirect(wm.Name, wm.DevDependencies, model.ScopeDev)
 		}
 	}
 	l.walk()
@@ -150,9 +153,9 @@ func (l *yarnLock) index(entries []*yarnEntry) {
 }
 
 // addDirect adds the dependencies of the project or of a workspace member.
-func (l *yarnLock) addDirect(deps map[string]string, s model.Scope) {
+func (l *yarnLock) addDirect(parent string, deps map[string]string, s model.Scope) {
 	for _, name := range sortedKeys(deps) {
-		l.follow(l.g.Root, "package.json", name, deps[name], s, s == model.ScopeOptional)
+		l.follow(l.g.Root, "package.json", yarnParent{name: parent}, name, deps[name], s, s == model.ScopeOptional)
 	}
 }
 
@@ -166,8 +169,10 @@ func (l *yarnLock) walk() {
 		}
 		seen[e] = true
 		from := l.node(e)
+		c := l.g.Nodes[from]
+		parent := yarnParent{c.FullName(), e.version}
 		for _, name := range sortedKeys(e.deps) {
-			l.follow(from, strings.TrimPrefix(from, "pkg:npm/"), name, e.deps[name], "", e.optional[name])
+			l.follow(from, strings.TrimPrefix(from, "pkg:npm/"), parent, name, e.deps[name], "", e.optional[name])
 		}
 	}
 }
@@ -175,8 +180,8 @@ func (l *yarnLock) walk() {
 // follow adds the edge from a node to the entry that a dependency takes and
 // queues the entry. A dependency without one is reported with the name by of
 // the package that declares it, unless it is optional or local.
-func (l *yarnLock) follow(from, by, name, rng string, s model.Scope, optional bool) {
-	if e := l.find(name, rng); e != nil {
+func (l *yarnLock) follow(from, by string, parent yarnParent, name, rng string, s model.Scope, optional bool) {
+	if e := l.find(parent, name, rng); e != nil {
 		l.g.AddEdge(model.Edge{From: from, To: l.node(e), Range: rng, Scope: s})
 		l.q = append(l.q, e)
 	} else if !optional && !l.local(name, rng) {
@@ -205,9 +210,18 @@ func (l *yarnLock) node(e *yarnEntry) string {
 	return l.ids[e]
 }
 
-// find returns the entry that a dependency takes: the one of its range, of
-// its catalog or of the "resolutions" field of package.json.
-func (l *yarnLock) find(name, rng string) *yarnEntry {
+// yarnParent is the package that declares a dependency.
+type yarnParent struct{ name, version string }
+
+// find returns the entry that a dependency of a parent takes: the one that the
+// "resolutions" field of package.json sets for this parent, the one of its
+// range, of its catalog or of the other resolutions.
+func (l *yarnLock) find(parent yarnParent, name, rng string) *yarnEntry {
+	if r, ok := l.m.replacementBelow(parent, name); ok {
+		if e := l.lookup(name, r); e != nil {
+			return e
+		}
+	}
 	if e := l.lookup(name, rng); e != nil {
 		return e
 	}
@@ -269,6 +283,31 @@ func (m *manifest) replacements(name, rng string) []string {
 		}
 	}
 	return out
+}
+
+// replacementBelow returns the range that a key of the "resolutions" field
+// for one parent ("parent/x", "**/parent/x", "parent@1.0.0/x") puts in the
+// place of the range of the dependency x of this parent. The lockfile can also
+// have an entry of the original range, for the other packages that need x. A
+// key with a longer path does not name the parent alone and is left to
+// replacements.
+func (m *manifest) replacementBelow(parent yarnParent, name string) (string, bool) {
+	for _, k := range sortedKeys(m.Resolutions) {
+		p, ok := strings.CutSuffix(strings.TrimPrefix(k, "**/"), "/"+name)
+		if !ok || parent.name == "" {
+			continue
+		}
+		if at := strings.LastIndex(p, "@"); at > 0 {
+			if strings.TrimPrefix(p[at+1:], "npm:") != parent.version {
+				continue
+			}
+			p = p[:at]
+		}
+		if p == parent.name {
+			return m.Resolutions[k], true
+		}
+	}
+	return "", false
 }
 
 // resolutionKeys lists the keys of the "resolutions" field that apply to a

@@ -154,6 +154,7 @@ func (v *Verifier) acceptedMirror(u string) bool {
 // Outcomes of the lockfile hash check, recorded in Component.HashCheck.
 const (
 	HashVerified    = "verified"         // every hash shared with the registry matches
+	HashPartly      = "partly-verified"  // PyPI: some hashes match a published file, no file has the others (finding)
 	HashMismatch    = "mismatch"         // a lockfile hash differs from the registry (finding)
 	HashNoLockfile  = "no-lockfile-hash" // the lockfile records no hash, or there is no lockfile
 	HashOtherSource = "other-source"     // not downloaded from the public registry or PyPI
@@ -599,7 +600,9 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 		return nil, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
 	}
 	published := map[string]pypi.SimpleFile{}
+	known := map[string]bool{} // files of any version: some old file names do not say which
 	for _, f := range sp.Files {
+		known[strings.ToLower(f.Hashes["sha256"])] = true
 		if pypi.VersionFromFilename(sp.Name, f.Filename) == c.Version {
 			published[strings.ToLower(f.Hashes["sha256"])] = f
 		}
@@ -607,6 +610,7 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 	var out []*model.Finding
 	var match *pypi.SimpleFile
 	h := HashResult{Status: HashNoLockfile}
+	var unknown []string
 	for _, lh := range c.Integrity {
 		alg, val, ok := strings.Cut(lh, ":")
 		if !ok || alg != "sha256" {
@@ -620,6 +624,8 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 			if match == nil || strings.HasSuffix(f.Filename, ".whl") {
 				match = &f
 			}
+		} else if !known[strings.ToLower(val)] {
+			unknown = append(unknown, val)
 		}
 	}
 	switch {
@@ -633,6 +639,19 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 			Severity: model.SevCritical, Module: "M3",
 			Title:  "No lockfile hash matches a file published on PyPI",
 			Detail: fmt.Sprintf("%d lockfile hashes, %d published files", len(c.Integrity), len(published)),
+		})
+	case len(unknown) > 0:
+		// Installers accept a file with any of the hashes, so one added hash
+		// would let in a file that PyPI does not have. It is no violation:
+		// maintainers delete broken files of a release (matplotlib 3.9.1),
+		// and the lockfiles keep their hashes.
+		h.Status = HashPartly
+		out = append(out, &model.Finding{
+			ID: "SSCA-HASH-UNKNOWN", Kind: model.KindSignal, Rule: "unknown-hash", Component: c.PURL,
+			Severity: model.SevMedium, Module: "M3",
+			Title: "Lockfile has hashes of files that PyPI does not list",
+			Detail: fmt.Sprintf("%d of %d hashes, the first is sha256:%s; the files were deleted from PyPI after the lockfile was written, or the hashes were added to it",
+				len(unknown), len(c.Integrity), unknown[0]),
 		})
 	}
 	if !v.Provenance {

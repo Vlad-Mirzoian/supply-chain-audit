@@ -5,6 +5,7 @@ package vuln
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -228,8 +229,15 @@ func (m *Matcher) Match(ctx context.Context, comps []*model.Component) ([]*model
 			}
 		}
 	}
-	if err != nil || kerr != nil {
-		return out, fmt.Errorf("enrichment incomplete: epss=%v kev=%v", err, kerr)
+	var gaps []string
+	if err != nil {
+		gaps = append(gaps, "EPSS: "+err.Error())
+	}
+	if kerr != nil {
+		gaps = append(gaps, "KEV: "+kerr.Error())
+	}
+	if len(gaps) > 0 {
+		return out, errors.New("enrichment incomplete: " + strings.Join(gaps, "; "))
 	}
 	return out, nil
 }

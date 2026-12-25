@@ -327,3 +327,29 @@ func TestHistoryByName(t *testing.T) {
 		t.Errorf("Maven without deps.dev record: %v, want ErrNotFound", err)
 	}
 }
+
+// A stable version is compared with the stable version before it, a prerelease
+// with the version before it of any kind.
+func TestPreviousVersion(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2026, 10, n, 0, 0, 0, 0, time.UTC) }
+	bidi := map[string]time.Time{"17.0.1": day(1), "17.0.2": day(2), "157.0.8080-0": day(3), "157.0.8089-0": day(4), "157.0.8090-0": day(5), "157.0.8089-2": day(6)}
+	for _, x := range []struct {
+		eco, version string
+		cur          time.Time
+		published    map[string]time.Time
+		want         string
+	}{
+		{model.NPM, "157.0.8090-0", day(5), bidi, "157.0.8089-0"}, // 157.0.8089-2 came later
+		{model.NPM, "157.0.8080-0", day(3), bidi, "17.0.2"},       // the first one of its kind
+		{model.NPM, "157.0.8090-0", time.Time{}, bidi, "157.0.8089-2"},
+		{model.NPM, "2.0.0", day(4), map[string]time.Time{"1.9.0": day(1), "2.0.0-rc.1": day(2), "2.0.0": day(4)}, "1.9.0"},
+		{model.NPM, "1.2.4-beta.1", day(4), map[string]time.Time{"1.2.0-beta.1": day(1), "1.2.3": day(2), "1.2.4-beta.1": day(4)}, "1.2.3"},
+		{model.PyPI, "2.0rc2", day(4), map[string]time.Time{"1.0": day(1), "2.0rc1": day(2), "2.0rc2": day(4)}, "2.0rc1"},
+		{model.Maven, "33.0.0-jre", day(4), map[string]time.Time{"23.0": day(1), "32.0.0-jre": day(2), "33.0.0-jre": day(4)}, "32.0.0-jre"},
+		{model.NPM, "1.0.0-0", day(1), map[string]time.Time{"1.0.0-0": day(1)}, ""},
+	} {
+		if got := previousVersion(x.eco, x.version, x.cur, x.published); got != x.want {
+			t.Errorf("%s %s: previous %q, want %q", x.eco, x.version, got, x.want)
+		}
+	}
+}

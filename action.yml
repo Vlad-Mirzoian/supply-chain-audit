@@ -1,0 +1,90 @@
+name: ssca supply-chain audit
+description: Audits the dependencies and the CI configuration of a repository (npm, PyPI, Maven) and fails if the policy is violated or the analysis is incomplete
+author: Vlad Mirzoian
+branding:
+  icon: shield
+  color: blue
+inputs:
+  path:
+    description: Directory to audit. With upload-sarif it has to be the root of the checked-out repository.
+    default: .
+  recursive:
+    description: Audit every project in the directory and its folders; "false" audits the directory alone.
+    default: 'true'
+  policy:
+    description: Policy file, or "builtin". By default .ssca/policy.yaml of the directory if it exists, else the built-in policy.
+    default: ''
+  args:
+    description: More flags of ssca scan, separated by spaces, for example "--include-dev --reachability".
+    default: ''
+  upload-sarif:
+    description: Show the findings in GitHub code scanning. The job needs the permission security-events, write.
+    default: 'false'
+  artifact:
+    description: Name of the artifact with the reports and SBOMs; an empty name uploads none.
+    default: ssca-report
+  cache:
+    description: Keep the data of registries and advisory databases between the runs; ssca refreshes it after a day.
+    default: 'true'
+  binary:
+    description: Path of an ssca program to use instead of the release that belongs to this version of the action.
+    default: ''
+outputs:
+  verdict:
+    description: PASS, FAIL, INCOMPLETE or ERROR
+    value: ${{ steps.scan.outputs.verdict }}
+  exit-code:
+    description: Exit code of ssca scan
+    value: ${{ steps.scan.outputs.exit-code }}
+  report:
+    description: Directory with the reports
+    value: ${{ steps.scan.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - name: Install ssca
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/action/install.sh"
+      env:
+        SSCA_BINARY: ${{ inputs.binary }}
+    - name: Restore the data of registries and advisory databases
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ssca-cache
+        key: ssca-data-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ssca-data-${{ github.job }}-
+          ssca-data-
+    - name: Audit
+      id: scan
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/action/scan.sh"
+      env:
+        SSCA_PATH: ${{ inputs.path }}
+        SSCA_RECURSIVE: ${{ inputs.recursive }}
+        SSCA_POLICY: ${{ inputs.policy }}
+        SSCA_ARGS: ${{ inputs.args }}
+    - name: Save the data of registries and advisory databases
+      if: inputs.cache == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ssca-cache
+        key: ssca-data-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+    - name: Upload the reports
+      if: inputs.artifact != '' && steps.scan.outputs.report != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ steps.scan.outputs.report }}
+    - name: Upload the findings to code scanning
+      if: inputs.upload-sarif == 'true' && steps.scan.outputs.report != ''
+      uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+      with:
+        sarif_file: ${{ steps.scan.outputs.report }}/findings.sarif
+    - name: Result
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/action/result.sh"
+      env:
+        SSCA_VERDICT: ${{ steps.scan.outputs.verdict }}
+        SSCA_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}

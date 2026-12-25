@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -174,7 +175,7 @@ type Repo struct {
 	URLs  []string
 	mu    sync.Mutex
 	poms  map[string]*pomResult
-	effs  map[string]*effResult
+	effs  map[string]effResult
 	local map[string]*POM   // reactor modules by g:a:v
 	from  map[string]string // the repository that has the POM, by g:a:v
 }
@@ -186,14 +187,13 @@ type pomResult struct {
 }
 
 type effResult struct {
-	once sync.Once
-	e    *Effective
-	err  error
+	e   *Effective
+	err error
 }
 
 // NewRepo creates a repository client for Maven Central.
 func NewRepo(n *netx.Client) *Repo {
-	return &Repo{Net: n, URLs: []string{Central}, poms: map[string]*pomResult{}, effs: map[string]*effResult{}, local: map[string]*POM{}, from: map[string]string{}}
+	return &Repo{Net: n, URLs: []string{Central}, poms: map[string]*pomResult{}, effs: map[string]effResult{}, local: map[string]*POM{}, from: map[string]string{}}
 }
 
 func gav(g, a, v string) string { return g + ":" + a + ":" + v }
@@ -382,29 +382,59 @@ func interpolate(s string, p map[string]string) string {
 // Effective computes the effective model of g:a:v (remote) or of a local POM.
 func (r *Repo) Effective(ctx context.Context, g, a, v string) (*Effective, error) {
 	k := gav(g, a, v)
+	chain, _ := ctx.Value(chainKey{}).([]string)
+	if slices.Contains(chain, k) {
+		return nil, fmt.Errorf("the BOM imports or relocations form a cycle: %s", strings.Join(append(slices.Clone(chain), k), " -> "))
+	}
 	r.mu.Lock()
 	res, ok := r.effs[k]
-	if !ok {
-		res = &effResult{}
-		r.effs[k] = res
-	}
 	r.mu.Unlock()
-	res.once.Do(func() {
-		p, err := r.Fetch(ctx, g, a, v)
-		if err != nil {
-			res.err = err
-			return
-		}
-		if rl := p.Distribution.Relocation; rl != nil {
-			ng, na, nv := or(rl.GroupID, g), or(rl.ArtifactID, a), or(rl.Version, v)
-			if gav(ng, na, nv) != k {
-				res.e, res.err = r.Effective(ctx, ng, na, nv)
-				return
-			}
-		}
-		res.e, res.err = r.build(ctx, p, 0)
-	})
+	if ok {
+		return res.e, res.err
+	}
+	// Two goroutines may build the same model; the POMs are fetched once. One
+	// that waited for the other could wait for ever when the POMs form a cycle.
+	ctx = context.WithValue(ctx, chainKey{}, append(slices.Clone(chain), k))
+	res.e, res.err = r.effective(ctx, g, a, v)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if first, ok := r.effs[k]; ok {
+		return first.e, first.err
+	}
+	r.effs[k] = res
 	return res.e, res.err
+}
+
+// chainKey is the context key of the models (g:a:v) that are being built and
+// need the current one.
+type chainKey struct{}
+
+func (r *Repo) effective(ctx context.Context, g, a, v string) (*Effective, error) {
+	p, err := r.Fetch(ctx, g, a, v)
+	if err != nil {
+		return nil, err
+	}
+	if rl := p.Distribution.Relocation; rl != nil {
+		ng, na, nv := or(rl.GroupID, g), or(rl.ArtifactID, a), or(rl.Version, v)
+		if gav(ng, na, nv) != gav(g, a, v) {
+			return r.Effective(ctx, ng, na, nv)
+		}
+	}
+	return r.build(ctx, p, 0)
+}
+
+// addLocal registers a module of the project, so that Fetch returns its local
+// POM. Its coordinates may come from the parent or from properties.
+func (r *Repo) addLocal(ctx context.Context, p *POM) error {
+	e, err := r.raw(ctx, p, 0)
+	if err != nil {
+		return err
+	}
+	k := gav(interpolate(e.GroupID, e.Props), interpolate(e.ArtifactID, e.Props), interpolate(e.Version, e.Props))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.local[k] = p
+	return nil
 }
 
 func or(a, b string) string {
@@ -482,6 +512,7 @@ func (r *Repo) raw(ctx context.Context, p *POM, depth int) (*Effective, error) {
 	}
 	if p.Parent != nil {
 		e.Props["project.parent.groupId"] = p.Parent.GroupID
+		e.Props["project.parent.artifactId"] = p.Parent.ArtifactID
 		e.Props["project.parent.version"] = p.Parent.Version
 		e.Props["parent.version"] = p.Parent.Version
 		e.GroupID = or(e.GroupID, p.Parent.GroupID)
@@ -592,6 +623,11 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 				e.problem("BOM "+m.GroupID+":"+m.ArtifactID, err)
 				continue
 			}
+			// what is missing in the BOM is missing here as well
+			for _, p := range be.Problems {
+				e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)
+			}
+			e.missing = append(e.missing, be.missing...)
 			final = append(final, be.Managed...)
 			continue
 		}

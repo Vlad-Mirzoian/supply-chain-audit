@@ -197,6 +197,9 @@ func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 	p.checkImporter(m, includeDev)
 	for _, name := range sortedKeys(lf.Importers) {
 		imp := lf.Importers[name]
+		if name != "." {
+			p.g.Covers = append(p.g.Covers, name)
+		}
 		p.addDirect(imp.Dependencies, model.ScopeRuntime)
 		p.addDirect(imp.OptionalDependencies, model.ScopeOptional)
 		if includeDev {

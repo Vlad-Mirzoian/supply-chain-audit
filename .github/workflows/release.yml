@@ -37,16 +37,10 @@ jobs:
         run: go test ./...
       - name: Build binaries
         run: |
-          v="${TAG#v}"
-          mkdir dist
-          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            os=${t%/*}; arch=${t#*/}; ext=""
-            [ "$os" = windows ] && ext=.exe
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.Version=$v" \
-              -o "dist/ssca_${v}_${os}_${arch}${ext}" ./cmd/ssca
-          done
-          (cd dist && sha256sum ssca_* > SHA256SUMS)
-          cat dist/SHA256SUMS
+          action/build.sh "${TAG#v}" dist
+          # the action of this version downloads these files and checks them
+          # against its own list, so the two have to be the same
+          diff action/SHA256SUMS dist/SHA256SUMS
       - name: SBOM (SPDX)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:

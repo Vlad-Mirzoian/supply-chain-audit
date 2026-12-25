@@ -30,6 +30,7 @@ type manifest struct {
 	Workspaces           json.RawMessage   `json:"workspaces"`
 	Resolutions          map[string]string `json:"resolutions"` // yarn
 	members              []*manifest
+	dir                  string // of a workspace member, relative to the project
 }
 
 func readManifest(dir string) (*manifest, error) {
@@ -63,6 +64,9 @@ func readManifest(dir string) (*manifest, error) {
 			if b, err := os.ReadFile(filepath.Join(d, "package.json")); err == nil {
 				var wm manifest
 				if json.Unmarshal(b, &wm) == nil {
+					if rel, err := filepath.Rel(dir, d); err == nil {
+						wm.dir = filepath.ToSlash(rel)
+					}
 					m.members = append(m.members, &wm)
 				}
 			}

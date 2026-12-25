@@ -42,10 +42,11 @@ func files(un []report.Uncovered) string {
 
 func TestUncovered(t *testing.T) {
 	dir := tree(t, map[string]string{
-		"package-lock.json": "{}", "yarn.lock": "", "Cargo.lock": "", "api/uv.lock": "", ".github/scripts/package-lock.json": "{}",
+		"package.json": "{}", "package-lock.json": "{}", "yarn.lock": "", "Cargo.lock": "", "api/uv.lock": "",
+		".github/scripts/package.json": "{}", ".github/scripts/package-lock.json": "{}",
 		"node_modules/a/package-lock.json": "{}", "api/.venv/x/poetry.lock": "", ".cargo/registry/src/y/Cargo.lock": "", "docs/notes.lock": "",
 	})
-	un := Uncovered(dir, []string{"package-lock.json"}, "", false)
+	un := Uncovered(dir, []string{"package-lock.json"}, "", false, false)
 	if got, want := files(un), ".github/scripts/package-lock.json Cargo.lock api/uv.lock yarn.lock"; got != want {
 		t.Fatalf("uncovered %q, want %q", got, want)
 	}
@@ -55,11 +56,11 @@ func TestUncovered(t *testing.T) {
 		}
 	}
 	// --ecosystem limits the scan on purpose
-	if got := files(Uncovered(dir, []string{"uv.lock"}, model.PyPI, false)); got != "api/uv.lock" {
+	if got := files(Uncovered(dir, []string{"uv.lock"}, model.PyPI, false, false)); got != "api/uv.lock" {
 		t.Errorf("--ecosystem pypi: %q", got)
 	}
 	// --resolve replaces the lockfiles of the directory itself, nothing else
-	if got := files(Uncovered(dir, []string{"package.json"}, model.NPM, true)); got != ".github/scripts/package-lock.json" {
+	if got := files(Uncovered(dir, []string{"package.json"}, model.NPM, true, false)); got != ".github/scripts/package-lock.json" {
 		t.Errorf("--resolve: %q", got)
 	}
 }
@@ -73,9 +74,28 @@ func TestUncoveredUnreadableFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(filepath.Join(dir, "secret"), 0o755)
-	un := Uncovered(dir, []string{"package-lock.json"}, "", false)
+	un := Uncovered(dir, []string{"package-lock.json"}, "", false, false)
 	if len(un) != 1 || un[0].File != "secret" || !strings.Contains(un[0].Reason, "cannot be read") {
 		t.Errorf("uncovered %+v", un)
+	}
+}
+
+// A directory that is given as a symbolic link is searched like any other.
+func TestUncoveredSymlink(t *testing.T) {
+	dir := tree(t, map[string]string{"package.json": "{}", "package-lock.json": "{}", "api/uv.lock": ""})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skip(err)
+	}
+	if got := files(Uncovered(link, []string{"package-lock.json"}, "", false, false)); got != "api/uv.lock" {
+		t.Errorf("uncovered %q", got)
+	}
+	ov, err := scanAll(t, link, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(ov); got != "." || len(ov.Empty) != 1 {
+		t.Errorf("projects %q, without dependencies %v", got, ov.Empty)
 	}
 }
 

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 
@@ -339,4 +341,36 @@ type managedScope struct{ fake }
 func (m *managedScope) Managed(name string) (string, model.Scope, bool) {
 	v, _, ok := m.fake.Managed(name)
 	return v, model.ScopeProvided, ok
+}
+
+// slow answers for one package late and counts the requests that ended.
+type slow struct {
+	fake
+	name string
+	done atomic.Int32
+}
+
+func (s *slow) Versions(ctx context.Context, name string) ([]string, error) {
+	if name == s.name {
+		time.Sleep(50 * time.Millisecond)
+		defer s.done.Add(1)
+	}
+	return s.fake.Versions(ctx, name)
+}
+
+// A request that was started ahead for a package that the graph does not need
+// (here because of its marker) still belongs to the data of the run.
+func TestWaitsForPrefetch(t *testing.T) {
+	s := &slow{name: "unneeded", fake: fake{
+		rule:     NPMDedupe,
+		versions: map[string][]string{"a": {"1.0.0"}, "unneeded": {"1.0.0"}},
+		deps:     map[string][]Dep{"a@1.0.0": {{Name: "unneeded", Range: "*", Marker: "python_version < '3'"}}},
+	}}
+	g, err := Resolve(context.Background(), s, model.NewComponent("test", "", "root", "0"), []Dep{d("a", "*")}, 0)
+	if err != nil || len(g.Components()) != 1 {
+		t.Fatalf("components %v, error %v", nodes(g), err)
+	}
+	if n := s.done.Load(); n != 1 {
+		t.Errorf("%d of 1 requests ended before Resolve returned", n)
+	}
 }

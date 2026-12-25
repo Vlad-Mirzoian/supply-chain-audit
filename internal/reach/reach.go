@@ -148,12 +148,13 @@ var manifestFile = map[string]bool{"package.json": true, "package-lock.json": tr
 // unreachable.
 func AppImports(dir, eco string) imports {
 	im := imports{names: map[string]bool{}}
+	dir = common.WalkRoot(dir)
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if common.SkipDir(d.Name()) {
+			if p != dir && common.SkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

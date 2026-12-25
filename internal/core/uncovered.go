@@ -60,11 +60,13 @@ var toolCaches = map[string]bool{".tox": true, ".nox": true, ".cargo": true, ".n
 // inputs of the graph, in the order of their paths. With eco only those of
 // this ecosystem count, because the user has asked for no other. resolved says
 // that --resolve has replaced the lockfiles of dir by a fresh resolution. A
-// folder that cannot be read is listed too, since it may hold lockfiles.
-func Uncovered(dir string, inputs []string, eco string, resolved bool) []report.Uncovered {
+// folder that cannot be read is listed too, since it may hold lockfiles. With
+// recursive the inputs are those of all projects in dir and its folders.
+func Uncovered(dir string, inputs []string, eco string, resolved, recursive bool) []report.Uncovered {
 	var out []report.Uncovered
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		rel, relErr := filepath.Rel(dir, p)
+	root := common.WalkRoot(dir)
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		rel, relErr := filepath.Rel(root, p)
 		if relErr != nil {
 			return nil
 		}
@@ -74,7 +76,7 @@ func Uncovered(dir string, inputs []string, eco string, resolved bool) []report.
 			return fs.SkipDir
 		}
 		if d.IsDir() {
-			if rel != "." && (common.SkipDir(d.Name()) || toolCaches[d.Name()]) {
+			if rel != "." && skipFolder(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
@@ -85,15 +87,23 @@ func Uncovered(dir string, inputs []string, eco string, resolved bool) []report.
 		}
 		u := report.Uncovered{File: rel, Tool: lf.tool}
 		sub := path.Dir(rel)
+		used := inputs
+		if recursive {
+			used = inFolder(inputs, sub)
+		}
 		switch {
 		case !lf.read:
 			u.Reason = "ssca does not read this format"
-		case sub != ".":
-			u.Reason = "another folder; scan it with: ssca scan " + filepath.ToSlash(filepath.Join(dir, sub))
+		case lf.eco == model.NPM && !common.Exists(filepath.Dir(p), "package.json"):
+			u.Reason = "there is no package.json next to it"
+		case recursive && len(used) == 0:
+			u.Reason = "its project was not scanned"
+		case !recursive && sub != ".":
+			u.Reason = "another folder; scan it with: ssca scan " + filepath.ToSlash(filepath.Join(dir, sub)) + " (or everything with --recursive)"
 		case resolved:
 			return nil
 		default:
-			u.Reason = "not used by this scan, which read " + strings.Join(inputs, ", ")
+			u.Reason = "not used by this scan, which read " + strings.Join(used, ", ")
 		}
 		out = append(out, u)
 		return nil
@@ -101,11 +111,29 @@ func Uncovered(dir string, inputs []string, eco string, resolved bool) []report.
 	return out
 }
 
+// inFolder returns the files that are directly in a folder.
+func inFolder(files []string, folder string) []string {
+	var out []string
+	for _, f := range files {
+		if path.Dir(f) == folder {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // checkCoverage records the lockfiles that the scan does not read. Unless the
 // policy accepts them, they make the analysis incomplete: a verdict about a
 // part of the project must not look like one about the whole.
 func (s *scan) checkCoverage() {
-	un := Uncovered(s.Dir, s.g.Inputs, s.Ecosystem, s.ForceResolve)
+	if s.nested() {
+		return // the scan of the repository itself lists them
+	}
+	inputs := s.g.Inputs
+	if s.project != nil {
+		inputs = s.project.files
+	}
+	un := Uncovered(s.Dir, inputs, s.Ecosystem, s.ForceResolve, s.project != nil)
 	var open []string
 	for i := range un {
 		if un[i].Ignored = s.Policy.Ignored(un[i].File); un[i].Ignored == "" {

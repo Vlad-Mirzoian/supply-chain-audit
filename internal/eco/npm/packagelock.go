@@ -190,6 +190,11 @@ func parseLockV2(g *model.Graph, pk map[string]lockPkg, m *manifest, includeDev 
 	l := &lockV2{g: g, pk: pk, includeDev: includeDev, md: md, ids: map[string]string{}}
 	// the project and the workspace members are the start entries
 	starts := slices.DeleteFunc(sortedKeys(pk), func(p string) bool { return !l.isProject(p) })
+	for _, p := range starts {
+		if p != "" {
+			g.Covers = append(g.Covers, p)
+		}
+	}
 	l.derived = prodScopes(starts, l.prodEdges)
 	l.required = requiredFrom(starts, l.requires)
 	md.checkManifest(m, includeDev, l.locked)

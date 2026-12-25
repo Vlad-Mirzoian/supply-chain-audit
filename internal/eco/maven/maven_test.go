@@ -3,6 +3,7 @@ package maven
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
@@ -621,6 +623,75 @@ func TestFloatingInReactor(t *testing.T) {
 		}
 		if strings.Join(got, " ") != "org.example:ranged@1.5" {
 			t.Errorf("modules %v: floating %v", order, got)
+		}
+	}
+}
+
+// The parent POM of a project may import a BOM that is one of its modules
+// (OpenMRS); the BOM comes from the project and not from a repository.
+func TestBOMIsModule(t *testing.T) {
+	central(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "pom.xml"), `<project><groupId>com.acme</groupId><artifactId>root</artifactId><version>1-SNAPSHOT</version>
+<packaging>pom</packaging><modules><module>bom</module><module>api</module><module>app</module></modules>
+<dependencyManagement>`+deps(dep("com.acme", "acme-bom", "${project.version}", "<type>pom</type><scope>import</scope>"))+`</dependencyManagement></project>`)
+	writeFile(t, filepath.Join(dir, "bom", "pom.xml"), pom("com.acme", "acme-bom", "1-SNAPSHOT",
+		`<packaging>pom</packaging><dependencyManagement>`+deps(dep("org.apache.commons", "commons-lang3", "3.12.0", ""))+`</dependencyManagement>`))
+	writeFile(t, filepath.Join(dir, "app", "pom.xml"), `<project><parent><groupId>com.acme</groupId><artifactId>root</artifactId><version>1-SNAPSHOT</version></parent>
+<artifactId>app</artifactId>`+deps(dep("org.apache.commons", "commons-lang3", "", ""), dep("com.acme", "${project.parent.artifactId}-api", "${project.version}", ""))+`</project>`)
+	writeFile(t, filepath.Join(dir, "api", "pom.xml"), pom("com.acme", "root-api", "1-SNAPSHOT", ""))
+	g := load(t, dir, false)
+	if v := versions(g)["org.apache.commons:commons-lang3"]; v != "3.12.0" || len(g.Incomplete) > 0 {
+		t.Errorf("commons-lang3 %q, incomplete %v", v, g.Incomplete)
+	}
+}
+
+// BOMs that import each other end in a reason of incompleteness and not in an
+// endless wait, both the modules of a project and published ones; Maven
+// refuses such a project.
+func TestBOMCycle(t *testing.T) {
+	imports := func(a string) string {
+		return `<packaging>pom</packaging><dependencyManagement>` + deps(dep("com.acme", a, "1", "<type>pom</type><scope>import</scope>")) + `</dependencyManagement>`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/com/acme/bom-a/1/bom-a-1.pom":
+			io.WriteString(w, pom("com.acme", "bom-a", "1", imports("bom-b")))
+		case "/com/acme/bom-b/1/bom-b-1.pom":
+			io.WriteString(w, pom("com.acme", "bom-b", "1", imports("bom-a")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := Central
+	Central = srv.URL
+	defer func() { Central = old }()
+	for bom, want := range map[string]string{
+		"own":   "BOM com.acme:own: BOM com.acme:own: the BOM imports or relocations form a cycle: com.acme:own:1 -> com.acme:own:1",
+		"bom-a": "BOM com.acme:bom-a: BOM com.acme:bom-b: BOM com.acme:bom-a: the BOM imports or relocations form a cycle: com.acme:bom-a:1 -> com.acme:bom-b:1 -> com.acme:bom-a:1",
+	} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "pom.xml"), `<project><groupId>com.acme</groupId><artifactId>root</artifactId><version>1</version>
+<modules><module>own</module></modules>`+imports(bom)+deps(dep("org.apache.commons", "commons-lang3", "3.12.0", ""))+`</project>`)
+		writeFile(t, filepath.Join(dir, "own", "pom.xml"), `<project><parent><groupId>com.acme</groupId><artifactId>root</artifactId><version>1</version></parent>
+<artifactId>own</artifactId><packaging>pom</packaging></project>`)
+		done := make(chan []string, 1)
+		go func() {
+			g, err := Plugin{}.Load(context.Background(), dir, common.Options{Net: netx.New(t.TempDir(), false)})
+			if err != nil {
+				done <- []string{err.Error()}
+				return
+			}
+			done <- g.Incomplete
+		}()
+		select {
+		case got := <-done:
+			if !strings.Contains(strings.Join(got, "\n"), want) {
+				t.Errorf("%s: incomplete %q", bom, got)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: the project with a cycle of BOMs is still being resolved", bom)
 		}
 	}
 }

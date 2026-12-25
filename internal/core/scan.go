@@ -85,6 +85,12 @@ func snapshotCheck(o Options) error {
 // Scan runs the full pipeline M0–M6 and returns the report and the
 // generated SBOM document.
 func Scan(ctx context.Context, o Options) (*report.Report, *sbom.Doc, error) {
+	return run(ctx, o, nil)
+}
+
+// run is Scan for a directory or, with p, for one of the projects that
+// ScanAll has found and loaded.
+func run(ctx context.Context, o Options, p *project) (*report.Report, *sbom.Doc, error) {
 	if err := data.SelfCheck(); err != nil {
 		return nil, nil, SelfCheckError{err}
 	}
@@ -95,7 +101,7 @@ func Scan(ctx context.Context, o Options) (*report.Report, *sbom.Doc, error) {
 		o.Now = time.Now().UTC()
 	}
 	start := time.Now()
-	s := &scan{Options: o, r: &report.Report{Tool: "ssca", Version: o.Version, Started: start.UTC(), EvaluatedAt: o.Now.UTC(),
+	s := &scan{Options: o, project: p, r: &report.Report{Tool: "ssca", Version: o.Version, Started: start.UTC(), EvaluatedAt: o.Now.UTC(),
 		Stages: map[string]float64{}, Counters: map[string]int{}}}
 	if err := s.buildGraph(ctx); err != nil {
 		return nil, nil, fmt.Errorf("graph construction: %w", err)
@@ -121,6 +127,9 @@ func Scan(ctx context.Context, o Options) (*report.Report, *sbom.Doc, error) {
 	}
 	s.r.Network = map[string]int64{"requests": o.Net.Requests.Load(), "cache_hits": o.Net.CacheHits.Load()}
 	s.r.DurationSec = time.Since(start).Seconds()
+	if p != nil {
+		s.r.DurationSec += p.loaded.Seconds()
+	}
 	return s.r, sbom.FromGraph(s.g, o.Version, o.Now), nil
 }
 
@@ -128,6 +137,8 @@ func Scan(ctx context.Context, o Options) (*report.Report, *sbom.Doc, error) {
 // the order in which Scan calls them.
 type scan struct {
 	Options
+	project *project // with --recursive, else nil
+
 	r     *report.Report
 	lapMu sync.Mutex // guards r.Stages: M2, M4 and M5 finish concurrently
 
@@ -144,6 +155,10 @@ type scan struct {
 	reachNotes []string
 }
 
+// nested reports whether the scan is about a project in a folder of the
+// repository that is scanned.
+func (s *scan) nested() bool { return s.project != nil && s.project.path != "." }
+
 // lap starts the clock of a stage and returns the function that stops it.
 func (s *scan) lap(stage string) (stop func()) {
 	t := time.Now()
@@ -157,6 +172,10 @@ func (s *scan) lap(stage string) (stop func()) {
 
 // buildGraph is M0.
 func (s *scan) buildGraph(ctx context.Context) (err error) {
+	if s.project != nil {
+		s.g, s.ecos, s.r.Stages["m0_graph"] = s.project.g, s.project.ecos, s.project.loaded.Seconds()
+		return nil
+	}
 	defer s.lap("m0_graph")()
 	s.g, s.ecos, err = BuildGraph(ctx, s.Dir, s.Ecosystem, common.Options{Net: s.Net, IncludeDev: !s.RuntimeOnly, MaxRounds: 3, ForceResolve: s.ForceResolve})
 	return err
@@ -230,6 +249,9 @@ func (s *scan) collect(ctx context.Context) (vulnFs, ciFs []*model.Finding) {
 		}
 	})
 	wg.Go(func() {
+		if s.nested() {
+			return // the CI configuration belongs to the repository
+		}
 		defer s.lap("m5_ci")()
 		ciFs, s.r.Project.CIFiles, ciErrs = ciaudit.Audit(s.Dir)
 	})
@@ -300,9 +322,16 @@ func (s *scan) countProvenance(results map[string]integrity.Result) {
 func (s *scan) checkSignals(ctx context.Context) []*model.Finding {
 	defer s.lap("m4_signals")()
 	indexes := map[string]*risk.Index{} // typosquat index per ecosystem
-	for _, eco := range s.ecos {
-		if corpus, _, err := data.Corpus(eco, 0); err == nil && len(corpus) > 0 {
-			indexes[eco] = risk.NewIndex(eco, corpus, s.Policy.Internal.Names)
+	if s.project != nil {
+		indexes = s.project.indexes
+	}
+	for _, c := range s.heurComps {
+		if _, ok := indexes[c.Ecosystem]; ok {
+			continue
+		}
+		indexes[c.Ecosystem] = nil
+		if corpus, _, err := data.Corpus(c.Ecosystem, 0); err == nil && len(corpus) > 0 {
+			indexes[c.Ecosystem] = risk.NewIndex(c.Ecosystem, corpus, s.Policy.Internal.Names)
 		}
 	}
 	s.signals = map[string][]model.Signal{}

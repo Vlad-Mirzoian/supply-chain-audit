@@ -261,6 +261,18 @@ type flags struct {
 	workflowRun bool // artifacts of another run are those of the triggering run
 }
 
+// local returns the path of an action or reusable workflow of the same
+// repository: "./path", or "$/path" (GitHub.com since July 2026), which takes
+// it from the running commit without a checkout.
+func local(uses string) (string, bool) {
+	for _, p := range []string{"./", "$/"} {
+		if s, ok := strings.CutPrefix(uses, p); ok {
+			return s, true
+		}
+	}
+	return "", false
+}
+
 // localRef is a "uses: ./path" step: a local action that is audited with the
 // flags of the workflow that runs it.
 type localRef struct {
@@ -369,7 +381,7 @@ func (c *ctx) auditSteps(steps []*yaml.Node, fl flags) []localRef {
 		executes, downloads := false, 0
 		if u := mapGet(st, "uses"); u != nil {
 			c.checkUses(u.Value, u.Line)
-			if strings.HasPrefix(u.Value, "./") {
+			if _, ok := local(u.Value); ok {
 				refs = append(refs, localRef{path: u.Value, from: c.file, line: u.Line, fl: fl})
 				executes = true
 			}
@@ -449,7 +461,7 @@ func (c *ctx) untrustedCheckout(line int, what string) {
 }
 
 // auditActions checks the local actions: those used by the workflows
-// ("uses: ./path", also from other local actions) with the flags of the
+// ("uses: ./path" or "$/path", also from other local actions) with the flags of the
 // workflows that use them, and the other action.yml files of .github and of
 // the repository root (actions published from the repository).
 func auditActions(dir string, refs []localRef) (findings []*model.Finding, files, problems []string) {
@@ -457,8 +469,9 @@ func auditActions(dir string, refs []localRef) (findings []*model.Finding, files
 	actions := map[string]*entry{} // action.yml path -> flags
 	var order []string
 	queue := append([]localRef{}, refs...)
-	resolve := func(p string) string {
-		d := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(p, "./")))
+	resolve := func(uses string) string {
+		p, _ := local(uses)
+		d := filepath.Join(dir, filepath.FromSlash(p))
 		for _, n := range []string{"action.yml", "action.yaml"} {
 			if f := filepath.Join(d, n); fileExists(f) {
 				return f
@@ -573,7 +586,7 @@ func jobs(root *yaml.Node) []job {
 
 // checkUses reports actions not pinned to a full commit SHA (T-07).
 func (c *ctx) checkUses(uses string, line int) {
-	if strings.HasPrefix(uses, "./") {
+	if _, ok := local(uses); ok {
 		return
 	}
 	if strings.HasPrefix(uses, "docker://") {
