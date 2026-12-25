@@ -48,7 +48,9 @@ keep every reason.
 
 Causes of an incomplete analysis include: registry or metadata sources that
 could not be read (one reason per source with the number of components), a
-dependency that cannot be resolved, a lockfile that is out of sync with its
+lockfile in the project directory that the scan does not cover (see
+[Coverage](#coverage)), a dependency that cannot be resolved, a parent POM or BOM
+of a Maven dependency that cannot be read, a lockfile that is out of sync with its
 manifest, requirements that cannot be analysed, a CI workflow that cannot be
 parsed, a local action without `action.yml`, and a policy condition that fails
 at run time. The answer "not found" from a registry is not a failure.
@@ -304,6 +306,34 @@ after the directory (`pkg:generic/NAME`, with the version that all manifests
 state if they agree), not the package of one of its ecosystems.
 `--resolve` ignores lockfiles and resolves versions from the manifests.
 
+### Coverage
+
+A scan reads the project files of one directory. It also looks through the
+folders below it for lockfiles that it does not read: those of other projects in
+the repository (`api/uv.lock` next to a front end) and those of package managers
+that ssca does not support (Bun, Deno, PDM, pixi, Gradle, Cargo, Composer, Go,
+Bundler, NuGet, pub, Mix, SwiftPM, CocoaPods). The reports list them under "Not
+covered by this scan" with the reason and, where ssca can read the file, the
+command that scans it (`project.uncovered_lockfiles` in `report.json`). With the
+default policy they make the analysis incomplete, because a pass would look like
+one for the whole repository.
+
+- `coverage_ignore` in the policy names files and folders that need no scan here,
+  for example test data or a folder that a job of its own scans:
+  `coverage_ignore: [examples, "test/**/fixtures", api/uv.lock]`. The paths start
+  at the project directory; `*` matches within one name, `**` any number of
+  folders. The report still counts the ignored files.
+- `thresholds.uncovered_lockfiles: warn` only lists them.
+- `--ecosystem E` limits the check to the lockfiles of that ecosystem.
+
+Folders with installed packages, build output and caches are not searched
+(`node_modules`, `vendor`, `dist`, `build`, `target`, `coverage`, `.venv`,
+`.tox`, `.cache` and similar). Only lockfiles are looked for: a
+`requirements.txt` or a `pom.xml` in another folder is not reported. `graph` and
+`sbom` do not make this check.
+
+### Lockfiles that are out of sync
+
 A lockfile must lock every dependency it is meant to lock; otherwise it is out
 of sync and the analysis is incomplete:
 
@@ -464,9 +494,29 @@ analysis is incomplete. *Deprecated* is the notice of the npm registry or, for
 Maven, a POM that relocates the artifact to other coordinates: the old name gets no
 further releases.
 
+Three signals are about the circumstances of one publication: *publisher
+changed*, *young new dependency* and *version jump*. They warn of a hijacked
+release that nobody has examined yet, and stop counting when the release is more
+than 90 days old (`weights.signal_max_age_days`): in a grown project nearly all
+of their hits are ordinary changes of maintainers of years ago. An expired signal
+stays in `report.json` (`expired_signals`) and, marked as not counted, in
+`report.html`; neither the risk score nor a policy rule uses it. Without a known
+release date the signals count. The signals that describe the release itself
+(install script, similar name, missing provenance, deprecation) do not expire.
+
 Maven Central has no install scripts, no publisher in its API and no provenance,
 so these indicators do not exist for Maven, and ssca has no dictionary of popular
 Maven names for the typosquatting check. PGP signatures are not verified.
+
+**Risk score.** The composite risk score combines the exposure c, the
+vulnerabilities V, the health deficit H and the signals M:
+CRS = 100 · (1 − (1 − c·V)(1 − 0.4·H)(1 − M)). V joins the advisories of a
+component by a noisy-OR of CVSS/10 · (0.3 + 0.7·EPSS). It is limited by the most
+severe advisory: at most 0.39 if all are low and 0.69 if the worst is medium, so
+that thirty low advisories do not count as a critical one. A vulnerability that
+is known to be exploited (CISA KEV) and an advisory without a severity rating
+lift the limit. The limit and the expiry of signals exist since 1.4.0; the thesis
+describes the score without them.
 
 A typosquat match is dismissed for an established package: first release at
 least two years before the evaluation time, at least five releases, spread over
@@ -600,6 +650,10 @@ standard error, `fail` makes the analysis incomplete (exit code 2 under
 decides about Maven versions that the POMs do not fix (ranges, `LATEST`,
 `RELEASE`, snapshots).
 
+`thresholds.uncovered_lockfiles` (`fail`, the default, or `warn`) and
+`coverage_ignore` decide about lockfiles that the scan does not read, see
+[Coverage](#coverage).
+
 Other keys: risk weights and thresholds, `registries` (mirrors),
 `internal.registry`, `trusted_builders`, `dev_heuristics`, `vex:` (relative
 paths are resolved against the directory of the policy file) and
@@ -637,7 +691,7 @@ online runs refresh the cache and ignore the seal.
 
 | File | Content |
 |---|---|
-| `summary.md` | the printed summary: decision, bands, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; long tables are cut |
+| `summary.md` | the printed summary: decision, bands, lockfiles that are not covered, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; long tables are cut |
 | `report.json` | full machine-readable report: components, findings, scores, fixed versions, decision |
 | `report.html` | standalone HTML page: the sections of the summary in the same order without the cuts, then the 40 highest scores with their parts, all findings and the notes |
 | `findings.sarif` | findings for GitHub code scanning |

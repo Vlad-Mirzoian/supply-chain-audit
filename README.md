@@ -123,7 +123,7 @@ flags with `-h` (or `ssca help COMMAND`); all details are in
 |---|---|
 | 0 | passed |
 | 1 | policy violation: the build is blocked |
-| 2 | analysis incomplete (data missing, lockfile out of sync, PyPI without a lockfile or open Maven versions under `unpinned_dependencies: fail`, …): not reported as a pass unless the policy sets `incomplete_analysis: warn` |
+| 2 | analysis incomplete (data missing, a lockfile in the project that was not scanned, lockfile out of sync, PyPI without a lockfile or open Maven versions under `unpinned_dependencies: fail`, …): not reported as a pass unless the policy sets `incomplete_analysis: warn` |
 | 3 | usage error: bad or misplaced flag (flags go before the directory), wrong directory, invalid policy or VEX document |
 | 4 | self-check failure: a sealed data snapshot was modified |
 
@@ -141,7 +141,14 @@ internal:
   registry: https://npm.acme.internal/
 thresholds:
   unpinned_dependencies: fail   # PyPI without a lockfile: incomplete analysis
+coverage_ignore: [examples]     # lockfiles in this folder need no scan
 ```
+
+A scan covers one directory. Lockfiles in other folders and those of package
+managers that ssca does not read (Cargo, Composer, Go, …) are listed in the
+report, and the verdict is `INCOMPLETE` instead of `PASS` until they are scanned
+on their own and named in `coverage_ignore`, or the policy sets
+`uncovered_lockfiles: warn`.
 
 Without `extends` the file replaces the built-in policy and lists every rule
 that applies:
@@ -211,7 +218,9 @@ SHA-256 manifest; a changed file then stops an offline run with exit code 4.
 
 ## Limitations
 
-- Ecosystems: npm, PyPI and Maven only.
+- Ecosystems: npm, PyPI and Maven only. One scan covers one directory; other
+  lockfiles in the project are named, but projects without a lockfile in other
+  folders (a `requirements.txt`, a `pom.xml` that is not a module) are not.
 - Reachability is package-level (import statements), not function-level.
 - The malicious-package signals and typosquatting rely on registry metadata
   and deps.dev; they flag suspicious releases for review and are not a proof
