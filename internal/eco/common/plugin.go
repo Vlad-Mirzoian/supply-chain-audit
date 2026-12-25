@@ -46,6 +46,15 @@ func DirName(dir string) string {
 	return filepath.Base(dir)
 }
 
+// WalkRoot returns the directory to walk for dir: filepath.WalkDir does not
+// enter a symbolic link, so a project that is given as one would look empty.
+func WalkRoot(dir string) string {
+	if p, err := filepath.EvalSymlinks(dir); err == nil {
+		return p
+	}
+	return dir
+}
+
 // SkipDir reports whether a walk over the source tree of a project leaves a
 // directory of this name out: installed dependencies, generated output and the
 // data of git are not source files of the project.

@@ -102,6 +102,16 @@ func New(cacheDir string, offline bool) *Client {
 	return c
 }
 
+// Fork returns a client with the same settings, cache and seal that counts its
+// requests and the responses it uses on its own: the scan of every project of
+// a repository has its own snapshot ID.
+func (c *Client) Fork() *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return &Client{HTTP: c.HTTP, CacheDir: c.CacheDir, Offline: c.Offline, TTL: c.TTL, UserAgent: c.UserAgent,
+		hostSem: map[string]chan struct{}{}, used: map[string]string{}, inflight: map[string]*call{}, Seal: c.Seal, sealErr: c.sealErr}
+}
+
 type cacheEntry struct {
 	URL     string    `json:"url"`
 	Status  int       `json:"status"`

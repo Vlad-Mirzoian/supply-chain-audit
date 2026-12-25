@@ -110,6 +110,9 @@ func parseYarnLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 	l.index(entries)
 	for _, wm := range m.members {
 		l.members[wm.Name] = true
+		if wm.dir != "" && wm.dir != "." {
+			l.g.Covers = append(l.g.Covers, wm.dir)
+		}
 	}
 	for _, wm := range append([]*manifest{m}, m.members...) {
 		l.addDirect(wm.Dependencies, model.ScopeRuntime)

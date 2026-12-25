@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"html/template"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -189,17 +190,36 @@ func level(sev string) string {
 
 // SARIF renders findings as SARIF 2.1.0.
 func (r *Report) SARIF() ([]byte, error) {
-	type rule struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		Desc struct {
-			Text string `json:"text"`
-		} `json:"shortDescription"`
-		Props map[string]any `json:"properties"`
-	}
-	rules := map[string]*rule{}
+	l := newSARIF()
+	l.add(r, ".")
+	return l.render(r.Version)
+}
+
+// sarifRule describes a rule in the run of a SARIF file.
+type sarifRule struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Desc struct {
+		Text string `json:"text"`
+	} `json:"shortDescription"`
+	Props map[string]any `json:"properties"`
+}
+
+// sarifRun collects the findings of one or more reports in one run: GitHub
+// code scanning does not combine several runs of a tool.
+type sarifRun struct {
+	rules   map[string]*sarifRule
+	results []map[string]any
+}
+
+func newSARIF() *sarifRun {
 	// SARIF 2.1.0 requires arrays: a run without findings has "results": []
-	results := []map[string]any{}
+	return &sarifRun{rules: map[string]*sarifRule{}, results: []map[string]any{}}
+}
+
+// add adds the findings of the project in a folder of the repository ("." for
+// the scanned directory itself, whose fingerprints do not name the folder).
+func (l *sarifRun) add(r *Report, folder string) {
 	lockfile := "package.json"
 	if len(r.Project.Inputs) > 0 {
 		lockfile = r.Project.Inputs[0]
@@ -217,14 +237,14 @@ func (r *Report) SARIF() ([]byte, error) {
 		if f.Rule != "" && f.Kind != model.KindVulnerability {
 			rid = "ssca/" + f.Rule
 		}
-		if _, ok := rules[rid]; !ok {
-			x := &rule{ID: rid, Name: string(f.Kind)}
+		if _, ok := l.rules[rid]; !ok {
+			x := &sarifRule{ID: rid, Name: string(f.Kind)}
 			x.Desc.Text = f.Title
 			x.Props = map[string]any{"tags": []string{"supply-chain", string(f.Kind)}}
 			if f.Vuln != nil {
 				x.Props["security-severity"] = fmt.Sprintf("%.1f", f.Vuln.CVSS)
 			}
-			rules[rid] = x
+			l.rules[rid] = x
 		}
 		uri, line := f.File, f.Line
 		if uri == "" {
@@ -250,29 +270,35 @@ func (r *Report) SARIF() ([]byte, error) {
 			// so that the fingerprint survives edits above the finding
 			fp = append(fp, f.Title, f.Detail)
 		}
+		if folder != "." {
+			fp = append(fp, folder)
+		}
 		res := map[string]any{
 			"ruleId": rid, "level": level(f.Severity), "message": map[string]string{"text": msg},
 			"locations": []map[string]any{{"physicalLocation": map[string]any{
-				"artifactLocation": map[string]string{"uri": filepath.ToSlash(uri)},
+				"artifactLocation": map[string]string{"uri": path.Join(folder, filepath.ToSlash(uri))},
 				"region":           map[string]int{"startLine": line}}}},
 			"partialFingerprints": map[string]string{"ssca/v1": fingerprint(fp...)},
 		}
-		results = append(results, res)
+		l.results = append(l.results, res)
 	}
-	ids := make([]string, 0, len(rules))
-	for id := range rules {
+}
+
+func (l *sarifRun) render(version string) ([]byte, error) {
+	ids := make([]string, 0, len(l.rules))
+	for id := range l.rules {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	rl := []*rule{}
+	rl := []*sarifRule{}
 	for _, id := range ids {
-		rl = append(rl, rules[id])
+		rl = append(rl, l.rules[id])
 	}
 	doc := map[string]any{
 		"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
 		"runs": []map[string]any{{
-			"tool":    map[string]any{"driver": map[string]any{"name": "ssca", "version": r.Version, "informationUri": model.HomeURL, "rules": rl}},
-			"results": results,
+			"tool":    map[string]any{"driver": map[string]any{"name": "ssca", "version": version, "informationUri": model.HomeURL, "rules": rl}},
+			"results": l.results,
 		}},
 	}
 	return json.MarshalIndent(doc, "", "  ")
@@ -379,8 +405,7 @@ func firstOf(items []string, n int) string {
 // Markdown renders a short summary for pull requests and CI job summaries.
 func (r *Report) Markdown() string {
 	var b strings.Builder
-	icon := map[string]string{"PASS": "✅", "FAIL": "❌", "INCOMPLETE": "⚠️"}[r.Decision.Verdict]
-	fmt.Fprintf(&b, "## %s ssca supply-chain audit: %s\n\n", icon, r.Decision.Verdict)
+	fmt.Fprintf(&b, "## %s ssca supply-chain audit: %s\n\n", icons[r.Decision.Verdict], r.Decision.Verdict)
 	fmt.Fprintf(&b, "Project %s (%s), %d components (%d direct, max depth %d), scanned in %.1f s. Data snapshot `%s`.\n\n",
 		code(r.Project.Root), r.Project.Ecosystem, r.Stats.Components, r.Stats.Direct, r.Stats.MaxDepth, r.DurationSec, r.Snapshot)
 	if r.TrustedRootCopy != nil {
@@ -394,21 +419,7 @@ func (r *Report) Markdown() string {
 	if h := r.HashSummary(); h != "" {
 		b.WriteString("\n" + h + "\n")
 	}
-	if open, ignored := r.uncovered(); len(open) > 0 {
-		fmt.Fprintf(&b, "\n### "+headUncovered+"\n\n"+uncoveredNote+"\n\n| Lockfile | Package manager | Why |\n|---|---|---|\n", len(open))
-		for i, u := range open {
-			if i == 15 {
-				fmt.Fprintf(&b, "| … %d more | | |\n", len(open)-15)
-				break
-			}
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", code(u.File), esc(u.Tool), esc(u.Reason))
-		}
-		if ignored != "" {
-			b.WriteString("\n" + ignored + "\n")
-		}
-	} else if ignored != "" {
-		b.WriteString("\n" + ignored + "\n")
-	}
+	b.WriteString(uncoveredMarkdown(r.uncovered()))
 	if len(r.Decision.Violations) > 0 {
 		b.WriteString("\n### " + headViolations + "\n\n| Rule | Component | Finding | Message |\n|---|---|---|---|\n")
 		for _, v := range r.Decision.Violations {
@@ -462,6 +473,30 @@ func (r *Report) Markdown() string {
 		fmt.Fprintf(&b, "\n> incomplete: %s", esc(s))
 	}
 	b.WriteString("\n")
+	return b.String()
+}
+
+// icons mark the verdicts in the summaries.
+var icons = map[string]string{"PASS": "✅", "FAIL": "❌", "INCOMPLETE": "⚠️"}
+
+// uncoveredMarkdown is the section about the lockfiles that were not read.
+func uncoveredMarkdown(open []Uncovered, ignored string) string {
+	var b strings.Builder
+	if len(open) > 0 {
+		fmt.Fprintf(&b, "\n### "+headUncovered+"\n\n"+uncoveredNote+"\n\n| Lockfile | Package manager | Why |\n|---|---|---|\n", len(open))
+		for i, u := range open {
+			if i == 15 {
+				fmt.Fprintf(&b, "| … %d more | | |\n", len(open)-15)
+				break
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", code(u.File), esc(u.Tool), esc(u.Reason))
+		}
+		if ignored != "" {
+			b.WriteString("\n" + ignored + "\n")
+		}
+	} else if ignored != "" {
+		b.WriteString("\n" + ignored + "\n")
+	}
 	return b.String()
 }
 
@@ -629,12 +664,14 @@ var mdCode = strings.NewReplacer("|", "\\|", "`", "", "\r\n", " ", "\n", " ", "\
 // scoreRows is the number of component scores that the HTML report lists.
 const scoreRows = 40
 
+const pageStyle = `<style>body{font:14px system-ui,sans-serif;margin:24px;color:#222}table{border-collapse:collapse;margin:8px 0 20px}td,th{border:1px solid #ccc;padding:4px 8px;text-align:left;vertical-align:top}
+th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c75300}.medium{color:#8a6d00}.low{color:#555}.incomplete{border-left:4px solid #c75300;padding-left:8px}</style>`
+
 var page = template.Must(template.New("r").Funcs(template.FuncMap{
 	"join": strings.Join, "f1": func(x float64) string { return fmt.Sprintf("%.1f", x) },
 	"rule": ruleName, "count": func(format string, v []policy.Violation) string { return fmt.Sprintf(format, len(v)) },
 }).Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ssca report: {{.Decision.Verdict}}</title>
-<style>body{font:14px system-ui,sans-serif;margin:24px;color:#222}table{border-collapse:collapse;margin:8px 0 20px}td,th{border:1px solid #ccc;padding:4px 8px;text-align:left;vertical-align:top}
-th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c75300}.medium{color:#8a6d00}.low{color:#555}.incomplete{border-left:4px solid #c75300;padding-left:8px}</style></head><body>
+` + pageStyle + `</head><body>
 <h1>ssca supply-chain audit: {{.Decision.Verdict}}</h1>
 <p>Project <code>{{.Project.Root}}</code> ({{.Project.Ecosystem}}), {{.Stats.Components}} components ({{.Stats.Direct}} direct, max depth {{.Stats.MaxDepth}}), scanned in {{f1 .DurationSec}} s. Data snapshot <code>{{.Snapshot}}</code>.</p>
 {{with .TrustedRootCopy}}<p>Sigstore trusted root: {{.}} (--offline, not refreshed through TUF).</p>{{end}}
@@ -725,21 +762,13 @@ func (r *Report) HTML() ([]byte, error) {
 // EvidenceFiles are the names of all files that a scan may write to the
 // output directory. Files left from an earlier run are removed first, so that
 // the directory never holds outputs that the manifest does not cover.
-var EvidenceFiles = []string{"report.json", "findings.sarif", "summary.md", "report.html",
+var EvidenceFiles = []string{"report.json", overviewJSON, "findings.sarif", "summary.md", "report.html",
 	"sbom.cdx.json", "sbom.spdx.json", "reachability.openvex.json", "manifest.json"}
 
 // Evidence writes the evidence bundle: all outputs plus a manifest with the
 // SHA-256 of every file, the input hashes and the data snapshot id. created
 // is the time recorded in the manifest (the --now time in reproducible runs).
 func (r *Report) Evidence(dir string, extra map[string][]byte, created time.Time) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	for _, name := range EvidenceFiles {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
 	files := map[string][]byte{}
 	for k, v := range extra {
 		files[k] = v
@@ -763,7 +792,24 @@ func (r *Report) Evidence(dir string, extra map[string][]byte, created time.Time
 	if r.SnapshotSeal != "" {
 		manifest["data_snapshot_seal"] = r.SnapshotSeal
 	}
-	hashes := map[string]string{}
+	return writeEvidence(dir, files, manifest, nil)
+}
+
+// writeEvidence writes files and the manifest with their SHA-256 values to dir
+// in place of the outputs of an earlier run. The manifest also lists hashes,
+// those of files that were written before.
+func writeEvidence(dir string, files map[string][]byte, manifest map[string]any, hashes map[string]string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, name := range EvidenceFiles {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if hashes == nil {
+		hashes = map[string]string{}
+	}
 	for name, b := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			return err

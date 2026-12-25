@@ -67,6 +67,7 @@ decision. Writes its reports to `--out` (default `ssca-out`).
 
 | Flag | Meaning |
 |---|---|
+| `--recursive` | scan every project in the directory and its folders, see [Several projects](#several-projects-in-one-repository) |
 | `--out DIR` | output directory for reports and the evidence bundle |
 | `--policy FILE` | policy file; `builtin` forces the built-in policy |
 | `--vex FILE` | VEX document (OpenVEX or CycloneDX), repeatable |
@@ -306,9 +307,39 @@ after the directory (`pkg:generic/NAME`, with the version that all manifests
 state if they agree), not the package of one of its ecosystems.
 `--resolve` ignores lockfiles and resolves versions from the manifests.
 
+### Several projects in one repository
+
+`ssca scan --recursive DIR` scans every project in the directory and its folders
+on its own, as `ssca scan FOLDER` would, and ends with the worst verdict: `FAIL`
+if one project has a violation, else `INCOMPLETE` if one could not be analysed
+completely, else `PASS`.
+
+- **What is a project.** A folder with one of the project files in the table
+  above. A workspace member (npm, yarn, pnpm, uv) or a Maven module whose
+  dependencies are already in the graph of another project is not scanned again,
+  unless it has a lockfile or a `requirements.txt` of its own. Folders with
+  a manifest without dependencies are counted, not scanned.
+- **The repository itself** is always the first project (`.`), even without
+  dependencies: the CI configuration is audited there, once, and there the
+  report lists the lockfiles that no project reads (see [Coverage](#coverage)).
+- **Policy.** One policy applies to all projects: `--policy` or
+  `.ssca/policy.yaml` of `DIR`. A policy file in a folder below it is not
+  applied, and the summary says so. Projects whose lockfile (without one, whose
+  manifest) `coverage_ignore` names are not scanned; the summary counts them.
+- A project that cannot be loaded makes the verdict `INCOMPLETE` and does not
+  stop the scan of the others.
+- A `package.json` without a lockfile is resolved from the registry and is always
+  an incomplete analysis. Examples and test data are best left out:
+  `coverage_ignore: [examples, tests]`.
+
+The output is described under
+[Output files](#output-files-and-reproducibility). `graph` and `sbom` read one
+directory.
+
 ### Coverage
 
-A scan reads the project files of one directory. It also looks through the
+A scan reads the project files of one directory or, with `--recursive`, of all
+projects below it. It also looks through the
 folders below it for lockfiles that it does not read: those of other projects in
 the repository (`api/uv.lock` next to a front end) and those of package managers
 that ssca does not support (Bun, Deno, PDM, pixi, Gradle, Cargo, Composer, Go,
@@ -328,9 +359,9 @@ one for the whole repository.
 
 Folders with installed packages, build output and caches are not searched
 (`node_modules`, `vendor`, `dist`, `build`, `target`, `coverage`, `.venv`,
-`.tox`, `.cache` and similar). Only lockfiles are looked for: a
-`requirements.txt` or a `pom.xml` in another folder is not reported. `graph` and
-`sbom` do not make this check.
+`.tox`, `.cache` and similar). Only lockfiles are looked for: without
+`--recursive` a `requirements.txt` or a `pom.xml` in another folder is not
+reported. `graph` and `sbom` do not make this check.
 
 ### Lockfiles that are out of sync
 
@@ -698,6 +729,17 @@ online runs refresh the cache and ignore the seal.
 | `sbom.cdx.json`, `sbom.spdx.json` | CycloneDX 1.6 and SPDX 2.3 SBOMs |
 | `manifest.json` | evidence bundle: SHA-256 of every output, tool version, policy, data snapshot ID |
 
+`scan --recursive --out DIR` writes the overview of the repository to `DIR` and
+the files above for every project to `DIR/projects/FOLDER`, laid out like the
+repository (`DIR/projects` itself holds those of the root):
+
+| File | Content |
+|---|---|
+| `summary.md`, `report.html` | the overall verdict, a table of the projects, the violations of all projects, lockfiles that are not covered, reasons of incompleteness |
+| `repository.json` | the same as data: verdict, exit code and the projects with their verdicts and the folders of their reports |
+| `findings.sarif` | the findings of all projects in one run, with paths relative to the repository |
+| `manifest.json` | SHA-256 of the files above and of the `manifest.json` of every project |
+
 **Fixed versions.** For every component with reported advisories the reports
 name the version in which they are fixed and the direct dependency that brings
 the component in (`fixed_versions` in `report.json`: `fixed_in`,
@@ -717,8 +759,8 @@ it. Every component is looked at on its own, so modules of one product can
 have different versions in the table; update them together. In `vuln.fixed` a
 finding lists all fixed versions of the package, one per release line.
 
-Each scan removes the outputs of an earlier run from `--out` before writing the
-new ones, so `manifest.json` covers every ssca file in the directory. With
+Each scan removes the outputs of an earlier run from `--out` (and from its folder
+`projects`) before writing the new ones, so `manifest.json` covers every ssca file in the directory. With
 `--now` the manifest, the generated VEX document and `report.json`
 (`evaluated_at`) carry that time, and two
 runs over the same data snapshot give the same findings, scores, worst paths

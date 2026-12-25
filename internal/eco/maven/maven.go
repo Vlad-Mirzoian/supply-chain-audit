@@ -187,6 +187,11 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		}
 	}
 	merged.Inputs = []string{"pom.xml"}
+	for _, m := range modules[1:] {
+		if rel, err := filepath.Rel(dir, m.dir); err == nil {
+			merged.Covers = append(merged.Covers, filepath.ToSlash(rel))
+		}
+	}
 	merged.Incomplete = append(merged.Incomplete, unread...)
 	for i, e := range effs {
 		if e.Packaging == "pom" && len(e.Deps) == 0 {

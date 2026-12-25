@@ -89,6 +89,11 @@ Policy: built-in default policy (the project has no .ssca/policy.yaml).
 …
 ```
 
+A repository with several projects (a front end, services, tools) is audited in
+one run; every project gets its own report and the worst verdict counts:
+
+    ssca scan --recursive --out ssca-out path/to/repository
+
 Other commands:
 
     ssca graph --tree --depth 2 .          # dependency graph and tree
@@ -112,7 +117,7 @@ Other commands:
 | `cache` / `cache seal` | inspect or freeze the data snapshot |
 | `version` | print the version (also `--version`) |
 
-Main `scan` flags: `--out`, `--policy`, `--vex`, `--offline`, `--now`,
+Main `scan` flags: `--recursive`, `--out`, `--policy`, `--vex`, `--offline`, `--now`,
 `--include-dev`, `--runtime-only`, `--reachability`. Every command prints its
 flags with `-h` (or `ssca help COMMAND`); all details are in
 [docs/USAGE.md](docs/USAGE.md).
@@ -144,11 +149,12 @@ thresholds:
 coverage_ignore: [examples]     # lockfiles in this folder need no scan
 ```
 
-A scan covers one directory. Lockfiles in other folders and those of package
-managers that ssca does not read (Cargo, Composer, Go, …) are listed in the
-report, and the verdict is `INCOMPLETE` instead of `PASS` until they are scanned
-on their own and named in `coverage_ignore`, or the policy sets
-`uncovered_lockfiles: warn`.
+A scan covers one directory, with `--recursive` every project below it as well.
+Lockfiles that were not read, for example those of package managers that ssca
+does not support (Cargo, Composer, Go, …), are listed in the report, and the
+verdict is `INCOMPLETE` instead of `PASS` until the policy names them in
+`coverage_ignore` or sets `uncovered_lockfiles: warn`. `--recursive` does not
+scan projects that `coverage_ignore` names.
 
 Without `extends` the file replaces the built-in policy and lists every rule
 that applies:

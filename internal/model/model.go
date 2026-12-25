@@ -193,6 +193,9 @@ type Graph struct {
 	// do not make the analysis incomplete.
 	Notes  []string `json:"notes,omitempty"`
 	Inputs []string `json:"inputs"` // project files that were read
+	// Covers lists the other folders whose dependencies are in the graph
+	// (workspace members, Maven modules), relative to the project directory.
+	Covers []string `json:"-"`
 	// Repositories are the package repositories that the project files
 	// declare (Maven <repositories> and <pluginRepositories>); the package
 	// manager downloads from them as well as from the public registry.

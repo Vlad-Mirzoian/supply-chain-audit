@@ -34,9 +34,7 @@ var Plugins = []common.Plugin{npm.Plugin{}, pypi.Plugin{}, maven.Plugin{}}
 // component named after the directory (pkg:generic/NAME), with the version that
 // all manifests state, if they agree.
 func BuildGraph(ctx context.Context, dir, eco string, opt common.Options) (*model.Graph, []string, error) {
-	var g *model.Graph
-	var ecos []string
-	var roots []*model.Component
+	var parts []part
 	for _, p := range Plugins {
 		if eco != "" && p.Name() != eco {
 			continue
@@ -48,16 +46,36 @@ func BuildGraph(ctx context.Context, dir, eco string, opt common.Options) (*mode
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", p.Name(), err)
 		}
-		ecos = append(ecos, p.Name())
-		roots = append(roots, pg.Nodes[pg.Root])
-		if g == nil {
-			g = pg
-			continue
-		}
-		Merge(g, pg)
+		parts = append(parts, part{p.Name(), pg})
 	}
-	if g == nil {
+	if len(parts) == 0 {
 		return nil, nil, fmt.Errorf("%w in %s", ErrNoProject, dir)
+	}
+	g, ecos := combine(dir, parts)
+	return g, ecos, nil
+}
+
+// part is the graph of one ecosystem in a directory.
+type part struct {
+	eco string
+	g   *model.Graph
+}
+
+// combine makes one graph of the ecosystems of a directory; without any it is
+// the empty graph of the directory itself.
+func combine(dir string, parts []part) (*model.Graph, []string) {
+	if len(parts) == 0 {
+		return model.NewGraph(projectRoot(dir, nil)), nil
+	}
+	g := parts[0].g
+	var ecos []string
+	var roots []*model.Component
+	for i, p := range parts {
+		ecos = append(ecos, p.eco)
+		roots = append(roots, p.g.Nodes[p.g.Root])
+		if i > 0 {
+			Merge(g, p.g)
+		}
 	}
 	if len(ecos) > 1 {
 		reroot(g, projectRoot(dir, roots))
@@ -65,7 +83,7 @@ func BuildGraph(ctx context.Context, dir, eco string, opt common.Options) (*mode
 	}
 	sccs := graph.Tarjan(g)
 	g.Cycles = graph.Cycles(g, sccs)
-	return g, ecos, nil
+	return g, ecos
 }
 
 // Merge adds the graph of another ecosystem to g: its components, its edges
@@ -101,11 +119,13 @@ func projectRoot(dir string, roots []*model.Component) *model.Component {
 	if abs, err := filepath.Abs(dir); err == nil {
 		name = filepath.Base(abs)
 	}
-	version := roots[0].Version
-	for _, r := range roots[1:] {
-		if r.Version != version {
+	version := ""
+	for i, r := range roots {
+		if i > 0 && r.Version != version {
 			version = ""
+			break
 		}
+		version = r.Version
 	}
 	c := model.NewComponent("generic", "", name, version)
 	c.PURL = model.MakePURL("generic", "", url.PathEscape(name), version)

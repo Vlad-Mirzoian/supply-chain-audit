@@ -1186,6 +1186,11 @@ func (p uvPackage) isProject() bool {
 
 func (u *uvGraph) addProject(p uvPackage) {
 	u.members[Normalise(p.Name)] = true
+	for _, k := range []string{"editable", "virtual"} {
+		if dir, _ := p.Source[k].(string); dir != "" && dir != "." {
+			u.g.Covers = append(u.g.Covers, dir)
+		}
+	}
 	if p.Metadata != nil && (p.Source["editable"] == "." || p.Source["virtual"] == ".") {
 		u.recorded = map[string]bool{}
 		addNames(u.recorded, p.Metadata.RequiresDist)

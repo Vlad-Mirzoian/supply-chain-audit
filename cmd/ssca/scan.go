@@ -19,6 +19,7 @@ import (
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/policy"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/report"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/sbom"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/vuln"
 )
 
@@ -33,6 +34,7 @@ func cmdScan(args []string) int {
 	g := addGlobal(fs)
 	g.addIncludeDev(fs)
 	policyPath := fs.String("policy", "", "policy file (default: .ssca/policy.yaml of the project if present,\nelse the built-in policy; \"builtin\" forces the built-in policy)")
+	recursive := fs.Bool("recursive", false, "scan every project in the directory and its folders, each on its own;\nthe verdict is the worst one, and one policy applies to all")
 	out := fs.String("out", "ssca-out", "output directory for reports and the evidence bundle")
 	var vex listFlag
 	fs.Var(&vex, "vex", "VEX document (OpenVEX or CycloneDX), repeatable")
@@ -93,53 +95,111 @@ func cmdScan(args []string) int {
 		Reachability: *reachFlag || pol.Reachability, Provenance: *prov, NoMetadata: *noMeta,
 		Now: now, Version: Version,
 	}
+	created := nowOr(now)
+	if err := report.ClearProjects(*out); err != nil {
+		fmt.Fprintln(os.Stderr, "error writing evidence:", err)
+		return exitIncomplete
+	}
+	if *recursive {
+		return scanAll(opts, polInfo, *out, created, *quiet)
+	}
 	rep, doc, err := core.Scan(context.Background(), opts)
 	if err != nil {
-		var sc core.SelfCheckError
-		if errors.As(err, &sc) {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return exitSelfCheck
-		}
-		fmt.Fprintln(os.Stderr, "error:", err)
-		return buildExit(err)
+		return scanFailed(err)
 	}
 	rep.Policy = polInfo
-	created := nowOr(now)
+	if err := writeReports(rep, doc, *out, created); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return exitIncomplete
+	}
+	printSummary(rep.Markdown(), *out, rep.Decision.ExitCode, *quiet)
+	for _, w := range unlockedWarnings(rep.Project.Inputs, rep.Components, "") {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
+	return rep.Decision.ExitCode
+}
+
+// scanAll is scan --recursive: the reports of every project go to a folder of
+// out/projects, the overview to out.
+func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.Time, quiet bool) int {
+	ov, docs, err := core.ScanAll(context.Background(), opts, func(step, folder string) {
+		if !quiet {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", step, folder)
+		}
+	})
+	if err != nil {
+		return scanFailed(err)
+	}
+	ov.Policy = pol
+	for i, p := range ov.Projects {
+		p.Report.Policy = pol
+		if own, _ := policy.Find(p.Report.Project.Dir, ""); p.Path != "." && own != "" {
+			ov.Notes = append(ov.Notes, fmt.Sprintf("The policy file in %s was not applied: one policy applies to all projects of a recursive scan.", p.Path))
+		}
+		if err := writeReports(p.Report, docs[i], filepath.Join(out, filepath.FromSlash(p.Reports)), created); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", p.Path, err)
+			return exitIncomplete
+		}
+	}
+	if err := ov.Evidence(out, created); err != nil {
+		fmt.Fprintln(os.Stderr, "error writing evidence:", err)
+		return exitIncomplete
+	}
+	printSummary(ov.Markdown(), out, ov.ExitCode, quiet)
+	for _, p := range ov.Projects {
+		for _, w := range unlockedWarnings(p.Report.Project.Inputs, p.Report.Components, "") {
+			fmt.Fprintf(os.Stderr, "warning: %s: %s\n", p.Path, w)
+		}
+	}
+	return ov.ExitCode
+}
+
+// scanFailed reports a scan that gave no result and returns its exit code.
+func scanFailed(err error) int {
+	fmt.Fprintln(os.Stderr, "error:", err)
+	var sc core.SelfCheckError
+	if errors.As(err, &sc) {
+		return exitSelfCheck
+	}
+	return buildExit(err)
+}
+
+// writeReports writes the evidence bundle of one project with its SBOMs.
+func writeReports(rep *report.Report, doc *sbom.Doc, out string, created time.Time) error {
 	// the root is named as by the sbom command (npm "@scope/name", Maven
 	// "group:artifact"), not by the last segment of its purl
 	cdx, err := doc.CycloneDX(doc.RootName, doc.RootVersion)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error: CycloneDX SBOM:", err)
-		return exitIncomplete
+		return fmt.Errorf("CycloneDX SBOM: %w", err)
 	}
 	spdx, err := doc.SPDX(doc.RootName)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error: SPDX SBOM:", err)
-		return exitIncomplete
+		return fmt.Errorf("SPDX SBOM: %w", err)
 	}
 	extra := map[string][]byte{"sbom.cdx.json": cdx, "sbom.spdx.json": spdx}
 	if v := autoVEX(rep, created); v != nil {
 		extra["reachability.openvex.json"] = v
 	}
-	if err := rep.Evidence(*out, extra, created); err != nil {
-		fmt.Fprintln(os.Stderr, "error writing evidence:", err)
-		return exitIncomplete
+	if err := rep.Evidence(out, extra, created); err != nil {
+		return fmt.Errorf("writing evidence: %w", err)
 	}
+	return nil
+}
+
+// printSummary prints the summary and appends it to the job summary of GitHub
+// Actions.
+func printSummary(text, out string, code int, quiet bool) {
 	if p := os.Getenv("GITHUB_STEP_SUMMARY"); p != "" {
-		if err := appendFile(p, rep.Markdown()); err != nil {
+		if err := appendFile(p, text); err != nil {
 			// the reports are written and the decision stands; only the job
 			// summary of GitHub Actions is missing
 			fmt.Fprintln(os.Stderr, "warning: GITHUB_STEP_SUMMARY:", err)
 		}
 	}
-	if !*quiet {
-		fmt.Print(rep.Markdown())
-		fmt.Printf("\nreports written to %s (exit code %d)\n", *out, rep.Decision.ExitCode)
+	if !quiet {
+		fmt.Print(text)
+		fmt.Printf("\nreports written to %s (exit code %d)\n", out, code)
 	}
-	for _, w := range unlockedWarnings(rep.Project.Inputs, rep.Components, "") {
-		fmt.Fprintln(os.Stderr, "warning:", w)
-	}
-	return rep.Decision.ExitCode
 }
 
 // appendFile appends text to the file at path, creating it if needed.
