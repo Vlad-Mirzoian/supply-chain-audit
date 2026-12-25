@@ -8,6 +8,8 @@ v=$1
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# "go install" does not use the flags below, it takes the version from the source
+grep -qx "var Version = \"$v\"" cmd/ssca/cli.go || { echo "cmd/ssca/cli.go does not have version $v" >&2; exit 1; }
 for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
   os=${t%/*}; arch=${t#*/}; ext=""
   if [ "$os" = windows ]; then ext=.exe; fi
