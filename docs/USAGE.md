@@ -624,7 +624,7 @@ cannot be read or parsed make the analysis incomplete.
 
 ### GitHub action
 
-    - uses: Vlad-Mirzoian/supply-chain-audit@5363134e6c9dc6761a6aaa6bb61c3655d7c7ebfe # v1.5.2
+    - uses: Vlad-Mirzoian/supply-chain-audit@8cb73c43af57b0946f51117390fb3eb414045b66 # v1.5.3
 
 runs `ssca scan --recursive` on the checked-out repository, writes the summary to
 the job and ends with the exit code of the scan. It runs on Linux (x64, arm64),
@@ -650,7 +650,7 @@ a file of the action and not of the release: a workflow that pins the action to 
 full commit hash runs exactly one program, whatever happens to the release. The
 commit of a release is printed by
 
-    git ls-remote https://github.com/Vlad-Mirzoian/supply-chain-audit 'v1.5.2^{}'
+    git ls-remote https://github.com/Vlad-Mirzoian/supply-chain-audit 'v1.5.3^{}'
 
 ### Templates
 
