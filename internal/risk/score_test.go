@@ -253,3 +253,48 @@ func TestSignalsExpire(t *testing.T) {
 		}
 	}
 }
+
+// Many advisories of a low severity do not add up to a higher one.
+func TestVulnerabilitiesAreLimitedBySeverity(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	v := func(cvss float64, vector string, kev bool) *model.Vulnerability {
+		return &model.Vulnerability{CVSS: cvss, CVSSVector: vector, KEV: kev}
+	}
+	times := func(n int, x *model.Vulnerability) []*model.Vulnerability {
+		var out []*model.Vulnerability
+		for range n {
+			out = append(out, x)
+		}
+		return out
+	}
+	const vec = "CVSS:4.0/x"
+	for _, x := range []struct {
+		name     string
+		vulns    []*model.Vulnerability
+		min, max float64
+	}{
+		{"none", nil, 0, 0},
+		{"one low", times(1, v(3.1, vec, false)), 0.09, 0.10},
+		{"thirty low", times(30, v(3.1, vec, false)), 0.39, 0.39},
+		{"low and medium", append(times(25, v(2, vec, false)), times(5, v(5.3, vec, false))...), 0.69, 0.69},
+		{"twenty medium", times(20, v(6.9, vec, false)), 0.69, 0.69},
+		{"twenty high", times(20, v(7, vec, false)), 0.98, 1},
+		{"medium and one high", append(times(20, v(6.9, vec, false)), v(7, vec, false)), 0.98, 1},
+		{"medium, one exploited", append(times(20, v(6.9, vec, false)), v(5.3, vec, true)), 0.98, 1},
+		{"without a rating", times(30, v(model.UnratedCVSS, "", false)), 0.98, 1},
+		{"rated 5.0", times(30, v(5, vec, false)), 0.69, 0.69},
+	} {
+		c := model.NewComponent(model.PyPI, "", "lib", "1.0")
+		c.Scope = model.ScopeRuntime
+		g := model.NewGraph(model.NewComponent(model.PyPI, "", "app", "1.0"))
+		g.AddNode(c)
+		var fs []*model.Finding
+		for _, vu := range x.vulns {
+			fs = append(fs, &model.Finding{Kind: model.KindVulnerability, Component: c.PURL, Vuln: vu})
+		}
+		s := ScoreGraph(g, Input{Findings: map[string][]*model.Finding{c.PURL: fs}}, DefaultWeights(), now)[c.PURL]
+		if s.V < x.min-1e-9 || s.V > x.max+1e-9 {
+			t.Errorf("%s: V %.3f, want %.2f to %.2f", x.name, s.V, x.min, x.max)
+		}
+	}
+}

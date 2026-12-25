@@ -475,6 +475,13 @@ type Vulnerability struct {
 	LocallyConfirmed bool   `json:"locally_confirmed"`
 }
 
+// UnratedCVSS is the neutral score of an advisory that has neither a CVSS
+// vector nor a severity rating.
+const UnratedCVSS = 5.0
+
+// Unrated reports whether the advisory says nothing about its severity.
+func (v *Vulnerability) Unrated() bool { return v.CVSS == UnratedCVSS && v.CVSSVector == "" }
+
 // FixedVersion names the version in which the reported advisories of a
 // component are fixed. It is derived from the advisories alone: whether the
 // version is compatible with the project, has advisories of its own or has a

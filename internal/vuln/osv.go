@@ -489,7 +489,7 @@ func baseScore(r *OSV) (float64, string) {
 			return 2.5, ""
 		}
 	}
-	return 5.0, "" // neutral value
+	return model.UnratedCVSS, "" // neutral value
 }
 
 func sevOf(score float64, r *OSV) string {

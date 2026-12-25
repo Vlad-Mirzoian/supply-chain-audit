@@ -288,6 +288,24 @@ func VulnProb(cvss, epss float64, kev bool) float64 {
 	return cvss / 10 * (0.3 + 0.7*e)
 }
 
+// vulnLimit is the highest V that advisories of the severity of v can give
+// together: the upper bound of the CVSS range of that severity. The noisy-OR
+// of thirty low advisories is close to 1, although none of them, and nothing
+// that is known about their combination, is worse than low. An exploited
+// vulnerability, one without a rating and the severities from high upwards
+// have no limit.
+func vulnLimit(v *model.Vulnerability) float64 {
+	switch {
+	case v.KEV || v.Unrated():
+		return 1
+	case v.CVSS < 4:
+		return 0.39
+	case v.CVSS < 7:
+		return 0.69
+	}
+	return 1
+}
+
 // Input bundles the per-component evidence for ScoreGraph.
 type Input struct {
 	Findings map[string][]*model.Finding
@@ -302,6 +320,7 @@ func ScoreGraph(g *model.Graph, in Input, w Weights, now time.Time) map[string]*
 		s := &model.Score{PURL: c.PURL, Scope: c.Scope}
 		scores[c.PURL] = s
 		var probs []float64
+		limit := 0.0
 		unreachable, anyVuln := true, false
 		for _, f := range in.Findings[c.PURL] {
 			if f.Kind == model.KindMalicious && !f.Suppressed {
@@ -315,8 +334,9 @@ func ScoreGraph(g *model.Graph, in Input, w Weights, now time.Time) map[string]*
 				unreachable = false
 			}
 			probs = append(probs, VulnProb(f.Vuln.CVSS, f.Vuln.EPSS, f.Vuln.KEV))
+			limit = math.Max(limit, vulnLimit(f.Vuln))
 		}
-		s.V = NoisyOr(probs)
+		s.V = math.Min(NoisyOr(probs), limit)
 		s.C = Exposure(c, anyVuln && unreachable)
 		s.H, s.Health = Health(c, w, now)
 		var ms []float64
