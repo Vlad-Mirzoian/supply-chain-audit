@@ -35,8 +35,12 @@ const (
 	Unknown = "unknown"
 )
 
-// MaxArchive limits the size of a downloaded archive.
+// MaxArchive limits the size of a downloaded archive and of a source file.
 const MaxArchive = 40 << 20
+
+// maxConfig limits the size of a configuration file of the application: a
+// larger one holds data.
+const maxConfig = 2 << 20
 
 var (
 	jsReq     = regexp.MustCompile(`(?:require|import)\s*\(\s*['"]([^'"\s]+)['"]\s*\)`)
@@ -54,6 +58,9 @@ type imports struct {
 	dynamic bool
 	ok      bool
 	files   int // source files of the code base that were read
+	// unread lists source files and folders of the application that could not
+	// be read; what they import is not known
+	unread []string
 }
 
 func npmName(spec string) string {
@@ -142,6 +149,13 @@ var manifestFile = map[string]bool{"package.json": true, "package-lock.json": tr
 	"pnpm-lock.yaml": true, "yarn.lock": true, "pyproject.toml": true, "poetry.lock": true, "uv.lock": true,
 	"Pipfile.lock": true, "tsconfig.json": true, ".pre-commit-config.yaml": true, "renovate.json": true}
 
+// sourceFile and configFile list the extensions of the files of an application
+// that say what it uses.
+var (
+	sourceFile = map[string][]string{model.NPM: {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue"}, model.PyPI: {".py"}}
+	configFile = []string{".json", ".yml", ".yaml", ".cfg", ".ini", ".toml"}
+)
+
 // AppImports scans the project's own source files. Only source files of the
 // ecosystem (not configuration files or tests) count as evidence: without any,
 // the imports of the application are not known and the result is not ok, so
@@ -151,46 +165,88 @@ func AppImports(dir, eco string) imports {
 	im := imports{names: map[string]bool{}}
 	dir = common.WalkRoot(dir)
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if p != dir && common.SkipDir(d.Name()) {
+		rp, _ := filepath.Rel(dir, p)
+		if p != dir && d != nil && common.SkipDir(d.Name()) {
+			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		rp, _ := filepath.Rel(dir, p)
-		if isTestPath(rp) {
+		if err != nil {
+			if !isTestPath(rp + "/x") {
+				im.unread = append(im.unread, filepath.ToSlash(rp))
+			}
 			return nil
 		}
-		ext := filepath.Ext(p)
-		st, _ := d.Info()
-		if st != nil && st.Size() > 2<<20 {
+		if d.IsDir() || isTestPath(rp) {
 			return nil
 		}
-		switch {
-		case eco == model.NPM && (ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".ts" || ext == ".tsx" || ext == ".jsx" || ext == ".vue"):
-			if b, err := os.ReadFile(p); err == nil {
-				scanJS(b, &im)
-				scanStrings(b, &im, false)
-				im.files++
-			}
-		case eco == model.PyPI && ext == ".py":
-			if b, err := os.ReadFile(p); err == nil {
-				scanPy(b, &im)
-				scanStrings(b, &im, true)
-				im.files++
-			}
-		case (ext == ".json" || ext == ".yml" || ext == ".yaml" || ext == ".cfg" || ext == ".ini" || ext == ".toml") && !manifestFile[filepath.Base(p)]:
-			if b, err := os.ReadFile(p); err == nil {
-				scanStrings(b, &im, eco == model.PyPI)
-			}
+		if d.Type()&fs.ModeSymlink != 0 && linksToOtherFolder(dir, p) || im.readFile(p, eco) != nil {
+			im.unread = append(im.unread, filepath.ToSlash(rp))
 		}
 		return nil
 	})
 	im.ok = im.files > 0
 	return im
+}
+
+// readFile scans a file of the application, if it is one that says what the
+// application uses.
+func (im *imports) readFile(p, eco string) error {
+	ext := filepath.Ext(p)
+	source := slices.Contains(sourceFile[eco], ext)
+	if !source && (!slices.Contains(configFile, ext) || manifestFile[filepath.Base(p)]) {
+		return nil
+	}
+	st, err := os.Stat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil // a link that points nowhere
+	case err != nil:
+		return err
+	case st.IsDir():
+		return nil // a link to a folder of the project
+	case !st.Mode().IsRegular():
+		return errors.New("not a regular file")
+	case !source && st.Size() > maxConfig:
+		return nil
+	case st.Size() > MaxArchive:
+		return errors.New("too large")
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	scanStrings(b, im, eco == model.PyPI)
+	if !source {
+		return nil
+	}
+	im.files++
+	if eco == model.PyPI {
+		scanPy(b, im)
+	} else {
+		scanJS(b, im)
+	}
+	return nil
+}
+
+// linksToOtherFolder reports whether a link leads to a folder outside the
+// project: the walk does not follow links, and only the folders of the project
+// are read at their own place.
+func linksToOtherFolder(dir, link string) bool {
+	to, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	if st, err := os.Stat(to); err != nil || !st.IsDir() {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return true
+	}
+	rel, err := filepath.Rel(root, to)
+	return err != nil || !filepath.IsLocal(rel)
 }
 
 // Analyzer computes reachability for a graph.
@@ -202,6 +258,10 @@ type Analyzer struct {
 	// NoSource lists the ecosystems for which no source file of the
 	// application was found; their components are Unknown.
 	NoSource []string
+	// Unread lists, by ecosystem, the source files and folders of the
+	// application that could not be read; the components that the analysis
+	// did not reach are Unknown then, since these files may use them.
+	Unread map[string][]string
 }
 
 // Result maps component purls to Yes, No or Unknown.
@@ -210,7 +270,8 @@ type Result map[string]string
 // Run performs the analysis. Every component is analysed according to its own
 // ecosystem, so that a project with several ecosystems (an npm front end next
 // to a Python back end) is handled; ecosystems without an import scanner, and
-// ecosystems without any source file of the application in Dir, are Unknown.
+// ecosystems without any source file of the application in Dir, are Unknown,
+// as is a component that only a file that could not be read may use.
 func (a *Analyzer) Run(ctx context.Context, g *model.Graph) Result {
 	u := &usage{g: g, app: a.appImports(g)}
 	res := Result{}
@@ -225,9 +286,13 @@ func (a *Analyzer) Run(ctx context.Context, g *model.Graph) Result {
 	u.packages = a.packages(ctx, comps)
 	reached := u.reached()
 	for _, c := range comps {
-		res[c.PURL] = No
-		if reached[c.PURL] {
+		switch {
+		case reached[c.PURL]:
 			res[c.PURL] = Yes
+		case len(a.Unread[c.Ecosystem]) > 0:
+			res[c.PURL] = Unknown
+		default:
+			res[c.PURL] = No
 		}
 	}
 	return res
@@ -237,13 +302,17 @@ func (a *Analyzer) Run(ctx context.Context, g *model.Graph) Result {
 // the graph that has an import scanner.
 func (a *Analyzer) appImports(g *model.Graph) map[string]imports {
 	app := map[string]imports{}
+	a.Unread = map[string][]string{}
 	for _, c := range g.Components() {
 		if c.Ecosystem != model.NPM && c.Ecosystem != model.PyPI {
 			continue
 		}
 		if _, ok := app[c.Ecosystem]; !ok {
-			app[c.Ecosystem] = AppImports(a.Dir, c.Ecosystem)
-			if !app[c.Ecosystem].ok {
+			im := AppImports(a.Dir, c.Ecosystem)
+			app[c.Ecosystem] = im
+			if len(im.unread) > 0 {
+				a.Unread[c.Ecosystem] = im.unread
+			} else if !im.ok {
 				a.NoSource = append(a.NoSource, c.Ecosystem)
 			}
 		}

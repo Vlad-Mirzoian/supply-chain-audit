@@ -144,14 +144,19 @@ func (s *scan) checkCoverage() {
 	if len(open) == 0 || s.Policy.Thresholds.UncoveredLockfiles != "fail" {
 		return
 	}
-	const show = 5
-	names, what := open, "lockfiles of the project are"
+	what := "lockfiles of the project are"
 	if len(open) == 1 {
 		what = "lockfile of the project is"
 	}
-	if len(open) > show {
-		names = append(open[:show:show], fmt.Sprintf("and %d more", len(open)-show))
-	}
 	s.incomplete = append(s.incomplete, fmt.Sprintf("%d %s not covered by this scan: %s (coverage_ignore or thresholds.uncovered_lockfiles: warn of the policy accepts this)",
-		len(open), what, strings.Join(names, ", ")))
+		len(open), what, listSome(open)))
+}
+
+// listSome joins the first five names and says how many follow.
+func listSome(names []string) string {
+	const show = 5
+	if len(names) > show {
+		names = append(names[:show:show], fmt.Sprintf("and %d more", len(names)-show))
+	}
+	return strings.Join(names, ", ")
 }

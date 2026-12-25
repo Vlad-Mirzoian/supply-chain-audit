@@ -268,7 +268,10 @@ runtime dependency also needs is runtime.
   graph, the SBOM and every check (the runtime view that other scanners report).
 - **`dev_heuristics: false`** in the policy limits registry metadata and
   indicators to the production scopes.
-- **Reachability analysis** covers production packages only.
+- **Reachability analysis** covers production packages only. A package is
+  `unknown`, not unreachable, if the project has no source files or if some of
+  them could not be read (over 40 MB, no permission, a link to a folder outside
+  the project); the report names them.
 
 Development requirement files are resolved with the runtime versions fixed, so
 the production part of the graph does not change; `-e .` is ignored there, and

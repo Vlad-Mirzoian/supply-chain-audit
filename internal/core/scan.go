@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -422,6 +424,10 @@ func (s *scan) analyseReachability(ctx context.Context) {
 	s.r.Counters["reach_no_source"] = len(an.NoSource)
 	for _, eco := range an.NoSource {
 		s.reachNotes = append(s.reachNotes, fmt.Sprintf("reachability: no %s source files of the application under %s; reachability of %s packages is unknown", eco, s.Dir, eco))
+	}
+	for _, eco := range slices.Sorted(maps.Keys(an.Unread)) {
+		s.reachNotes = append(s.reachNotes, fmt.Sprintf("reachability: source files or folders of the application could not be read (%s); reachability of the %s packages that the other files do not use is unknown",
+			listSome(an.Unread[eco]), eco))
 	}
 }
 
