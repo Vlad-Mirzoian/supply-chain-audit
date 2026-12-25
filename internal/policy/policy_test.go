@@ -61,6 +61,31 @@ func TestDefaultPolicy(t *testing.T) {
 	}
 }
 
+// The accepted results are sorted like the violations: integrity findings come
+// in a random order, and the report changed from run to run.
+func TestExceptedAreSorted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.yaml")
+	if err := os.WriteFile(path, []byte("extends: builtin\nexceptions:\n  - rule: integrity-failure\n    reason: ok\n    expires: 2027-12-31\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := subject()
+	s.Findings = nil
+	for _, n := range []string{"c", "a", "d", "b"} {
+		s.Findings = append(s.Findings, &model.Finding{ID: "SSCA-HASH-MISMATCH", Kind: model.KindIntegrity, Rule: "hash-mismatch", Severity: model.SevCritical, Component: "pkg:npm/" + n + "@1"})
+	}
+	var got []string
+	for _, v := range p.Evaluate(s).Excepted {
+		got = append(got, v.Component)
+	}
+	if want := "pkg:npm/a@1 pkg:npm/b@1 pkg:npm/c@1 pkg:npm/d@1"; strings.Join(got, " ") != want {
+		t.Errorf("accepted: %v", got)
+	}
+}
+
 func TestExceptionsExpire(t *testing.T) {
 	src := `version: 1
 rules:

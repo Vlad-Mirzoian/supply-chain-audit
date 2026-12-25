@@ -84,6 +84,18 @@ func TestPyPIRegistryFields(t *testing.T) {
 	if m.Repository != "github.com/o/x" || len(m.InstallScripts) != 1 || len(m.PrevInstallScripts) != 0 {
 		t.Errorf("repository %q, install scripts %v, before %v", m.Repository, m.InstallScripts, m.PrevInstallScripts)
 	}
+	// of several links every run takes the same one, a link to the code before
+	// the homepage (it was a random one)
+	vi := &pypi.VersionInfo{}
+	vi.Info.ProjectURLs = map[string]string{"Homepage": "https://github.com/o/site", "homepage": "https://github.com/o/site2", "Code": "https://github.com/o/code",
+		"Repository": "https://github.com/o/repo", "Source": "https://github.com/o/source", "Bugs": "https://github.com/o/bugs"}
+	for range 30 {
+		m := &model.PackageMeta{}
+		NewCollector(netx.New("", true), time.Now()).pypiInfo(context.Background(), m, vi)
+		if m.Repository != "github.com/o/code" {
+			t.Fatalf("repository %q", m.Repository)
+		}
+	}
 }
 
 // A first release numbered 90 or higher is an anomalous version; a package with

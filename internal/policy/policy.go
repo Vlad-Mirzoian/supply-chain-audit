@@ -589,6 +589,7 @@ func (p *Policy) Evaluate(sub Subject) Decision {
 	d := e.d
 	sortViolations(d.Violations)
 	sortViolations(d.Warnings)
+	sortViolations(d.Excepted)
 	sort.Strings(d.Errors)
 	d.Incomplete = len(sub.Incomplete) > 0 || len(d.Errors) > 0
 	switch {

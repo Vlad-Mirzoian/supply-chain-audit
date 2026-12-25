@@ -4,8 +4,10 @@
 package risk
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"mime"
 	"net/url"
 	"slices"
@@ -523,7 +525,14 @@ func (c *Collector) pypiInfo(ctx context.Context, m *model.PackageMeta, vi *pypi
 	if m.Repository != "" {
 		return
 	}
-	for k, u := range vi.Info.ProjectURLs {
+	// in a fixed order, so that every run takes the same link: one that names
+	// the code before the homepage
+	labels := slices.SortedFunc(maps.Keys(vi.Info.ProjectURLs), func(a, b string) int {
+		home := func(l string) int { return strings.Count(strings.ToLower(l), "homepage") }
+		return cmp.Or(home(a)-home(b), strings.Compare(a, b))
+	})
+	for _, k := range labels {
+		u := vi.Info.ProjectURLs[k]
 		if strings.Contains(u, "github.com") && sourceLabel(strings.ToLower(k)) {
 			m.Repository = normaliseRepo(u)
 			break
