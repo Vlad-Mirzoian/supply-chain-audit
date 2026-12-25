@@ -6,8 +6,33 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-25
+
 ### Fixed
 
+- `--reachability`: source files of the project over 2 MB and files or folders that could not be read were skipped without a word, and the
+  packages that only they use counted as not reachable: their vulnerabilities did not block the build, and the VEX document called them
+  "not affected". Now files up to 40 MB are read; if a file cannot be read, these packages are `unknown`, and the report names the file.
+- `--reachability`: source files over 4 MB inside a package were skipped too, so a package that only they use counted as not reachable. Now
+  files up to 40 MB are read, and a package with a larger one may use all its dependencies.
+- Maven: dependencies of another type than `jar` and `bundle` were left out without a word, for example Groovy as `<type>pom</type>`, `ejb` or
+  `test-jar`; a project with only such dependencies passed. Now every type counts, as in Maven.
+- Maven: an artifact with a classifier no longer hides the version of the plain jar. Maven chooses the version of each on its own.
+- Maven: a version or scope in the `dependencyManagement` of a POM or its parent wins over an imported BOM, also if the import stands first.
+  Before, that of the BOM was used, for example the version of Spring Boot instead of the one that the project declares: vulnerabilities could
+  be missed, and test dependencies of a library could be listed.
+- Maven: modules are read at any depth. Before, those below the eighth level were left out without a word.
+- An answer of OSV.dev, EPSS or CISA KEV without the data that was asked for (`{}`) counted as "no vulnerabilities". Now the result is
+  incomplete (exit code 2).
+- A result that could not be written to the standard output (`ssca graph --json > file` on a full disk) ended with exit code 0. Now it is 2,
+  with the reason; a violation or another error keeps its code.
+- SBOMs of other tools: `ssca sbom --validate` and `ssca diff` skipped packages without a purl, so an SBOM with four such packages out of
+  five could reach 100 %. Now they count in the assessment, and `diff` names them and ends with exit code 2.
+- SPDX SBOM: a licence expression ("MIT OR ISC") is written as the declared licence, not as `NOASSERTION`. CycloneDX SBOM: licence text that
+  is no SPDX expression is written as a name; as an expression it made the document invalid.
+- Two scans of the same data give the same report: the order of the accepted findings and, for PyPI packages with several GitHub links, the
+  source repository could change from run to run.
+- An answer "gone" (410) of a registry was read from the cache as an empty document.
 - npm without a lockfile: a package that the project installs under another name (`"vite": "npm:rolldown-vite@7.3.1"`) is used for every
   dependency on that name if the version fits, as npm does it. Before, the graph had an additional package that npm does not install.
 
@@ -185,7 +210,8 @@ A project that passed with 1.3.1 can end with `INCOMPLETE` (exit code 2) in this
 First public version: dependency graph, SBOMs, vulnerabilities, integrity and provenance, package risk, CI audit, policy and reports for
 npm, PyPI and Maven.
 
-[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...main
+[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.2...main
+[1.5.2]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.3.1...v1.4.0

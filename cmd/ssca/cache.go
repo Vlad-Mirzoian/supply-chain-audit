@@ -48,8 +48,8 @@ func cmdCache(args []string) int {
 		if *asJSON {
 			printJSON(map[string]any{"seal": s.ID, "files": len(s.Files), "created": s.Created})
 		} else {
-			fmt.Printf("sealed %s: %d files, seal %s\n", *dir, len(s.Files), s.ID)
-			fmt.Println("  offline runs on this cache check every file they read; a policy can require it (data_snapshot: " + s.ID + ")")
+			fmt.Fprintf(console, "sealed %s: %d files, seal %s\n", *dir, len(s.Files), s.ID)
+			fmt.Fprintln(console, "  offline runs on this cache check every file they read; a policy can require it (data_snapshot: "+s.ID+")")
 		}
 		return exitOK
 	}
@@ -71,12 +71,12 @@ func cmdCache(args []string) int {
 		}
 		printJSON(out)
 	} else {
-		printCache(os.Stdout, st, root)
+		printCache(console, st, root)
 		switch {
 		case serr != nil:
-			fmt.Println("  seal         invalid:", serr)
+			fmt.Fprintln(console, "  seal         invalid:", serr)
 		case sl != nil:
-			fmt.Printf("  seal         %s (%d files, %s)\n", sl.ID, len(sl.Files), sl.Created.Format("2006-01-02"))
+			fmt.Fprintf(console, "  seal         %s (%d files, %s)\n", sl.ID, len(sl.Files), sl.Created.Format("2006-01-02"))
 		}
 	}
 	if serr != nil {

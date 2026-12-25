@@ -113,69 +113,95 @@ func within(u, base string) bool {
 // signals of expires are marked as expired when the release is older than
 // SignalMaxAgeDays; without a known release date they count.
 func Signals(c *model.Component, ix *Index, w Weights, in Internal, now time.Time) ([]model.Signal, []Squat) {
-	var out []model.Signal
-	old := c.Meta != nil && !c.Meta.PublishedAt.IsZero() && now.Sub(c.Meta.PublishedAt).Hours()/24 > w.SignalMaxAgeDays
-	add := func(name string, v float64, reason string) {
-		if v > 0 {
-			out = append(out, model.Signal{Name: name, Value: math.Min(v, 1), Reason: reason, Expired: old && expires[name]})
-		}
-	}
+	s := &signals{w: w, old: c.Meta != nil && !c.Meta.PublishedAt.IsZero() && now.Sub(c.Meta.PublishedAt).Hours()/24 > w.SignalMaxAgeDays}
 	var squats []Squat
 	if ix != nil && !in.IsInternal(c.FullName()) {
-		dl := int64(-1)
-		if c.Meta != nil && c.Meta.Downloads > 0 {
-			dl = c.Meta.Downloads
-		}
-		squats = ix.Check(c.FullName(), dl)
-		if len(squats) > 0 {
-			s := squats[0]
-			add("typosquat", w.TyposquatFactor*s.Similarity,
-				fmt.Sprintf("name similar to popular package %q (%s, similarity %.2f)", s.Target, s.Class, s.Similarity))
-		}
+		squats = s.typosquat(c, ix)
 	}
 	if why := in.confusion(c); why != "" {
-		add("dependency_confusion", w.sig("dependency_confusion"), why)
+		s.add("dependency_confusion", why)
 	}
-	m := c.Meta
-	if m == nil {
-		return out, squats
+	if c.Meta != nil {
+		s.installScript(c.Meta)
+		s.changes(c.Version, c.Meta)
+		s.state(c.Meta, now)
 	}
-	if len(m.InstallScripts) > 0 {
-		if m.PreviousVersion != "" && len(m.PrevInstallScripts) == 0 {
-			add("install_script_added", w.sig("install_script_added"), "install-time script added in this release: "+m.InstallScripts[0])
-		} else {
-			add("install_script", w.sig("install_script"), "install-time script: "+m.InstallScripts[0])
-		}
+	return s.out, squats
+}
+
+// signals collects the signals of one component.
+type signals struct {
+	w   Weights
+	old bool // the release is older than SignalMaxAgeDays
+	out []model.Signal
+}
+
+// add adds a signal with the value that the weights give it.
+func (s *signals) add(name, reason string) { s.addValue(name, s.w.sig(name), reason) }
+
+func (s *signals) addValue(name string, v float64, reason string) {
+	if v > 0 {
+		s.out = append(s.out, model.Signal{Name: name, Value: math.Min(v, 1), Reason: reason, Expired: s.old && expires[name]})
 	}
+}
+
+func (s *signals) typosquat(c *model.Component, ix *Index) []Squat {
+	dl := int64(-1)
+	if c.Meta != nil && c.Meta.Downloads > 0 {
+		dl = c.Meta.Downloads
+	}
+	squats := ix.Check(c.FullName(), dl)
+	if len(squats) > 0 {
+		q := squats[0]
+		s.addValue("typosquat", s.w.TyposquatFactor*q.Similarity,
+			fmt.Sprintf("name similar to popular package %q (%s, similarity %.2f)", q.Target, q.Class, q.Similarity))
+	}
+	return squats
+}
+
+func (s *signals) installScript(m *model.PackageMeta) {
+	switch {
+	case len(m.InstallScripts) == 0:
+	case m.PreviousVersion != "" && len(m.PrevInstallScripts) == 0:
+		s.add("install_script_added", "install-time script added in this release: "+m.InstallScripts[0])
+	default:
+		s.add("install_script", "install-time script: "+m.InstallScripts[0])
+	}
+}
+
+// changes compares the release with the previous version.
+func (s *signals) changes(version string, m *model.PackageMeta) {
 	// a change of publisher is suspicious only if the new account was not a
 	// maintainer before and the release is not published from CI with
 	// provenance (moving to trusted publishing is the opposite of an attack)
 	if m.Publisher != "" && m.PreviousPublisher != "" && m.Publisher != m.PreviousPublisher &&
 		!anyIn(strings.Split(m.Publisher, ", "), m.PrevMaintainers) && !m.HasProvenance {
-		add("publisher_changed", w.sig("publisher_changed"), fmt.Sprintf("published by %q, previous version by %q", m.Publisher, m.PreviousPublisher))
+		s.add("publisher_changed", fmt.Sprintf("published by %q, previous version by %q", m.Publisher, m.PreviousPublisher))
 	}
 	if m.PrevHasProvenance && !m.HasProvenance {
-		add("provenance_regression", w.sig("provenance_regression"), "provenance missing although version "+m.PreviousVersion+" had it")
+		s.add("provenance_regression", "provenance missing although version "+m.PreviousVersion+" had it")
 	}
-	if len(m.NewDependencies) > 0 && m.NewDepMinAgeDays >= 0 && m.NewDepMinAgeDays < w.CooldownDays {
-		add("young_new_dependency", w.sig("young_new_dependency"),
-			fmt.Sprintf("new dependency %s was %.1f days old when the release was published", strings.Join(m.NewDependencies, ", "), m.NewDepMinAgeDays))
+	if len(m.NewDependencies) > 0 && m.NewDepMinAgeDays >= 0 && m.NewDepMinAgeDays < s.w.CooldownDays {
+		s.add("young_new_dependency", fmt.Sprintf("new dependency %s was %.1f days old when the release was published", strings.Join(m.NewDependencies, ", "), m.NewDepMinAgeDays))
 	}
-	if jump(c.Version, m.PreviousVersion) {
-		add("version_jump", w.sig("version_jump"), "anomalous version jump from "+m.PreviousVersion+" to "+c.Version)
-	} else if m.PreviousVersion == "" && major(c.Version) >= 90 {
-		add("version_jump", w.sig("version_jump"), "first published version is "+c.Version)
+	if jump(version, m.PreviousVersion) {
+		s.add("version_jump", "anomalous version jump from "+m.PreviousVersion+" to "+version)
+	} else if m.PreviousVersion == "" && major(version) >= 90 {
+		s.add("version_jump", "first published version is "+version)
 	}
+}
+
+// state looks at the release alone: its age and whether it is deprecated.
+func (s *signals) state(m *model.PackageMeta, now time.Time) {
 	if !m.PublishedAt.IsZero() {
 		age := now.Sub(m.PublishedAt).Hours() / 24
-		if age >= 0 && age < w.CooldownDays {
-			add("cooldown", w.sig("cooldown"), fmt.Sprintf("release is %.1f days old (cooldown %.0f days)", age, w.CooldownDays))
+		if age >= 0 && age < s.w.CooldownDays {
+			s.add("cooldown", fmt.Sprintf("release is %.1f days old (cooldown %.0f days)", age, s.w.CooldownDays))
 		}
 	}
 	if m.Deprecated != "" {
-		add("deprecated", w.sig("deprecated"), "deprecated: "+m.Deprecated)
+		s.add("deprecated", "deprecated: "+m.Deprecated)
 	}
-	return out, squats
 }
 
 func host(u string) string {
@@ -317,91 +343,113 @@ type Input struct {
 func ScoreGraph(g *model.Graph, in Input, w Weights, now time.Time) map[string]*model.Score {
 	scores := map[string]*model.Score{}
 	for _, c := range g.Components() {
-		s := &model.Score{PURL: c.PURL, Scope: c.Scope}
-		scores[c.PURL] = s
-		var probs []float64
-		limit := 0.0
-		unreachable, anyVuln := true, false
-		for _, f := range in.Findings[c.PURL] {
-			if f.Kind == model.KindMalicious && !f.Suppressed {
-				s.Override = "known malicious (" + f.ID + ")"
-			}
-			if f.Kind != model.KindVulnerability || f.Suppressed || f.Vuln == nil {
-				continue
-			}
-			anyVuln = true
-			if f.Vuln.Reachable != "no" {
-				unreachable = false
-			}
-			probs = append(probs, VulnProb(f.Vuln.CVSS, f.Vuln.EPSS, f.Vuln.KEV))
-			limit = math.Max(limit, vulnLimit(f.Vuln))
-		}
-		s.V = math.Min(NoisyOr(probs), limit)
-		s.C = Exposure(c, anyVuln && unreachable)
-		s.H, s.Health = Health(c, w, now)
-		var ms []float64
-		for _, sg := range in.Signals[c.PURL] {
-			if sg.Expired {
-				s.Expired = append(s.Expired, sg)
-				continue
-			}
-			s.Signals = append(s.Signals, sg)
-			ms = append(ms, sg.Value)
-		}
-		s.M = NoisyOr(ms)
-		s.CRS = 100 * (1 - (1-s.C*s.V)*(1-w.HealthFactor*s.H)*(1-s.M))
-		if s.Override != "" {
-			s.CRS = 100
-		}
-		s.CRS = math.Round(s.CRS*10) / 10
-		s.Band = model.BandOf(s.CRS)
+		scores[c.PURL] = scoreOne(c, in.Findings[c.PURL], in.Signals[c.PURL], w, now)
 	}
-	// propagation over the condensation (lines 10-14)
-	sccs := graph.Tarjan(g)
-	comp := graph.Condensation(sccs)
-	rk := make([]float64, len(sccs))
-	worstChild := make([]string, len(sccs))
-	best := make([]string, len(sccs))
-	plen := make([]int, len(sccs)) // length of the worst path below the SCC
-	for i, members := range sccs { // sinks first = reverse topological order
-		for _, v := range members {
-			if s := scores[v]; s != nil && (best[i] == "" || s.CRS > rk[i] || s.CRS == rk[i] && v < best[i]) {
-				rk[i], best[i] = s.CRS, v
-			}
-		}
-		// ties are broken by the shorter path and then by the PURL, so that
-		// the worst path does not depend on the order of the lockfile entries
-		for _, v := range members {
-			for _, e := range g.Out[v] {
-				j := comp[e.To]
-				if j == i || rk[j] < rk[i] || rk[j] == rk[i] && worstChild[i] == "" {
-					continue
-				}
-				if rk[j] > rk[i] || plen[j]+1 < plen[i] || plen[j]+1 == plen[i] && e.To < worstChild[i] {
-					rk[i], worstChild[i], plen[i] = rk[j], e.To, plen[j]+1
-				}
-			}
-		}
-	}
+	p := propagate(g, scores)
 	for id, s := range scores {
-		i := comp[id]
-		s.Subtree = rk[i]
-		path := []string{id}
-		for cur := i; worstChild[cur] != ""; {
-			nxt := worstChild[cur]
-			path = append(path, nxt)
-			cur = comp[nxt]
-			if len(path) > 64 {
-				break
-			}
-		}
-		if last := path[len(path)-1]; scores[last] != nil && scores[last].CRS < s.Subtree {
-			// the maximum sits inside the SCC of the last node
-			path = append(path, best[comp[last]])
-		}
-		s.WorstPath = path
+		s.Subtree = p.risk[p.comp[id]]
+		s.WorstPath = p.worstPath(id, scores)
 	}
 	return scores
+}
+
+// scoreOne computes the CRS of one component from its own evidence.
+func scoreOne(c *model.Component, findings []*model.Finding, signals []model.Signal, w Weights, now time.Time) *model.Score {
+	s := &model.Score{PURL: c.PURL, Scope: c.Scope}
+	var probs []float64
+	limit := 0.0
+	unreachable, anyVuln := true, false
+	for _, f := range findings {
+		if f.Kind == model.KindMalicious && !f.Suppressed {
+			s.Override = "known malicious (" + f.ID + ")"
+		}
+		if f.Kind != model.KindVulnerability || f.Suppressed || f.Vuln == nil {
+			continue
+		}
+		anyVuln = true
+		if f.Vuln.Reachable != "no" {
+			unreachable = false
+		}
+		probs = append(probs, VulnProb(f.Vuln.CVSS, f.Vuln.EPSS, f.Vuln.KEV))
+		limit = math.Max(limit, vulnLimit(f.Vuln))
+	}
+	s.V = math.Min(NoisyOr(probs), limit)
+	s.C = Exposure(c, anyVuln && unreachable)
+	s.H, s.Health = Health(c, w, now)
+	var ms []float64
+	for _, sg := range signals {
+		if sg.Expired {
+			s.Expired = append(s.Expired, sg)
+			continue
+		}
+		s.Signals = append(s.Signals, sg)
+		ms = append(ms, sg.Value)
+	}
+	s.M = NoisyOr(ms)
+	s.CRS = 100 * (1 - (1-s.C*s.V)*(1-w.HealthFactor*s.H)*(1-s.M))
+	if s.Override != "" {
+		s.CRS = 100
+	}
+	s.CRS = math.Round(s.CRS*10) / 10
+	s.Band = model.BandOf(s.CRS)
+	return s
+}
+
+// propagation is the subtree risk over the condensation of the graph (lines
+// 10-14): one entry for each strongly connected component (SCC).
+type propagation struct {
+	comp map[string]int // package -> its SCC
+	risk []float64
+	best []string // the package with the highest CRS in the SCC
+	next []string // where the worst path leaves the SCC ("": the risk is its own)
+	plen []int    // length of the worst path below the SCC
+}
+
+func propagate(g *model.Graph, scores map[string]*model.Score) *propagation {
+	sccs := graph.Tarjan(g)
+	p := &propagation{comp: graph.Condensation(sccs), risk: make([]float64, len(sccs)), best: make([]string, len(sccs)),
+		next: make([]string, len(sccs)), plen: make([]int, len(sccs))}
+	for i, members := range sccs { // sinks first = reverse topological order
+		for _, v := range members {
+			if s := scores[v]; s != nil && (p.best[i] == "" || s.CRS > p.risk[i] || s.CRS == p.risk[i] && v < p.best[i]) {
+				p.risk[i], p.best[i] = s.CRS, v
+			}
+		}
+		for _, v := range members {
+			for _, e := range g.Out[v] {
+				p.follow(i, e.To)
+			}
+		}
+	}
+	return p
+}
+
+// follow takes the risk of the dependency to over to the SCC i if it is higher.
+// Ties are broken by the shorter path and then by the PURL, so that the worst
+// path does not depend on the order of the lockfile entries.
+func (p *propagation) follow(i int, to string) {
+	j := p.comp[to]
+	if j == i || p.risk[j] < p.risk[i] || p.risk[j] == p.risk[i] && p.next[i] == "" {
+		return
+	}
+	n := p.plen[j] + 1
+	if p.risk[j] > p.risk[i] || n < p.plen[i] || n == p.plen[i] && to < p.next[i] {
+		p.risk[i], p.next[i], p.plen[i] = p.risk[j], to, n
+	}
+}
+
+// worstPath returns the path from the package id to the package that gives it
+// its subtree risk.
+func (p *propagation) worstPath(id string, scores map[string]*model.Score) []string {
+	path := []string{id}
+	for next := p.next[p.comp[id]]; next != "" && len(path) <= 64; next = p.next[p.comp[next]] {
+		path = append(path, next)
+	}
+	if last := path[len(path)-1]; scores[last] != nil && scores[last].CRS < p.risk[p.comp[id]] {
+		// the maximum sits inside the SCC of the last node
+		path = append(path, p.best[p.comp[last]])
+	}
+	return path
 }
 
 // TopDirect returns the direct dependencies ordered by subtree risk; equal

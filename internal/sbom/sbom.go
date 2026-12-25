@@ -3,11 +3,13 @@
 package sbom
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
@@ -27,8 +29,11 @@ type Doc struct {
 	Timestamp  string
 	Context    string // "pre-build" (lockfile) or "post-build"
 	Components []Comp
-	Edges      [][2]string // parent key -> child key (purl without version)
-	Root       string
+	// NoPURL holds the packages of a document that was read which have no
+	// purl: they count in the assessment, but cannot be compared.
+	NoPURL []Comp
+	Edges  [][2]string // parent key -> child key (purl without version)
+	Root   string
 	// RootName and RootVersion name the root component as its ecosystem
 	// does (npm "@scope/name", Maven "group:artifact"); FromGraph sets them.
 	RootName, RootVersion string
@@ -152,49 +157,83 @@ func decodeHash(h string) (string, string) {
 	return "", ""
 }
 
+// licenseID matches what has the form of an SPDX license identifier.
+var licenseID = regexp.MustCompile(`^[A-Za-z0-9.+-]+$`)
+
+// isExpression reports whether s has the form of an SPDX license expression
+// ("MIT OR (ISC AND Zlib)"), which both formats allow. Registries also have
+// free text there ("SEE LICENSE IN LICENSE.md").
+func isExpression(s string) bool {
+	s = strings.NewReplacer("(", " ( ", ")", " ) ").Replace(s)
+	open, operand := 0, false // operand: the last token was an identifier or ")"
+	for _, t := range strings.Fields(s) {
+		operator := t == "AND" || t == "OR" || t == "WITH"
+		switch {
+		case (operator || t == ")") != operand: // two identifiers or two operators in a row
+			return false
+		case t == "(":
+			open++
+		case t == ")":
+			if open--; open < 0 {
+				return false
+			}
+		case !licenseID.MatchString(t):
+			return false
+		default:
+			operand = !operator
+		}
+	}
+	return operand && open == 0
+}
+
 // ---------------------------------------------------------------- CycloneDX
 
-// CycloneDX renders the document as CycloneDX 1.6 JSON.
-func (d *Doc) CycloneDX(rootName, rootVersion string) ([]byte, error) {
-	type hash struct {
+type (
+	cdxHash struct {
 		Alg     string `json:"alg"`
 		Content string `json:"content"`
 	}
-	type lic struct {
-		License *struct {
-			ID   string `json:"id,omitempty"`
-			Name string `json:"name,omitempty"`
-		} `json:"license,omitempty"`
-		Expression string `json:"expression,omitempty"`
+	cdxLicenseID struct {
+		ID   string `json:"id,omitempty"`
+		Name string `json:"name,omitempty"`
 	}
-	type prop struct {
+	cdxLicense struct {
+		License    *cdxLicenseID `json:"license,omitempty"`
+		Expression string        `json:"expression,omitempty"`
+	}
+	cdxProp struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
 	}
-	type extRef struct {
+	cdxExtRef struct {
 		Type string `json:"type"`
 		URL  string `json:"url"`
 	}
-	type comp struct {
-		Type     string `json:"type"`
-		BOMRef   string `json:"bom-ref"`
-		Group    string `json:"group,omitempty"`
-		Name     string `json:"name"`
-		Version  string `json:"version"`
-		PURL     string `json:"purl"`
-		Supplier *struct {
-			Name string `json:"name"`
-		} `json:"supplier,omitempty"`
-		Hashes     []hash   `json:"hashes,omitempty"`
-		Licenses   []lic    `json:"licenses,omitempty"`
-		Scope      string   `json:"scope,omitempty"`
-		ExtRefs    []extRef `json:"externalReferences,omitempty"`
-		Properties []prop   `json:"properties,omitempty"`
+	cdxSupplier struct {
+		Name string `json:"name"`
 	}
-	type dep struct {
+	cdxComponent struct {
+		Type       string       `json:"type"`
+		BOMRef     string       `json:"bom-ref"`
+		Group      string       `json:"group,omitempty"`
+		Name       string       `json:"name"`
+		Version    string       `json:"version"`
+		PURL       string       `json:"purl"`
+		Supplier   *cdxSupplier `json:"supplier,omitempty"`
+		Hashes     []cdxHash    `json:"hashes,omitempty"`
+		Licenses   []cdxLicense `json:"licenses,omitempty"`
+		Scope      string       `json:"scope,omitempty"`
+		ExtRefs    []cdxExtRef  `json:"externalReferences,omitempty"`
+		Properties []cdxProp    `json:"properties,omitempty"`
+	}
+	cdxDependency struct {
 		Ref       string   `json:"ref"`
 		DependsOn []string `json:"dependsOn"`
 	}
+)
+
+// CycloneDX renders the document as CycloneDX 1.6 JSON.
+func (d *Doc) CycloneDX(rootName, rootVersion string) ([]byte, error) {
 	out := map[string]any{
 		"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
 		"serialNumber": "urn:uuid:" + uuidFrom(d.Root+d.Timestamp),
@@ -209,176 +248,127 @@ func (d *Doc) CycloneDX(rootName, rootVersion string) ([]byte, error) {
 	if len(d.Incomplete) > 0 {
 		// CycloneDX 1.6 compositions: the components and dependencies of the
 		// root are known to be incomplete; the reasons are kept as properties
-		var props []prop
+		var props []cdxProp
 		for _, r := range d.Incomplete {
-			props = append(props, prop{"ssca:incomplete", r})
+			props = append(props, cdxProp{"ssca:incomplete", r})
 		}
 		meta["properties"] = props
 		out["compositions"] = []map[string]any{{"aggregate": "incomplete", "assemblies": []string{d.Root}, "dependencies": []string{d.Root}}}
 	}
 	out["metadata"] = meta
-	var comps []comp
+	var comps []cdxComponent
 	for _, c := range d.Components {
-		x := comp{Type: "library", BOMRef: c.Ref, Name: c.Name, Version: c.Version, PURL: c.PURL}
-		if c.Group != "" {
-			x.Group, x.Name = c.Group, c.Short
-		}
-		if c.Download != "" {
-			t := "distribution"
-			if strings.HasPrefix(c.Download, "git+") {
-				t = "vcs"
-			}
-			x.ExtRefs = []extRef{{t, c.Download}}
-		}
-		if c.Scope == model.ScopeExtra {
-			// needed only by an extra of the project, which is installed on
-			// request: CycloneDX scope "optional" (not installed by default)
-			x.Scope = "optional"
-			x.Properties = append(x.Properties, prop{"ssca:scope", string(c.Scope)})
-		} else if c.Scope != "" && !c.Scope.Production() {
-			// not part of the shipped application (CycloneDX 1.6 component scope)
-			x.Scope = "excluded"
-			if c.Eco == model.NPM {
-				x.Properties = append(x.Properties, prop{"cdx:npm:package:development", "true"})
-			}
-			x.Properties = append(x.Properties, prop{"ssca:scope", string(c.Scope)})
-		}
-		if c.Supplier != "" {
-			x.Supplier = &struct {
-				Name string `json:"name"`
-			}{c.Supplier}
-		}
-		algs := make([]string, 0, len(c.Hashes))
-		for a := range c.Hashes {
-			algs = append(algs, a)
-		}
-		sort.Strings(algs)
-		for _, a := range algs {
-			for _, v := range c.Hashes[a] {
-				x.Hashes = append(x.Hashes, hash{a, v})
-			}
-		}
-		for _, l := range c.Licenses {
-			if strings.ContainsAny(l, " ()") {
-				x.Licenses = append(x.Licenses, lic{Expression: l})
-			} else {
-				x.Licenses = append(x.Licenses, lic{License: &struct {
-					ID   string `json:"id,omitempty"`
-					Name string `json:"name,omitempty"`
-				}{ID: l}})
-			}
-		}
-		comps = append(comps, x)
+		comps = append(comps, c.cycloneDX())
 	}
 	out["components"] = comps
 	deps := map[string][]string{}
 	for _, e := range d.Edges {
 		deps[e[0]] = append(deps[e[0]], e[1])
 	}
-	var dl []dep
-	keys := make([]string, 0, len(deps))
-	for k := range deps {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		dl = append(dl, dep{k, deps[k]})
+	var dl []cdxDependency
+	for _, k := range slices.Sorted(maps.Keys(deps)) {
+		dl = append(dl, cdxDependency{k, deps[k]})
 	}
 	out["dependencies"] = dl
 	return json.MarshalIndent(out, "", "  ")
 }
 
+func (c *Comp) cycloneDX() cdxComponent {
+	x := cdxComponent{Type: "library", BOMRef: c.Ref, Name: c.Name, Version: c.Version, PURL: c.PURL}
+	if c.Group != "" {
+		x.Group, x.Name = c.Group, c.Short
+	}
+	if c.Download != "" {
+		t := "distribution"
+		if strings.HasPrefix(c.Download, "git+") {
+			t = "vcs"
+		}
+		x.ExtRefs = []cdxExtRef{{t, c.Download}}
+	}
+	if c.Scope == model.ScopeExtra {
+		// needed only by an extra of the project, which is installed on
+		// request: CycloneDX scope "optional" (not installed by default)
+		x.Scope = "optional"
+		x.Properties = append(x.Properties, cdxProp{"ssca:scope", string(c.Scope)})
+	} else if c.Scope != "" && !c.Scope.Production() {
+		// not part of the shipped application (CycloneDX 1.6 component scope)
+		x.Scope = "excluded"
+		if c.Eco == model.NPM {
+			x.Properties = append(x.Properties, cdxProp{"cdx:npm:package:development", "true"})
+		}
+		x.Properties = append(x.Properties, cdxProp{"ssca:scope", string(c.Scope)})
+	}
+	if c.Supplier != "" {
+		x.Supplier = &cdxSupplier{c.Supplier}
+	}
+	for _, a := range slices.Sorted(maps.Keys(c.Hashes)) {
+		for _, v := range c.Hashes[a] {
+			x.Hashes = append(x.Hashes, cdxHash{a, v})
+		}
+	}
+	for _, l := range c.Licenses {
+		switch {
+		case l == "": // a POM may declare a license without a name
+		case licenseID.MatchString(l):
+			x.Licenses = append(x.Licenses, cdxLicense{License: &cdxLicenseID{ID: l}})
+		case len(c.Licenses) == 1 && isExpression(l): // CycloneDX allows one, and nothing next to it
+			x.Licenses = append(x.Licenses, cdxLicense{Expression: l})
+		default:
+			x.Licenses = append(x.Licenses, cdxLicense{License: &cdxLicenseID{Name: l}})
+		}
+	}
+	return x
+}
+
 // ---------------------------------------------------------------- SPDX
 
-// SPDX renders the document as SPDX 2.3 JSON.
-func (d *Doc) SPDX(rootName string) ([]byte, error) {
-	id := func(purl string) string {
-		h := sha256.Sum256([]byte(purl))
-		return "SPDXRef-Package-" + hex.EncodeToString(h[:6])
-	}
-	type ext struct {
+type (
+	spdxExtRef struct {
 		Category string `json:"referenceCategory"`
 		Type     string `json:"referenceType"`
 		Locator  string `json:"referenceLocator"`
 	}
-	type cks struct {
+	spdxChecksum struct {
 		Algorithm string `json:"algorithm"`
 		Value     string `json:"checksumValue"`
 	}
-	type pkg struct {
-		SPDXID           string `json:"SPDXID"`
-		Name             string `json:"name"`
-		Version          string `json:"versionInfo"`
-		Supplier         string `json:"supplier,omitempty"`
-		Download         string `json:"downloadLocation"`
-		FilesAnalyzed    bool   `json:"filesAnalyzed"`
-		LicenseDeclared  string `json:"licenseDeclared"`
-		LicenseConcluded string `json:"licenseConcluded"`
-		Copyright        string `json:"copyrightText"`
-		Checksums        []cks  `json:"checksums,omitempty"`
-		Refs             []ext  `json:"externalRefs"`
-		Comment          string `json:"comment,omitempty"`
+	spdxPackage struct {
+		SPDXID           string         `json:"SPDXID"`
+		Name             string         `json:"name"`
+		Version          string         `json:"versionInfo"`
+		Supplier         string         `json:"supplier,omitempty"`
+		Download         string         `json:"downloadLocation"`
+		FilesAnalyzed    bool           `json:"filesAnalyzed"`
+		LicenseDeclared  string         `json:"licenseDeclared"`
+		LicenseConcluded string         `json:"licenseConcluded"`
+		Copyright        string         `json:"copyrightText"`
+		Checksums        []spdxChecksum `json:"checksums,omitempty"`
+		Refs             []spdxExtRef   `json:"externalRefs"`
+		Comment          string         `json:"comment,omitempty"`
 	}
-	type rel struct {
+	spdxRelation struct {
 		A    string `json:"spdxElementId"`
 		Type string `json:"relationshipType"`
 		B    string `json:"relatedSpdxElement"`
 	}
-	pkgs := []pkg{{SPDXID: id(d.Root), Name: rootName, Version: "", Download: "NOASSERTION", LicenseDeclared: "NOASSERTION", LicenseConcluded: "NOASSERTION", Copyright: "NOASSERTION", Refs: []ext{{"PACKAGE-MANAGER", "purl", d.Root}}}}
+)
+
+func spdxID(purl string) string {
+	h := sha256.Sum256([]byte(purl))
+	return "SPDXRef-Package-" + hex.EncodeToString(h[:6])
+}
+
+func newSPDXPackage(purl, name, version string) spdxPackage {
+	return spdxPackage{SPDXID: spdxID(purl), Name: name, Version: version, Download: "NOASSERTION",
+		LicenseDeclared: "NOASSERTION", LicenseConcluded: "NOASSERTION", Copyright: "NOASSERTION",
+		Refs: []spdxExtRef{{"PACKAGE-MANAGER", "purl", purl}}}
+}
+
+// SPDX renders the document as SPDX 2.3 JSON.
+func (d *Doc) SPDX(rootName string) ([]byte, error) {
+	pkgs := []spdxPackage{newSPDXPackage(d.Root, rootName, "")}
 	for _, c := range d.Components {
-		p := pkg{SPDXID: id(c.PURL), Name: c.Name, Version: c.Version, Download: "NOASSERTION",
-			LicenseDeclared: "NOASSERTION", LicenseConcluded: "NOASSERTION", Copyright: "NOASSERTION",
-			Refs: []ext{{"PACKAGE-MANAGER", "purl", c.PURL}}}
-		if c.Download != "" {
-			p.Download = c.Download
-		}
-		if len(c.Licenses) == 1 && !strings.ContainsAny(c.Licenses[0], " ") {
-			p.LicenseDeclared = c.Licenses[0]
-		}
-		if c.Supplier != "" {
-			p.Supplier = "Person: " + c.Supplier
-			if c.SupplierOrg {
-				p.Supplier = "Organization: " + c.Supplier
-			}
-		}
-		if c.Scope == model.ScopeExtra {
-			p.Comment = "scope: extra (needed only by an optional feature of the project, installed on request)"
-		} else if c.Scope != "" && !c.Scope.Production() {
-			p.Comment = "scope: " + string(c.Scope) + " (not part of the shipped application)"
-		}
-		for a, vs := range c.Hashes {
-			for _, v := range vs {
-				p.Checksums = append(p.Checksums, cks{strings.ReplaceAll(a, "-", ""), v})
-			}
-		}
-		sort.Slice(p.Checksums, func(i, j int) bool {
-			a, b := p.Checksums[i], p.Checksums[j]
-			return a.Algorithm < b.Algorithm || a.Algorithm == b.Algorithm && a.Value < b.Value
-		})
-		pkgs = append(pkgs, p)
-	}
-	rels := []rel{{"SPDXRef-DOCUMENT", "DESCRIBES", id(d.Root)}}
-	// every edge to a development or test package is DEV_DEPENDENCY_OF or
-	// TEST_DEPENDENCY_OF instead of DEPENDS_ON, also below the root, so that
-	// the scope of a transitive package can be read from the relationships
-	// (its parent stays the real one: the graph is unchanged on reading)
-	devRel := map[string]string{}
-	for _, c := range d.Components {
-		switch c.Scope {
-		case model.ScopeDev:
-			devRel[c.PURL] = "DEV_DEPENDENCY_OF"
-		case model.ScopeTest:
-			devRel[c.PURL] = "TEST_DEPENDENCY_OF"
-		case model.ScopeExtra:
-			devRel[c.PURL] = "OPTIONAL_DEPENDENCY_OF"
-		}
-	}
-	for _, e := range d.Edges {
-		if t := devRel[e[1]]; t != "" {
-			rels = append(rels, rel{id(e[1]), t, id(e[0])})
-		} else {
-			rels = append(rels, rel{id(e[0]), "DEPENDS_ON", id(e[1])})
-		}
+		pkgs = append(pkgs, c.spdx())
 	}
 	ci := map[string]any{"created": d.Timestamp, "creators": []string{"Tool: ssca-" + d.Tool, "Organization: " + d.Author}}
 	// SPDX 2.3 has no field for the generation context (CycloneDX
@@ -398,9 +388,68 @@ func (d *Doc) SPDX(rootName string) ([]byte, error) {
 		"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
 		"name": rootName, "documentNamespace": "https://ssca.local/spdx/" + uuidFrom(d.Root+d.Timestamp),
 		"creationInfo": ci,
-		"packages":     pkgs, "relationships": rels,
+		"packages":     pkgs, "relationships": d.spdxRelations(),
 	}
 	return json.MarshalIndent(out, "", "  ")
+}
+
+func (c *Comp) spdx() spdxPackage {
+	p := newSPDXPackage(c.PURL, c.Name, c.Version)
+	if c.Download != "" {
+		p.Download = c.Download
+	}
+	if len(c.Licenses) == 1 && (licenseID.MatchString(c.Licenses[0]) || isExpression(c.Licenses[0])) {
+		p.LicenseDeclared = c.Licenses[0]
+	}
+	if c.Supplier != "" {
+		p.Supplier = "Person: " + c.Supplier
+		if c.SupplierOrg {
+			p.Supplier = "Organization: " + c.Supplier
+		}
+	}
+	if c.Scope == model.ScopeExtra {
+		p.Comment = "scope: extra (needed only by an optional feature of the project, installed on request)"
+	} else if c.Scope != "" && !c.Scope.Production() {
+		p.Comment = "scope: " + string(c.Scope) + " (not part of the shipped application)"
+	}
+	for a, vs := range c.Hashes {
+		for _, v := range vs {
+			p.Checksums = append(p.Checksums, spdxChecksum{strings.ReplaceAll(a, "-", ""), v})
+		}
+	}
+	sort.Slice(p.Checksums, func(i, j int) bool {
+		a, b := p.Checksums[i], p.Checksums[j]
+		return a.Algorithm < b.Algorithm || a.Algorithm == b.Algorithm && a.Value < b.Value
+	})
+	return p
+}
+
+// spdxRelations returns the edges. Every edge to a development or test package
+// is DEV_DEPENDENCY_OF or TEST_DEPENDENCY_OF instead of DEPENDS_ON, also below
+// the root, so that the scope of a transitive package can be read from the
+// relationships (its parent stays the real one: the graph is unchanged on
+// reading).
+func (d *Doc) spdxRelations() []spdxRelation {
+	devRel := map[string]string{}
+	for _, c := range d.Components {
+		switch c.Scope {
+		case model.ScopeDev:
+			devRel[c.PURL] = "DEV_DEPENDENCY_OF"
+		case model.ScopeTest:
+			devRel[c.PURL] = "TEST_DEPENDENCY_OF"
+		case model.ScopeExtra:
+			devRel[c.PURL] = "OPTIONAL_DEPENDENCY_OF"
+		}
+	}
+	rels := []spdxRelation{{"SPDXRef-DOCUMENT", "DESCRIBES", spdxID(d.Root)}}
+	for _, e := range d.Edges {
+		if t := devRel[e[1]]; t != "" {
+			rels = append(rels, spdxRelation{spdxID(e[1]), t, spdxID(e[0])})
+		} else {
+			rels = append(rels, spdxRelation{spdxID(e[0]), "DEPENDS_ON", spdxID(e[1])})
+		}
+	}
+	return rels
 }
 
 // spdxIncomplete starts the part of the creation comment of an SPDX document
@@ -443,49 +492,42 @@ func Read(path string) (*Doc, error) {
 	return nil, fmt.Errorf("%s: unknown SBOM format", path)
 }
 
+// cdxDoc is what readCDX reads of a CycloneDX document.
+type cdxDoc struct {
+	SpecVersion string `json:"specVersion"`
+	Metadata    struct {
+		Timestamp  string `json:"timestamp"`
+		Authors    []any  `json:"authors"`
+		Tools      any    `json:"tools"`
+		Lifecycles []struct {
+			Phase string `json:"phase"`
+		} `json:"lifecycles"`
+		Component struct {
+			BOMRef string `json:"bom-ref"`
+			PURL   string `json:"purl"`
+		} `json:"component"`
+		Properties []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"properties"`
+	} `json:"metadata"`
+	Components   []cdxComp `json:"components"`
+	Dependencies []struct {
+		Ref       string   `json:"ref"`
+		DependsOn []string `json:"dependsOn"`
+	} `json:"dependencies"`
+	Compositions []struct {
+		Aggregate  string   `json:"aggregate"`
+		Assemblies []string `json:"assemblies"`
+	} `json:"compositions"`
+}
+
 func readCDX(b []byte) (*Doc, error) {
-	var x struct {
-		SpecVersion string `json:"specVersion"`
-		Metadata    struct {
-			Timestamp  string `json:"timestamp"`
-			Authors    []any  `json:"authors"`
-			Tools      any    `json:"tools"`
-			Lifecycles []struct {
-				Phase string `json:"phase"`
-			} `json:"lifecycles"`
-			Component struct {
-				BOMRef string `json:"bom-ref"`
-				PURL   string `json:"purl"`
-			} `json:"component"`
-			Properties []struct {
-				Name  string `json:"name"`
-				Value string `json:"value"`
-			} `json:"properties"`
-		} `json:"metadata"`
-		Components   []cdxComp `json:"components"`
-		Dependencies []struct {
-			Ref       string   `json:"ref"`
-			DependsOn []string `json:"dependsOn"`
-		} `json:"dependencies"`
-		Compositions []struct {
-			Aggregate  string   `json:"aggregate"`
-			Assemblies []string `json:"assemblies"`
-		} `json:"compositions"`
-	}
+	var x cdxDoc
 	if err := json.Unmarshal(b, &x); err != nil {
 		return nil, err
 	}
 	d := &Doc{Format: "CycloneDX " + x.SpecVersion, Timestamp: x.Metadata.Timestamp, Root: x.Metadata.Component.BOMRef}
-	for _, p := range x.Metadata.Properties {
-		if p.Name == "ssca:incomplete" {
-			d.Incomplete = append(d.Incomplete, p.Value)
-		}
-	}
-	for _, c := range x.Compositions {
-		if strings.HasPrefix(c.Aggregate, "incomplete") && slices.Contains(c.Assemblies, d.Root) && len(d.Incomplete) == 0 {
-			d.Incomplete = []string{"the SBOM declares its composition " + c.Aggregate}
-		}
-	}
 	if len(x.Metadata.Authors) > 0 {
 		d.Author = "present"
 	}
@@ -495,56 +537,21 @@ func readCDX(b []byte) (*Doc, error) {
 	if len(x.Metadata.Lifecycles) > 0 {
 		d.Context = x.Metadata.Lifecycles[0].Phase
 	}
+	d.Incomplete = x.incomplete()
 	refToPurl := map[string]string{}
-	var flat []cdxComp
 	var walk func([]cdxComp)
 	walk = func(cs []cdxComp) {
 		for _, c := range cs {
-			flat = append(flat, c)
+			if c.PURL != "" {
+				refToPurl[c.BOMRef] = c.PURL
+				d.Components = append(d.Components, c.comp())
+			} else if (c.Type == "library" || c.Type == "framework") && c.BOMRef != d.Root { // no file, operating system or lockfile
+				d.NoPURL = append(d.NoPURL, c.comp())
+			}
 			walk(c.Components)
 		}
 	}
 	walk(x.Components)
-	for _, c := range flat {
-		if c.PURL == "" {
-			continue
-		}
-		cp := Comp{PURL: c.PURL, Name: c.Name, Group: c.Group, Short: c.Name, Version: c.Version, Ref: c.BOMRef, Hashes: map[string][]string{}}
-		if c.Group != "" {
-			sep := "/"
-			if strings.HasPrefix(c.PURL, "pkg:maven/") {
-				sep = ":"
-			}
-			cp.Name = c.Group + sep + c.Name
-		}
-		switch c.Scope {
-		case "excluded":
-			cp.Scope = model.ScopeDev
-		case "optional":
-			cp.Scope = model.ScopeExtra
-		}
-		if c.Supplier != nil {
-			cp.Supplier = c.Supplier.Name
-		}
-		if cp.Supplier == "" && c.Publisher != "" {
-			cp.Supplier = c.Publisher
-		}
-		for _, h := range c.Hashes {
-			cp.addHash(h.Alg, strings.ToLower(h.Content))
-		}
-		for _, l := range c.Licenses {
-			switch {
-			case l.Expression != "":
-				cp.Licenses = append(cp.Licenses, l.Expression)
-			case l.License.ID != "":
-				cp.Licenses = append(cp.Licenses, l.License.ID)
-			case l.License.Name != "":
-				cp.Licenses = append(cp.Licenses, l.License.Name)
-			}
-		}
-		refToPurl[c.BOMRef] = c.PURL
-		d.Components = append(d.Components, cp)
-	}
 	refToPurl[x.Metadata.Component.BOMRef] = x.Metadata.Component.PURL
 	for _, dep := range x.Dependencies {
 		for _, t := range dep.DependsOn {
@@ -560,7 +567,25 @@ func readCDX(b []byte) (*Doc, error) {
 	return d, nil
 }
 
+// incomplete returns the reasons why the document says that it lacks
+// components.
+func (x *cdxDoc) incomplete() []string {
+	var out []string
+	for _, p := range x.Metadata.Properties {
+		if p.Name == "ssca:incomplete" {
+			out = append(out, p.Value)
+		}
+	}
+	for _, c := range x.Compositions {
+		if strings.HasPrefix(c.Aggregate, "incomplete") && slices.Contains(c.Assemblies, x.Metadata.Component.BOMRef) && len(out) == 0 {
+			out = []string{"the SBOM declares its composition " + c.Aggregate}
+		}
+	}
+	return out
+}
+
 type cdxComp struct {
+	Type      string `json:"type"`
 	BOMRef    string `json:"bom-ref"`
 	Name      string `json:"name"`
 	Group     string `json:"group"`
@@ -585,36 +610,65 @@ type cdxComp struct {
 	Components []cdxComp `json:"components"`
 }
 
-func readSPDX(b []byte) (*Doc, error) {
-	var x struct {
-		SPDXVersion  string `json:"spdxVersion"`
-		CreationInfo struct {
-			Created  string   `json:"created"`
-			Creators []string `json:"creators"`
-			Comment  string   `json:"comment"`
-		} `json:"creationInfo"`
-		Packages []struct {
-			SPDXID    string `json:"SPDXID"`
-			Name      string `json:"name"`
-			Version   string `json:"versionInfo"`
-			Supplier  string `json:"supplier"`
-			License   string `json:"licenseDeclared"`
-			Checksums []struct {
-				Algorithm string `json:"algorithm"`
-				Value     string `json:"checksumValue"`
-			} `json:"checksums"`
-			Refs []struct {
-				Type    string `json:"referenceType"`
-				Locator string `json:"referenceLocator"`
-			} `json:"externalRefs"`
-		} `json:"packages"`
-		Relationships []struct {
-			A    string `json:"spdxElementId"`
-			Type string `json:"relationshipType"`
-			B    string `json:"relatedSpdxElement"`
-		} `json:"relationships"`
-		Describes []string `json:"documentDescribes"`
+func (c *cdxComp) comp() Comp {
+	cp := Comp{PURL: c.PURL, Name: c.Name, Group: c.Group, Short: c.Name, Version: c.Version, Ref: c.BOMRef, Hashes: map[string][]string{}}
+	if c.Group != "" {
+		sep := "/"
+		if strings.HasPrefix(c.PURL, "pkg:maven/") {
+			sep = ":"
+		}
+		cp.Name = c.Group + sep + c.Name
 	}
+	switch c.Scope {
+	case "excluded":
+		cp.Scope = model.ScopeDev
+	case "optional":
+		cp.Scope = model.ScopeExtra
+	}
+	if c.Supplier != nil {
+		cp.Supplier = c.Supplier.Name
+	}
+	cp.Supplier = cmp.Or(cp.Supplier, c.Publisher)
+	for _, h := range c.Hashes {
+		cp.addHash(h.Alg, strings.ToLower(h.Content))
+	}
+	for _, l := range c.Licenses {
+		if v := cmp.Or(l.Expression, l.License.ID, l.License.Name); v != "" {
+			cp.Licenses = append(cp.Licenses, v)
+		}
+	}
+	return cp
+}
+
+// spdxDoc is what readSPDX reads of an SPDX document.
+type spdxDoc struct {
+	SPDXVersion  string `json:"spdxVersion"`
+	CreationInfo struct {
+		Created  string   `json:"created"`
+		Creators []string `json:"creators"`
+		Comment  string   `json:"comment"`
+	} `json:"creationInfo"`
+	Packages      []spdxPkg      `json:"packages"`
+	Relationships []spdxRelation `json:"relationships"`
+	Describes     []string       `json:"documentDescribes"`
+}
+
+type spdxPkg struct {
+	SPDXID    string         `json:"SPDXID"`
+	Name      string         `json:"name"`
+	Version   string         `json:"versionInfo"`
+	Supplier  string         `json:"supplier"`
+	License   string         `json:"licenseDeclared"`
+	Purpose   string         `json:"primaryPackagePurpose"`
+	Checksums []spdxChecksum `json:"checksums"`
+	Refs      []struct {
+		Type    string `json:"referenceType"`
+		Locator string `json:"referenceLocator"`
+	} `json:"externalRefs"`
+}
+
+func readSPDX(b []byte) (*Doc, error) {
+	var x spdxDoc
 	if err := json.Unmarshal(b, &x); err != nil {
 		return nil, err
 	}
@@ -635,73 +689,86 @@ func readSPDX(b []byte) (*Doc, error) {
 	}
 	idToPurl := map[string]string{}
 	for _, p := range x.Packages {
-		purl := ""
-		for _, r := range p.Refs {
-			if r.Type == "purl" {
-				purl = r.Locator
-			}
+		if purl := p.purl(); purl != "" {
+			idToPurl[p.SPDXID] = purl
+			d.Components = append(d.Components, p.comp(purl))
+		} else if p.Purpose == "" || p.Purpose == "LIBRARY" || p.Purpose == "FRAMEWORK" {
+			d.NoPURL = append(d.NoPURL, p.comp(""))
 		}
-		if purl == "" {
-			continue
-		}
-		idToPurl[p.SPDXID] = purl
-		cp := Comp{PURL: purl, Name: p.Name, Version: p.Version, Supplier: strings.TrimPrefix(strings.TrimPrefix(p.Supplier, "Organization: "), "Person: "), Ref: p.SPDXID, Hashes: map[string][]string{}}
-		if cp.Supplier == "NOASSERTION" {
-			cp.Supplier = ""
-		}
-		if p.License != "" && p.License != "NOASSERTION" {
-			cp.Licenses = []string{p.License}
-		}
-		for _, c := range p.Checksums {
-			cp.addHash(c.Algorithm, strings.ToLower(c.Value))
-		}
-		d.Components = append(d.Components, cp)
 	}
-	// the package that the document describes is the subject of the SBOM
-	// (metadata.component in CycloneDX), not one of its components; a
-	// document that describes several packages keeps them all
-	described := x.Describes
-	scopes := map[string]model.Scope{}
-	for _, r := range x.Relationships {
-		if r.Type == "DESCRIBES" && r.A == "SPDXRef-DOCUMENT" {
-			described = append(described, r.B)
+	d.addRelations(x.Relationships, idToPurl)
+	d.dropSubject(&x, idToPurl)
+	return d, nil
+}
+
+func (p *spdxPkg) purl() string {
+	purl := ""
+	for _, r := range p.Refs {
+		if r.Type == "purl" {
+			purl = r.Locator
 		}
-		if idToPurl[r.A] == "" || idToPurl[r.B] == "" {
+	}
+	return purl
+}
+
+func (p *spdxPkg) comp(purl string) Comp {
+	cp := Comp{PURL: purl, Name: p.Name, Version: p.Version, Supplier: strings.TrimPrefix(strings.TrimPrefix(p.Supplier, "Organization: "), "Person: "), Ref: p.SPDXID, Hashes: map[string][]string{}}
+	if cp.Supplier == "NOASSERTION" {
+		cp.Supplier = ""
+	}
+	if p.License != "" && p.License != "NOASSERTION" {
+		cp.Licenses = []string{p.License}
+	}
+	for _, c := range p.Checksums {
+		cp.addHash(c.Algorithm, strings.ToLower(c.Value))
+	}
+	return cp
+}
+
+// addRelations adds the edges and sets the scopes that the relationships
+// state.
+func (d *Doc) addRelations(rels []spdxRelation, idToPurl map[string]string) {
+	scopes := map[string]model.Scope{}
+	for _, r := range rels {
+		a, b := idToPurl[r.A], idToPurl[r.B]
+		if a == "" || b == "" {
 			continue
 		}
-		switch r.Type {
-		case "DEPENDS_ON":
-			d.Edges = append(d.Edges, [2]string{idToPurl[r.A], idToPurl[r.B]})
-		case "DEV_DEPENDENCY_OF", "TEST_DEPENDENCY_OF", "OPTIONAL_DEPENDENCY_OF":
-			// "A DEV_DEPENDENCY_OF B": B depends on A during development
-			d.Edges = append(d.Edges, [2]string{idToPurl[r.B], idToPurl[r.A]})
-			switch r.Type {
-			case "TEST_DEPENDENCY_OF":
-				scopes[idToPurl[r.A]] = model.ScopeTest
-			case "OPTIONAL_DEPENDENCY_OF":
-				scopes[idToPurl[r.A]] = model.ScopeExtra
-			default:
-				scopes[idToPurl[r.A]] = model.ScopeDev
-			}
+		if r.Type == "DEPENDS_ON" {
+			d.Edges = append(d.Edges, [2]string{a, b})
+			continue
+		}
+		// "A DEV_DEPENDENCY_OF B": B depends on A during development
+		scope, ok := map[string]model.Scope{"DEV_DEPENDENCY_OF": model.ScopeDev, "TEST_DEPENDENCY_OF": model.ScopeTest,
+			"OPTIONAL_DEPENDENCY_OF": model.ScopeExtra}[r.Type]
+		if ok {
+			d.Edges = append(d.Edges, [2]string{b, a})
+			scopes[a] = scope
 		}
 	}
 	for i := range d.Components {
 		d.Components[i].Scope = scopes[d.Components[i].PURL]
 	}
-	if len(described) == 1 {
-		d.Root = described[0]
-		if p := idToPurl[d.Root]; p != "" {
-			d.Root = p
+}
+
+// dropSubject removes the package that the document describes: it is the
+// subject of the SBOM (metadata.component in CycloneDX), not one of its
+// components. A document that describes several packages keeps them all.
+func (d *Doc) dropSubject(x *spdxDoc, idToPurl map[string]string) {
+	described := x.Describes
+	for _, r := range x.Relationships {
+		if r.Type == "DESCRIBES" && r.A == "SPDXRef-DOCUMENT" {
+			described = append(described, r.B)
 		}
-		kept := d.Components[:0]
-		for _, c := range d.Components {
-			if c.Ref != described[0] {
-				kept = append(kept, c)
-			}
-		}
-		d.Components = kept
 	}
-	return d, nil
+	// a document may name the package in both ways
+	slices.Sort(described)
+	described = slices.Compact(described)
+	if len(described) == 1 {
+		d.Root = cmp.Or(idToPurl[described[0]], described[0])
+		subject := func(c Comp) bool { return c.Ref == described[0] }
+		d.Components, d.NoPURL = slices.DeleteFunc(d.Components, subject), slices.DeleteFunc(d.NoPURL, subject)
+	}
 }
 
 // ---------------------------------------------------------------- completeness
@@ -718,7 +785,8 @@ type Completeness struct {
 // element: the number of missing components is unknown, so the shares of the
 // per-component elements cannot be corrected for them.
 func (d *Doc) Assess() Completeness {
-	n := float64(len(d.Components))
+	comps := slices.Concat(d.Components, d.NoPURL)
+	n := float64(len(comps))
 	el := map[string]float64{}
 	doc := func(ok bool) float64 {
 		if ok {
@@ -732,7 +800,7 @@ func (d *Doc) Assess() Completeness {
 	el["generation_context"] = doc(d.Context != "")
 	if n > 0 {
 		var name, ver, id, sup, hash, lic float64
-		for _, c := range d.Components {
+		for _, c := range comps {
 			name += doc(c.Name != "")
 			ver += doc(c.Version != "")
 			id += doc(c.PURL != "")
@@ -749,8 +817,8 @@ func (d *Doc) Assess() Completeness {
 	}
 	el["dependency_relationships"] = doc(len(d.Edges) > 0 && len(d.Incomplete) == 0)
 	var s float64
-	for _, v := range el {
-		s += v
+	for _, k := range slices.Sorted(maps.Keys(el)) { // the last digit of a sum depends on the order
+		s += el[k]
 	}
 	return Completeness{Score: s / float64(len(el)), Elements: el}
 }

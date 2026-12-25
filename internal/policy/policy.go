@@ -243,84 +243,12 @@ func Load(path string) (*Policy, error) {
 			return nil, err
 		}
 	}
-	for key, band := range map[string]*string{"fail_on_band": &p.Thresholds.FailOnBand, "warn_on_band": &p.Thresholds.WarnOnBand} {
-		// "none" switches the band rule off, also against an inherited value
-		if *band == "none" {
-			*band = ""
-		}
-		if *band != "" && model.SeverityRank(*band) == 0 {
-			return nil, fmt.Errorf("policy: thresholds.%s: unknown band %q (critical, high, medium, low or none)", key, *band)
+	for _, check := range []func() error{p.checkThresholds, p.checkSources, p.checkWeights} {
+		if err := check(); err != nil {
+			return nil, err
 		}
 	}
-	if d := p.DataSnapshot; d != "" && d != "sealed" && !(strings.HasPrefix(d, "sha256:") && len(d) > len("sha256:")) {
-		return nil, fmt.Errorf("policy: data_snapshot: unknown value %q (sealed or sha256:<seal id>)", d)
-	}
-	switch p.Thresholds.IncompleteAnalysis {
-	case "", "fail", "warn":
-	default:
-		return nil, fmt.Errorf("policy: thresholds.incomplete_analysis: unknown value %q (fail or warn)", p.Thresholds.IncompleteAnalysis)
-	}
-	switch p.Thresholds.UnpinnedDependencies {
-	case "", "fail", "warn":
-	default:
-		return nil, fmt.Errorf("policy: thresholds.unpinned_dependencies: unknown value %q (fail or warn)", p.Thresholds.UnpinnedDependencies)
-	}
-	switch p.Thresholds.UncoveredLockfiles {
-	case "", "fail", "warn":
-	default:
-		return nil, fmt.Errorf("policy: thresholds.uncovered_lockfiles: unknown value %q (fail or warn)", p.Thresholds.UncoveredLockfiles)
-	}
-	for _, g := range p.CoverageIgnore {
-		if err := checkGlob(g); err != nil {
-			return nil, fmt.Errorf("policy: coverage_ignore: %q: %w", g, err)
-		}
-	}
-	for _, r := range p.Registries {
-		if u, err := url.Parse(r); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return nil, fmt.Errorf("policy: registries: %q is not an http(s) URL", r)
-		}
-	}
-	def := risk.DefaultWeights()
-	for name := range p.Weights.Signals {
-		if _, ok := def.Signals[name]; !ok {
-			return nil, fmt.Errorf("policy: weights.signals: unknown signal %q", name)
-		}
-	}
-	for name := range p.Weights.Health {
-		if _, ok := def.Health[name]; !ok {
-			return nil, fmt.Errorf("policy: weights.health: unknown indicator %q", name)
-		}
-	}
-	if p.Weights.HealthFactor == 0 {
-		p.Weights.HealthFactor = def.HealthFactor
-	}
-	if p.Weights.TyposquatFactor == 0 {
-		p.Weights.TyposquatFactor = def.TyposquatFactor
-	}
-	if p.Weights.CooldownDays == 0 {
-		p.Weights.CooldownDays = def.CooldownDays
-	}
-	if p.Weights.SignalMaxAgeDays < 0 {
-		return nil, fmt.Errorf("policy: weights.signal_max_age_days: %v is negative", p.Weights.SignalMaxAgeDays)
-	}
-	if p.Weights.SignalMaxAgeDays == 0 {
-		p.Weights.SignalMaxAgeDays = def.SignalMaxAgeDays
-	}
-	if p.Weights.Signals == nil {
-		p.Weights.Signals = def.Signals
-	}
-	if p.Weights.Health == nil {
-		p.Weights.Health = def.Health
-	}
-	if p.Thresholds.IncompleteAnalysis == "" {
-		p.Thresholds.IncompleteAnalysis = "fail"
-	}
-	if p.Thresholds.UnpinnedDependencies == "" {
-		p.Thresholds.UnpinnedDependencies = "warn"
-	}
-	if p.Thresholds.UncoveredLockfiles == "" {
-		p.Thresholds.UncoveredLockfiles = "fail"
-	}
+	p.setDefaults()
 	if err := compileRules(p.Rules); err != nil {
 		return nil, err
 	}
@@ -330,17 +258,8 @@ func Load(path string) (*Policy, error) {
 	if err := compileRules(p.baseline); err != nil {
 		return nil, fmt.Errorf("baseline %w", err)
 	}
-	for _, e := range p.Exceptions {
-		if strings.TrimSpace(e.Component+e.Finding+e.Rule) == "" {
-			// it would suppress every violation of every rule
-			return nil, fmt.Errorf("policy: an exception must name a component, a finding or a rule (reason %q)", e.Reason)
-		}
-		if strings.TrimSpace(e.Reason) == "" {
-			return nil, fmt.Errorf("policy: exception for %s has no reason", e.Component)
-		}
-		if _, err := time.Parse("2006-01-02", e.Expires); err != nil {
-			return nil, fmt.Errorf("policy: exception for %s needs an expiry date (YYYY-MM-DD)", e.Component)
-		}
+	if err := p.checkExceptions(); err != nil {
+		return nil, err
 	}
 	// VEX documents named by a policy file are resolved relative to that
 	// file, so that the policy works whatever the working directory is
@@ -353,6 +272,104 @@ func Load(path string) (*Policy, error) {
 		}
 	}
 	return p, nil
+}
+
+func (p *Policy) checkThresholds() error {
+	t := &p.Thresholds
+	for _, x := range []struct {
+		key  string
+		band *string
+	}{{"fail_on_band", &t.FailOnBand}, {"warn_on_band", &t.WarnOnBand}} {
+		// "none" switches the band rule off, also against an inherited value
+		if *x.band == "none" {
+			*x.band = ""
+		}
+		if *x.band != "" && model.SeverityRank(*x.band) == 0 {
+			return fmt.Errorf("policy: thresholds.%s: unknown band %q (critical, high, medium, low or none)", x.key, *x.band)
+		}
+	}
+	if d := p.DataSnapshot; d != "" && d != "sealed" && !(strings.HasPrefix(d, "sha256:") && len(d) > len("sha256:")) {
+		return fmt.Errorf("policy: data_snapshot: unknown value %q (sealed or sha256:<seal id>)", d)
+	}
+	for _, x := range []struct{ key, value string }{
+		{"incomplete_analysis", t.IncompleteAnalysis},
+		{"unpinned_dependencies", t.UnpinnedDependencies},
+		{"uncovered_lockfiles", t.UncoveredLockfiles},
+	} {
+		if x.value != "" && x.value != "fail" && x.value != "warn" {
+			return fmt.Errorf("policy: thresholds.%s: unknown value %q (fail or warn)", x.key, x.value)
+		}
+	}
+	return nil
+}
+
+// checkSources checks the folders that are left out and the mirrors.
+func (p *Policy) checkSources() error {
+	for _, g := range p.CoverageIgnore {
+		if err := checkGlob(g); err != nil {
+			return fmt.Errorf("policy: coverage_ignore: %q: %w", g, err)
+		}
+	}
+	for _, r := range p.Registries {
+		if u, err := url.Parse(r); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("policy: registries: %q is not an http(s) URL", r)
+		}
+	}
+	return nil
+}
+
+func (p *Policy) checkWeights() error {
+	def := risk.DefaultWeights()
+	for name := range p.Weights.Signals {
+		if _, ok := def.Signals[name]; !ok {
+			return fmt.Errorf("policy: weights.signals: unknown signal %q", name)
+		}
+	}
+	for name := range p.Weights.Health {
+		if _, ok := def.Health[name]; !ok {
+			return fmt.Errorf("policy: weights.health: unknown indicator %q", name)
+		}
+	}
+	if p.Weights.SignalMaxAgeDays < 0 {
+		return fmt.Errorf("policy: weights.signal_max_age_days: %v is negative", p.Weights.SignalMaxAgeDays)
+	}
+	return nil
+}
+
+// setDefaults fills the values that neither the file nor the policy it
+// extends sets.
+func (p *Policy) setDefaults() {
+	w, def := &p.Weights, risk.DefaultWeights()
+	w.HealthFactor = cmp.Or(w.HealthFactor, def.HealthFactor)
+	w.TyposquatFactor = cmp.Or(w.TyposquatFactor, def.TyposquatFactor)
+	w.CooldownDays = cmp.Or(w.CooldownDays, def.CooldownDays)
+	w.SignalMaxAgeDays = cmp.Or(w.SignalMaxAgeDays, def.SignalMaxAgeDays)
+	if w.Signals == nil {
+		w.Signals = def.Signals
+	}
+	if w.Health == nil {
+		w.Health = def.Health
+	}
+	t := &p.Thresholds
+	t.IncompleteAnalysis = cmp.Or(t.IncompleteAnalysis, "fail")
+	t.UnpinnedDependencies = cmp.Or(t.UnpinnedDependencies, "warn")
+	t.UncoveredLockfiles = cmp.Or(t.UncoveredLockfiles, "fail")
+}
+
+func (p *Policy) checkExceptions() error {
+	for _, e := range p.Exceptions {
+		if strings.TrimSpace(e.Component+e.Finding+e.Rule) == "" {
+			// it would suppress every violation of every rule
+			return fmt.Errorf("policy: an exception must name a component, a finding or a rule (reason %q)", e.Reason)
+		}
+		if strings.TrimSpace(e.Reason) == "" {
+			return fmt.Errorf("policy: exception for %s has no reason", e.Component)
+		}
+		if _, err := time.Parse("2006-01-02", e.Expires); err != nil {
+			return fmt.Errorf("policy: exception for %s needs an expiry date (YYYY-MM-DD)", e.Component)
+		}
+	}
+	return nil
 }
 
 // decode parses a policy document; a misspelt key (e.g. "treshholds") is an
@@ -561,123 +578,18 @@ func signalEnv(s *model.Score) (map[string]any, map[string]any) {
 // Evaluate applies the policy.
 func (p *Policy) Evaluate(sub Subject) Decision {
 	// empty lists rather than null in report.json
-	d := Decision{Violations: []Violation{}, Warnings: []Violation{}}
-	now := sub.Now
-	run := func(r *Rule, env map[string]any, subject string) bool {
-		out, err := expr.Run(r.prog, env)
-		if err != nil {
-			d.Errors = append(d.Errors, fmt.Sprintf("rule %s on %s: %v", r.ID, subject, err))
-			return false
-		}
-		return out == true
-	}
-	// record files a triggered rule; it reports whether the result is
-	// settled (a violation or an exception)
-	record := func(r *Rule, v Violation) bool {
-		v.Rule, v.Action = r.ID, r.Action
-		if ex := p.exception(v.Component, v.Finding, r.ID, now); ex != "" {
-			v.Excepted = ex
-			d.Excepted = append(d.Excepted, v)
-			return true
-		}
-		switch r.Action {
-		case "fail":
-			d.Violations = append(d.Violations, v)
-			return true
-		case "warn":
-			d.Warnings = append(d.Warnings, v)
-		}
-		return false
-	}
-	// finding contexts
+	e := &evaluation{p: p, sub: sub, d: Decision{Violations: []Violation{}, Warnings: []Violation{}}}
 	for _, f := range sub.Findings {
-		env := map[string]any{"finding": map[string]any{"id": f.ID, "kind": string(f.Kind), "rule": f.Rule, "severity": f.Severity, "title": f.Title, "suppressed": f.Suppressed}}
-		has := map[string]bool{"finding": true}
-		if f.Component != "" {
-			if c := sub.Graph.Nodes[f.Component]; c != nil {
-				env["component"] = componentEnv(c, sub.Scores[c.PURL], now)
-				env["signals"], env["signal_values"] = signalEnv(sub.Scores[c.PURL])
-				has["component"], has["signals"], has["signal_values"] = true, true, true
-			}
-		}
-		if f.Vuln != nil {
-			v := f.Vuln
-			env["vuln"] = map[string]any{"id": v.ID, "aliases": v.Aliases, "cvss": v.CVSS, "epss": v.EPSS, "kev": v.KEV,
-				"severity": f.Severity, "reachable": v.Reachable, "suppressed": f.Suppressed, "fixed": len(v.Fixed) > 0}
-			has["vuln"] = true
-		}
-		if f.Kind == model.KindCI {
-			// action_ref_type exists only for findings about an action
-			// reference; rules that read it are not applied to the others
-			ref, _ := f.Evidence["action_ref_type"].(string)
-			env["ci"] = map[string]any{"rule": f.Rule, "action_ref_type": ref, "file": f.File}
-			has["ci"], has[actionRef] = true, ref != ""
-		}
-		v := Violation{Component: f.Component, Finding: f.ID, Message: f.Title}
-		if f.Component == "" {
-			v.File, v.Line = f.File, f.Line
-		}
-		settled := false
-		for _, r := range p.Rules {
-			if !covers(r.roots, has) || onlyComponent(r.roots) {
-				continue
-			}
-			if run(r, env, f.ID) && record(r, v) {
-				settled = true
-			}
-		}
-		for _, r := range p.baseline {
-			if settled || !covers(r.roots, has) {
-				continue
-			}
-			if run(r, env, f.ID) {
-				v.Baseline = true
-				settled = record(r, v)
-			}
-		}
+		e.finding(f)
 	}
-	// component contexts (rules that look only at components and signals)
 	for _, c := range sub.Graph.Components() {
-		s := sub.Scores[c.PURL]
-		env := map[string]any{"component": componentEnv(c, s, now)}
-		env["signals"], env["signal_values"] = signalEnv(s)
-		for _, r := range p.Rules {
-			if !onlyComponent(r.roots) {
-				continue
-			}
-			if run(r, env, c.PURL) {
-				record(r, Violation{Component: c.PURL, Message: signalMessage(r, s)})
-			}
-		}
-		if s != nil {
-			if p.Thresholds.FailOnBand != "" && model.SeverityRank(s.Band) >= model.SeverityRank(p.Thresholds.FailOnBand) {
-				record(&Rule{ID: "band-" + p.Thresholds.FailOnBand, Action: "fail"}, Violation{Component: c.PURL, Message: fmt.Sprintf("CRS %.1f (%s)", s.CRS, s.Band)})
-			} else if p.Thresholds.WarnOnBand != "" && model.SeverityRank(s.Band) >= model.SeverityRank(p.Thresholds.WarnOnBand) {
-				record(&Rule{ID: "band-" + p.Thresholds.WarnOnBand, Action: "warn"}, Violation{Component: c.PURL, Message: fmt.Sprintf("CRS %.1f (%s)", s.CRS, s.Band)})
-			}
-		}
+		e.component(c)
 	}
-	// an expired exception no longer applies; it is listed as a warning so
-	// that the owner renews or removes it (it does not make the analysis
-	// incomplete: the results it covered are evaluated as usual)
-	for _, e := range p.Expired(now) {
-		what := e.Rule
-		if what == "" {
-			what = "all rules"
-		} else {
-			what = "rule " + what
-		}
-		d.Warnings = append(d.Warnings, Violation{Rule: "exception-expired", Action: "warn", Component: e.Component, Finding: e.Finding,
-			Message: fmt.Sprintf("exception for %s expired on %s (%s)", what, e.Expires, e.Reason)})
-	}
-	sortV := func(v []Violation) {
-		slices.SortStableFunc(v, func(a, b Violation) int {
-			return cmp.Or(cmp.Compare(a.Rule, b.Rule), cmp.Compare(a.Component+a.Finding, b.Component+b.Finding),
-				cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
-		})
-	}
-	sortV(d.Violations)
-	sortV(d.Warnings)
+	e.expiredExceptions()
+	d := e.d
+	sortViolations(d.Violations)
+	sortViolations(d.Warnings)
+	sortViolations(d.Excepted)
 	sort.Strings(d.Errors)
 	d.Incomplete = len(sub.Incomplete) > 0 || len(d.Errors) > 0
 	switch {
@@ -689,6 +601,133 @@ func (p *Policy) Evaluate(sub Subject) Decision {
 		d.ExitCode, d.Verdict = 0, "PASS"
 	}
 	return d
+}
+
+func sortViolations(v []Violation) {
+	slices.SortStableFunc(v, func(a, b Violation) int {
+		return cmp.Or(cmp.Compare(a.Rule, b.Rule), cmp.Compare(a.Component+a.Finding, b.Component+b.Finding),
+			cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
+	})
+}
+
+// evaluation is one run of Evaluate.
+type evaluation struct {
+	p   *Policy
+	sub Subject
+	d   Decision
+}
+
+// holds reports whether the condition of a rule holds.
+func (e *evaluation) holds(r *Rule, env map[string]any, subject string) bool {
+	out, err := expr.Run(r.prog, env)
+	if err != nil {
+		e.d.Errors = append(e.d.Errors, fmt.Sprintf("rule %s on %s: %v", r.ID, subject, err))
+		return false
+	}
+	return out == true
+}
+
+// record files a triggered rule; it reports whether the result is
+// settled (a violation or an exception).
+func (e *evaluation) record(r *Rule, v Violation) bool {
+	v.Rule, v.Action = r.ID, r.Action
+	if ex := e.p.exception(v.Component, v.Finding, r.ID, e.sub.Now); ex != "" {
+		v.Excepted = ex
+		e.d.Excepted = append(e.d.Excepted, v)
+		return true
+	}
+	switch r.Action {
+	case "fail":
+		e.d.Violations = append(e.d.Violations, v)
+		return true
+	case "warn":
+		e.d.Warnings = append(e.d.Warnings, v)
+	}
+	return false
+}
+
+// findingEnv returns what the rules see of a finding, and which of the names in
+// it exist: a rule that uses another one is not applied.
+func (e *evaluation) findingEnv(f *model.Finding) (env map[string]any, has map[string]bool) {
+	env = map[string]any{"finding": map[string]any{"id": f.ID, "kind": string(f.Kind), "rule": f.Rule, "severity": f.Severity, "title": f.Title, "suppressed": f.Suppressed}}
+	has = map[string]bool{"finding": true}
+	if c := e.sub.Graph.Nodes[f.Component]; f.Component != "" && c != nil {
+		env["component"] = componentEnv(c, e.sub.Scores[c.PURL], e.sub.Now)
+		env["signals"], env["signal_values"] = signalEnv(e.sub.Scores[c.PURL])
+		has["component"], has["signals"], has["signal_values"] = true, true, true
+	}
+	if v := f.Vuln; v != nil {
+		env["vuln"] = map[string]any{"id": v.ID, "aliases": v.Aliases, "cvss": v.CVSS, "epss": v.EPSS, "kev": v.KEV,
+			"severity": f.Severity, "reachable": v.Reachable, "suppressed": f.Suppressed, "fixed": len(v.Fixed) > 0}
+		has["vuln"] = true
+	}
+	if f.Kind == model.KindCI {
+		// action_ref_type exists only for findings about an action
+		// reference; rules that read it are not applied to the others
+		ref, _ := f.Evidence["action_ref_type"].(string)
+		env["ci"] = map[string]any{"rule": f.Rule, "action_ref_type": ref, "file": f.File}
+		has["ci"], has[actionRef] = true, ref != ""
+	}
+	return env, has
+}
+
+// finding applies the rules to a finding, and the baseline rules if no rule of
+// the policy settles it.
+func (e *evaluation) finding(f *model.Finding) {
+	env, has := e.findingEnv(f)
+	v := Violation{Component: f.Component, Finding: f.ID, Message: f.Title}
+	if f.Component == "" {
+		v.File, v.Line = f.File, f.Line
+	}
+	settled := false
+	for _, r := range e.p.Rules {
+		if covers(r.roots, has) && !onlyComponent(r.roots) && e.holds(r, env, f.ID) && e.record(r, v) {
+			settled = true
+		}
+	}
+	v.Baseline = true
+	for _, r := range e.p.baseline {
+		if !settled && covers(r.roots, has) && e.holds(r, env, f.ID) {
+			settled = e.record(r, v)
+		}
+	}
+}
+
+// component applies the rules that look only at components and signals, and the
+// band thresholds.
+func (e *evaluation) component(c *model.Component) {
+	s := e.sub.Scores[c.PURL]
+	env := map[string]any{"component": componentEnv(c, s, e.sub.Now)}
+	env["signals"], env["signal_values"] = signalEnv(s)
+	for _, r := range e.p.Rules {
+		if onlyComponent(r.roots) && e.holds(r, env, c.PURL) {
+			e.record(r, Violation{Component: c.PURL, Message: signalMessage(r, s)})
+		}
+	}
+	if s == nil {
+		return
+	}
+	reaches := func(band string) bool { return band != "" && model.SeverityRank(s.Band) >= model.SeverityRank(band) }
+	v := Violation{Component: c.PURL, Message: fmt.Sprintf("CRS %.1f (%s)", s.CRS, s.Band)}
+	if t := e.p.Thresholds; reaches(t.FailOnBand) {
+		e.record(&Rule{ID: "band-" + t.FailOnBand, Action: "fail"}, v)
+	} else if reaches(t.WarnOnBand) {
+		e.record(&Rule{ID: "band-" + t.WarnOnBand, Action: "warn"}, v)
+	}
+}
+
+// expiredExceptions lists the exceptions that no longer apply as warnings, so
+// that the owner renews or removes them (they do not make the analysis
+// incomplete: the results they covered are evaluated as usual).
+func (e *evaluation) expiredExceptions() {
+	for _, x := range e.p.Expired(e.sub.Now) {
+		what := "all rules"
+		if x.Rule != "" {
+			what = "rule " + x.Rule
+		}
+		e.d.Warnings = append(e.d.Warnings, Violation{Rule: "exception-expired", Action: "warn", Component: x.Component, Finding: x.Finding,
+			Message: fmt.Sprintf("exception for %s expired on %s (%s)", what, x.Expires, x.Reason)})
+	}
 }
 
 func covers(roots, has map[string]bool) bool {

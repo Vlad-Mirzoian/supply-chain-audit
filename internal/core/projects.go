@@ -105,11 +105,8 @@ func ScanAll(ctx context.Context, o Options, progress func(step, folder string))
 // findProjects finds and loads the projects of the repository, a folder
 // before the folders in it. It records in ov what it leaves out.
 func findProjects(ctx context.Context, o Options, ov *report.Overview, progress func(step, folder string)) ([]*project, error) {
-	found := false
 	root := &project{path: ".", net: o.Net.Fork()}
-	projects := []*project{root}
-	read := map[string]bool{}    // files read by the projects so far
-	covered := map[string]bool{} // "ecosystem folder"
+	s := &search{o: o, ov: ov, progress: progress, projects: []*project{root}, read: map[string]bool{}, covered: map[string]bool{}}
 	top := common.WalkRoot(o.Dir)
 	err := filepath.WalkDir(top, func(dir string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
@@ -120,72 +117,101 @@ func findProjects(ctx context.Context, o Options, ov *report.Overview, progress 
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if rel != "." && skipFolder(d.Name()) {
+		if rel == "." {
+			s.folder(ctx, dir, root)
+			return ctx.Err()
+		}
+		if skipFolder(d.Name()) {
 			return fs.SkipDir
 		}
-		p := root
-		if rel != "." {
-			p = &project{path: rel, net: o.Net.Fork()}
-		}
-		for _, pl := range Plugins {
-			if o.Ecosystem != "" && pl.Name() != o.Ecosystem {
-				continue
-			}
-			files := under(rel, pl.Detect(dir))
-			if len(files) == 0 {
-				continue
-			}
-			found = true
-			part := &projectPart{eco: pl.Name(), files: files, covered: onlyManifest(files)}
-			if part.covered && covered[part.eco+" "+rel] || !slices.ContainsFunc(files, func(f string) bool { return !read[f] }) {
-				continue
-			}
-			if g := leftOut(o, rel, files); g != "" {
-				ov.LeftOut = append(ov.LeftOut, report.LeftOut{Path: rel, Ecosystem: part.eco, Pattern: g})
-				continue
-			}
-			progress("reading the dependencies", rel)
-			start := time.Now()
-			part.g, part.err = pl.Load(ctx, dir, common.Options{Net: p.net, IncludeDev: !o.RuntimeOnly, MaxRounds: 3, ForceResolve: o.ForceResolve})
-			p.loaded += time.Since(start)
-			for _, f := range part.inputs(rel) {
-				read[f] = true
-			}
-			if part.err == nil {
-				for _, c := range under(rel, part.g.Covers) {
-					covered[part.eco+" "+c] = true
-				}
-			}
-			p.parts = append(p.parts, part)
-		}
-		if p != root && len(p.parts) > 0 {
-			projects = append(projects, p)
+		p := &project{path: rel, net: o.Net.Fork()}
+		s.folder(ctx, dir, p)
+		if len(p.parts) > 0 {
+			s.projects = append(s.projects, p)
 		}
 		return ctx.Err()
 	})
 	if err != nil {
 		return nil, err
 	}
-	if !found {
+	if !s.found {
 		return nil, fmt.Errorf("graph construction: %w in %s or its folders", ErrNoProject, o.Dir)
 	}
+	return s.keep(root), nil
+}
+
+// search is the state of findProjects.
+type search struct {
+	o        Options
+	ov       *report.Overview
+	progress func(step, folder string)
+	projects []*project
+	found    bool            // a project file of any kind
+	read     map[string]bool // files read by the projects so far
+	covered  map[string]bool // "ecosystem folder"
+}
+
+// folder loads the project p of one folder, each of its ecosystems that no
+// project found before covers.
+func (s *search) folder(ctx context.Context, dir string, p *project) {
+	for _, pl := range Plugins {
+		if s.o.Ecosystem != "" && pl.Name() != s.o.Ecosystem {
+			continue
+		}
+		files := under(p.path, pl.Detect(dir))
+		if len(files) == 0 {
+			continue
+		}
+		s.found = true
+		part := &projectPart{eco: pl.Name(), files: files, covered: onlyManifest(files)}
+		if part.covered && s.covered[part.eco+" "+p.path] || !slices.ContainsFunc(files, func(f string) bool { return !s.read[f] }) {
+			continue
+		}
+		if g := leftOut(s.o, p.path, files); g != "" {
+			s.ov.LeftOut = append(s.ov.LeftOut, report.LeftOut{Path: p.path, Ecosystem: part.eco, Pattern: g})
+			continue
+		}
+		s.progress("reading the dependencies", p.path)
+		start := time.Now()
+		part.g, part.err = pl.Load(ctx, dir, common.Options{Net: p.net, IncludeDev: !s.o.RuntimeOnly, MaxRounds: 3, ForceResolve: s.o.ForceResolve})
+		p.loaded += time.Since(start)
+		s.note(p.path, part)
+		p.parts = append(p.parts, part)
+	}
+}
+
+// note remembers what a loaded part read and which folders it covers.
+func (s *search) note(folder string, part *projectPart) {
+	for _, f := range part.inputs(folder) {
+		s.read[f] = true
+	}
+	if part.err == nil {
+		for _, c := range under(folder, part.g.Covers) {
+			s.covered[part.eco+" "+c] = true
+		}
+	}
+}
+
+// keep returns the projects to scan: without those that another project covers
+// after all and without the empty ones, which it records.
+func (s *search) keep(root *project) []*project {
 	var out []*project
-	for _, p := range projects {
+	for _, p := range s.projects {
 		// a Maven module next to its parent is found before the parent
-		p.parts = slices.DeleteFunc(p.parts, func(x *projectPart) bool { return p != root && x.covered && covered[x.eco+" "+p.path] })
+		p.parts = slices.DeleteFunc(p.parts, func(x *projectPart) bool { return p != root && x.covered && s.covered[x.eco+" "+p.path] })
 		for _, x := range p.parts {
 			root.files = append(root.files, x.inputs(p.path)...)
 		}
 		if p != root && len(p.parts) > 0 && !slices.ContainsFunc(p.parts, func(x *projectPart) bool { return !x.empty() }) {
-			ov.Empty = append(ov.Empty, p.path)
+			s.ov.Empty = append(s.ov.Empty, p.path)
 			continue
 		}
 		if p == root || len(p.parts) > 0 {
-			p.build(filepath.Join(o.Dir, filepath.FromSlash(p.path)))
+			p.build(filepath.Join(s.o.Dir, filepath.FromSlash(p.path)))
 			out = append(out, p)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // empty reports whether there is nothing to scan: a manifest that only

@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -78,7 +77,7 @@ func cmdDiff(args []string) int {
 	if *asJSON {
 		// the reasons why an input SBOM may lack components, by file, as
 		// the text output notes them
-		inc := map[string][]string{}
+		inc, unnamed := map[string][]string{}, map[string][]string{}
 		for _, x := range []struct {
 			name string
 			d    *sbom.Doc
@@ -86,15 +85,18 @@ func cmdDiff(args []string) int {
 			if len(x.d.Incomplete) > 0 {
 				inc[x.name] = x.d.Incomplete
 			}
+			if len(x.d.NoPURL) > 0 {
+				unnamed[x.name] = noPURL(x.d, len(x.d.NoPURL))
+			}
 		}
-		out, _ := json.MarshalIndent(struct {
+		printJSON(struct {
 			sbom.DiffResult
 			Incomplete map[string][]string `json:"incomplete,omitempty"`
+			NoPURL     map[string][]string `json:"no_purl,omitempty"`
 			UnknownAge []string            `json:"unknown_age,omitempty"`
-		}{res, inc, ages.unknown}, "", "  ")
-		fmt.Println(string(out))
+		}{res, inc, unnamed, ages.unknown})
 	} else {
-		printDiff(os.Stdout, fs.Arg(0), fs.Arg(1), a, b, res, ages)
+		printDiff(console, fs.Arg(0), fs.Arg(1), a, b, res, ages)
 	}
 	return diffExit(a, b, res, ages.unknown)
 }
@@ -183,18 +185,36 @@ func historyName(key string) (eco, name string, ok bool) {
 
 // diffExit is 1 if a change is high or critical; otherwise 2 if one of the
 // SBOMs states that it is incomplete (its missing packages may hide or fake
-// changes, so the result is not a pass) or if the age of an added package
-// is unknown (it may be young), else 0.
+// changes, so the result is not a pass), if one has packages without a purl
+// or if the age of an added package is unknown (it may be young), else 0.
 func diffExit(a, b *sbom.Doc, res sbom.DiffResult, unknownAge []string) int {
 	for _, c := range res.Changes {
 		if model.SeverityRank(c.Severity) >= model.SeverityRank(model.SevHigh) {
 			return exitViolation
 		}
 	}
-	if len(a.Incomplete) > 0 || len(b.Incomplete) > 0 || len(unknownAge) > 0 {
+	if notCompared(a, b) || len(unknownAge) > 0 {
 		return exitIncomplete
 	}
 	return exitOK
+}
+
+// notCompared reports whether packages of one of the SBOMs are not part of the
+// comparison.
+func notCompared(a, b *sbom.Doc) bool {
+	return len(a.Incomplete)+len(b.Incomplete)+len(a.NoPURL)+len(b.NoPURL) > 0
+}
+
+// noPURL names at most n of the packages without a purl.
+func noPURL(d *sbom.Doc, n int) []string {
+	var out []string
+	for i, c := range d.NoPURL {
+		if i == n {
+			return append(out, "…")
+		}
+		out = append(out, strings.TrimSpace(c.Name+" "+c.Version))
+	}
+	return out
 }
 
 // printDiff is the text form of the diff: a header with the similarity and
@@ -202,7 +222,7 @@ func diffExit(a, b *sbom.Doc, res sbom.DiffResult, unknownAge []string) int {
 // severe first.
 func printDiff(w io.Writer, nameA, nameB string, a, b *sbom.Doc, res sbom.DiffResult, ages *packageAges) {
 	mark := ""
-	if len(a.Incomplete) > 0 || len(b.Incomplete) > 0 || len(ages.unknown) > 0 {
+	if notCompared(a, b) || len(ages.unknown) > 0 {
 		mark = " — INCOMPLETE (see below)"
 	}
 	fmt.Fprintf(w, "%s: %s (%s) → %s (%s)%s\n", res.Mode, nameA, count(len(a.Components), "component"), nameB, count(len(b.Components), "component"), mark)
@@ -212,6 +232,9 @@ func printDiff(w io.Writer, nameA, nameB string, a, b *sbom.Doc, res sbom.DiffRe
 	}{{nameA, a}, {nameB, b}} {
 		if len(x.d.Incomplete) > 0 {
 			fmt.Fprintf(w, "  note: %s states that it is incomplete, so missing packages may not be real changes\n", x.name)
+		}
+		if n := len(x.d.NoPURL); n > 0 {
+			fmt.Fprintf(w, "  note: %s of %s without a purl not compared: %s\n", count(n, "package"), x.name, strings.Join(noPURL(x.d, 5), ", "))
 		}
 	}
 	if n := len(ages.unknown); n > 0 {

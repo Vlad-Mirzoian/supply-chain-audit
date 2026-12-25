@@ -63,3 +63,12 @@ func itoa(i int) string {
 	}
 	return string(b)
 }
+
+// An edge to a package that is not in the graph is ignored.
+func TestTarjanUnknownNode(t *testing.T) {
+	g := build([][2]string{{"app", "a"}, {"a", "app"}})
+	g.Out[g.Root] = append(g.Out[g.Root], model.Edge{From: g.Root, To: "pkg:npm/gone@1.0.0"})
+	if sccs := Tarjan(g); len(sccs) != 1 || len(sccs[0]) != 2 {
+		t.Errorf("components %v", sccs)
+	}
+}

@@ -52,48 +52,8 @@ func InspectCache(dir string, now time.Time) (*CacheStats, error) {
 			return nil, err
 		}
 		for _, f := range files {
-			if !strings.HasSuffix(f.Name(), ".json") {
-				continue
-			}
-			p := filepath.Join(dir, d.Name(), f.Name())
-			e, err := readEntryHead(p)
-			if err != nil {
-				st.Unreadable++
-				continue
-			}
-			u, err := url.Parse(e.URL)
-			if err != nil || u.Host == "" {
-				st.Unreadable++
-				continue
-			}
-			var size int64
-			if info, err := f.Info(); err == nil {
-				size = info.Size()
-			}
-			h := hosts[u.Host]
-			if h == nil {
-				h = &CacheHost{Host: u.Host}
-				hosts[u.Host] = h
-			}
-			h.Responses++
-			h.Bytes += size
-			st.Responses++
-			st.Bytes += size
-			if now.Sub(e.Fetched) < DefaultTTL {
-				h.Fresh++
-				st.Fresh++
-			}
-			if e.Status == http.StatusNotFound || e.Status == http.StatusGone {
-				h.NotFound++
-			}
-			if e.Fetched.After(h.Newest) {
-				h.Newest = e.Fetched
-			}
-			if st.Oldest.IsZero() || e.Fetched.Before(st.Oldest) {
-				st.Oldest = e.Fetched
-			}
-			if e.Fetched.After(st.Newest) {
-				st.Newest = e.Fetched
+			if strings.HasSuffix(f.Name(), ".json") {
+				st.count(hosts, filepath.Join(dir, d.Name(), f.Name()), f, now)
 			}
 		}
 	}
@@ -107,6 +67,49 @@ func InspectCache(dir string, now time.Time) (*CacheStats, error) {
 		return st.Hosts[i].Host < st.Hosts[j].Host
 	})
 	return st, nil
+}
+
+// count adds one file of the cache to the totals and to those of its host.
+func (st *CacheStats) count(hosts map[string]*CacheHost, path string, f os.DirEntry, now time.Time) {
+	e, err := readEntryHead(path)
+	if err != nil {
+		st.Unreadable++
+		return
+	}
+	u, err := url.Parse(e.URL)
+	if err != nil || u.Host == "" {
+		st.Unreadable++
+		return
+	}
+	var size int64
+	if info, err := f.Info(); err == nil {
+		size = info.Size()
+	}
+	h := hosts[u.Host]
+	if h == nil {
+		h = &CacheHost{Host: u.Host}
+		hosts[u.Host] = h
+	}
+	h.Responses++
+	h.Bytes += size
+	st.Responses++
+	st.Bytes += size
+	if now.Sub(e.Fetched) < DefaultTTL {
+		h.Fresh++
+		st.Fresh++
+	}
+	if e.Status == http.StatusNotFound || e.Status == http.StatusGone {
+		h.NotFound++
+	}
+	if e.Fetched.After(h.Newest) {
+		h.Newest = e.Fetched
+	}
+	if st.Oldest.IsZero() || e.Fetched.Before(st.Oldest) {
+		st.Oldest = e.Fetched
+	}
+	if e.Fetched.After(st.Newest) {
+		st.Newest = e.Fetched
+	}
 }
 
 // readEntryHead reads the fields before the body of a cache entry; the body

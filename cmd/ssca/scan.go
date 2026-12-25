@@ -197,8 +197,8 @@ func printSummary(text, out string, code int, quiet bool) {
 		}
 	}
 	if !quiet {
-		fmt.Print(text)
-		fmt.Printf("\nreports written to %s (exit code %d)\n", out, code)
+		fmt.Fprint(console, text)
+		fmt.Fprintf(console, "\nreports written to %s (exit code %d)\n", out, code)
 	}
 }
 

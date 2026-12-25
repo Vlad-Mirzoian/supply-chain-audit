@@ -53,6 +53,7 @@ func central(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	add("org.example", "bom", "1.0", `<packaging>pom</packaging>
 <properties><log4j2.version>2.17.1</log4j2.version></properties>
 <dependencyManagement>`+deps(dep("org.apache.logging.log4j", "log4j-core", "${log4j2.version}", ""))+`</dependencyManagement>`)
+	add("org.example", "war-dep", "1.0", deps(dep("org.example", "in-the-war", "1.0", "")))
 	add("org.example", "starter", "1.0", deps(
 		dep("org.apache.logging.log4j", "log4j-core", "2.14.1", ""),
 		dep("org.example", "common", "2.0", ""),
@@ -175,6 +176,7 @@ func TestResolveProject(t *testing.T) {
 		"org.example:reloc-child":             "1.0", // dependencies of the relocation target
 		"org.example:ranged":                  "1.5", // highest version inside [1.0,2.0)
 		"org.example:profile-dep":             "1.0", // activeByDefault profile
+		"org.example:war-dep":                 "1.0",
 	}
 	got := versions(g)
 	for n, v := range want {
@@ -185,7 +187,7 @@ func TestResolveProject(t *testing.T) {
 	for n := range got {
 		if _, ok := want[n]; !ok {
 			// excluded subtree, test/provided/optional transitive dependencies,
-			// the test-scoped direct dependency, the war and the inactive profile
+			// the test-scoped direct dependency and the inactive profile
 			t.Errorf("unexpected component %s@%s", n, got[n])
 		}
 	}
@@ -693,5 +695,64 @@ func TestBOMCycle(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Fatalf("%s: the project with a cycle of BOMs is still being resolved", bom)
 		}
+	}
+}
+
+// Without a network, without a readable root POM or when the run is cancelled
+// there is no graph. The modules of a profile count only when the profile is
+// active by default.
+func TestLoadErrorsAndProfileModules(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opt := common.Options{Net: netx.New("", false)}
+	if _, err := (Plugin{}).Load(context.Background(), dir, common.Options{}); err == nil || !strings.Contains(err.Error(), "needs network access") {
+		t.Errorf("no network: %v", err)
+	}
+	write("pom.xml", "<project>")
+	if _, err := (Plugin{}).Load(context.Background(), dir, opt); err == nil {
+		t.Error("broken root POM read")
+	}
+	profile := func(active, module string) string {
+		return "<profile><id>p</id><activation><activeByDefault>" + active + "</activeByDefault></activation><modules><module>" + module + "</module></modules></profile>"
+	}
+	write("pom.xml", pom("x", "app", "1", "<packaging>pom</packaging><profiles>"+profile("true", "on/pom.xml")+profile("false", "off")+"</profiles>"))
+	write("on/pom.xml", pom("x", "on", "1", ""))
+	write("off/pom.xml", pom("x", "off", "1", ""))
+	g, err := Plugin{}.Load(context.Background(), dir, opt)
+	if err != nil || strings.Join(g.Covers, " ") != "on" || len(g.Incomplete) != 0 {
+		t.Errorf("modules %+v, %v", g, err)
+	}
+}
+
+// Modules are read at any depth and once each. Before, modules below the
+// eighth level were left out without a word.
+func TestDeepModules(t *testing.T) {
+	central(t)
+	dir := t.TempDir()
+	path := dir
+	for i := range 12 {
+		body := "<packaging>pom</packaging><modules><module>m</module><module>./m</module><module>.</module></modules>"
+		if i == 11 {
+			body = deps(dep("org.example", "common", "1.0", "")) + "<packaging>pom</packaging><modules><module>up/m</module></modules>"
+		}
+		writeFile(t, filepath.Join(path, "pom.xml"), pom("x", fmt.Sprint("level", i), "1", body))
+		if i == 11 {
+			if err := os.Symlink(dir, filepath.Join(path, "up")); err != nil {
+				t.Skip("no symbolic links here:", err)
+			}
+		}
+		path = filepath.Join(path, "m")
+	}
+	g := load(t, dir, false)
+	if got := versions(g); len(got) != 1 || got["org.example:common"] != "1.0" {
+		t.Errorf("components %v", got)
+	}
+	if len(g.Covers) != 11 || len(g.Incomplete) != 0 {
+		t.Errorf("%d modules %v, incomplete %v", len(g.Covers), g.Covers, g.Incomplete)
 	}
 }

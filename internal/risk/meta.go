@@ -4,8 +4,10 @@
 package risk
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"mime"
 	"net/url"
 	"slices"
@@ -339,19 +341,7 @@ func (c *Collector) npmMeta(ctx context.Context, comp *model.Component, m *model
 	// no age. The registry's own record of the publication times fills it in,
 	// and the whole release history when deps.dev gave none.
 	if m.PublishedAt.IsZero() || !history {
-		times, err := c.npm.Times(ctx, name)
-		unavailable(m, "npm registry", err)
-		if err == nil {
-			if m.PublishedAt.IsZero() {
-				registryTimes(m, comp.Version, times)
-			}
-			if !history && prev == "" {
-				delete(times, "created")
-				delete(times, "modified")
-				prev = previousVersion(comp.Ecosystem, comp.Version, m.PublishedAt, times)
-				m.PreviousVersion = prev
-			}
-		}
+		prev = c.npmHistory(ctx, comp, m, prev, history)
 	}
 	m.Supplier = personName(cur.AuthorField())
 	m.InstallScripts = cur.InstallScripts()
@@ -372,45 +362,9 @@ func (c *Collector) npmMeta(ctx context.Context, comp *model.Component, m *model
 		c.scorecard(ctx, m)
 	}
 	if prev != "" {
-		p, err := c.npm.Version(ctx, name, prev)
-		unavailable(m, "npm registry", err)
-		if err == nil {
-			m.PrevInstallScripts = p.InstallScripts()
-			if p.NpmUser != nil {
-				m.PreviousPublisher = p.NpmUser.Name
-			}
-			for _, x := range p.Maintainers {
-				m.PrevMaintainers = append(m.PrevMaintainers, x.Name)
-			}
-			m.PrevHasProvenance = p.Dist.Attestations != nil
-			for dep := range cur.Dependencies {
-				if _, ok := p.Dependencies[dep]; !ok {
-					m.NewDependencies = append(m.NewDependencies, dep)
-				}
-			}
-			sort.Strings(m.NewDependencies)
-		}
+		c.npmPrevious(ctx, name, m, cur, prev)
 	}
-	newDepAge(m, func(dep string) []time.Time {
-		var ts []time.Time
-		dp, err := c.ddPackage(ctx, model.NPM, dep)
-		unavailable(m, "deps.dev", err)
-		if err == nil {
-			for _, v := range dp.Versions {
-				if !v.PublishedAt.IsZero() {
-					ts = append(ts, v.PublishedAt)
-				}
-			}
-		}
-		if len(ts) == 0 { // not yet in deps.dev: a package published hours ago
-			times, err := c.npm.Times(ctx, dep)
-			unavailable(m, "npm registry", err)
-			for _, t := range times {
-				ts = append(ts, t)
-			}
-		}
-		return ts
-	})
+	newDepAge(m, func(dep string) []time.Time { return c.npmReleases(ctx, m, dep) })
 	if c.Downloads {
 		d, err := c.npm.Downloads(ctx, name)
 		unavailable(m, "npm download counts", err)
@@ -418,6 +372,71 @@ func (c *Collector) npmMeta(ctx context.Context, comp *model.Component, m *model
 			m.Downloads = d
 		}
 	}
+}
+
+// npmHistory fills what deps.dev did not say from the publication times of the
+// registry and returns the previous version.
+func (c *Collector) npmHistory(ctx context.Context, comp *model.Component, m *model.PackageMeta, prev string, history bool) string {
+	times, err := c.npm.Times(ctx, comp.FullName())
+	unavailable(m, "npm registry", err)
+	if err != nil {
+		return prev
+	}
+	if m.PublishedAt.IsZero() {
+		registryTimes(m, comp.Version, times)
+	}
+	if !history && prev == "" {
+		delete(times, "created")
+		delete(times, "modified")
+		prev = previousVersion(comp.Ecosystem, comp.Version, m.PublishedAt, times)
+		m.PreviousVersion = prev
+	}
+	return prev
+}
+
+// npmPrevious compares the release cur with the previous version.
+func (c *Collector) npmPrevious(ctx context.Context, name string, m *model.PackageMeta, cur *npm.VersionDoc, prev string) {
+	p, err := c.npm.Version(ctx, name, prev)
+	unavailable(m, "npm registry", err)
+	if err != nil {
+		return
+	}
+	m.PrevInstallScripts = p.InstallScripts()
+	if p.NpmUser != nil {
+		m.PreviousPublisher = p.NpmUser.Name
+	}
+	for _, x := range p.Maintainers {
+		m.PrevMaintainers = append(m.PrevMaintainers, x.Name)
+	}
+	m.PrevHasProvenance = p.Dist.Attestations != nil
+	for dep := range cur.Dependencies {
+		if _, ok := p.Dependencies[dep]; !ok {
+			m.NewDependencies = append(m.NewDependencies, dep)
+		}
+	}
+	sort.Strings(m.NewDependencies)
+}
+
+// npmReleases returns the publication times of the releases of a package.
+func (c *Collector) npmReleases(ctx context.Context, m *model.PackageMeta, name string) []time.Time {
+	var ts []time.Time
+	pkg, err := c.ddPackage(ctx, model.NPM, name)
+	unavailable(m, "deps.dev", err)
+	if err == nil {
+		for _, v := range pkg.Versions {
+			if !v.PublishedAt.IsZero() {
+				ts = append(ts, v.PublishedAt)
+			}
+		}
+	}
+	if len(ts) == 0 { // not yet in deps.dev: a package published hours ago
+		times, err := c.npm.Times(ctx, name)
+		unavailable(m, "npm registry", err)
+		for _, t := range times {
+			ts = append(ts, t)
+		}
+	}
+	return ts
 }
 
 // pypiMeta collects the index metadata of a PyPI package; without the
@@ -438,76 +457,16 @@ func (c *Collector) pypiMeta(ctx context.Context, comp *model.Component, m *mode
 			m.PreviousVersion = prev
 		}
 	}
-	hasWheel := map[string]bool{}
-	prov := map[string]bool{}
-	for _, f := range sp.Files {
-		v := pypi.VersionFromFilename(sp.Name, f.Filename)
-		if c.ArtifactHashes && v == comp.Version && f.Hashes["sha256"] != "" {
-			// every file of the release is a valid form of the component
-			m.RepoSHA256 = append(m.RepoSHA256, strings.ToLower(f.Hashes["sha256"]))
-		}
-		if strings.HasSuffix(f.Filename, ".whl") {
-			hasWheel[v] = true
-		}
-		if f.Provenance != nil && *f.Provenance != "" {
-			prov[v] = true
-			m.AnyProvenance = true
-		}
-	}
-	m.HasProvenance = prov[comp.Version]
-	m.PrevHasProvenance = prev != "" && prov[prev]
-	// a release without any wheel is installed by running setup.py
-	if !hasWheel[comp.Version] {
-		m.InstallScripts = []string{"setup.py (source distribution only)"}
-	}
-	if prev != "" && !hasWheel[prev] {
-		m.PrevInstallScripts = []string{"setup.py (source distribution only)"}
-	}
+	c.pypiFiles(m, sp, comp.Version, prev)
 	if t, ok := times[comp.Version]; ok && m.PublishedAt.IsZero() {
 		m.PublishedAt = t
 	}
 	vi, err := c.pypi.Version(ctx, comp.Name, comp.Version)
 	unavailable(m, "PyPI", err)
 	if err == nil {
-		m.Maintainers = countPeople(vi.Info.Author, vi.Info.AuthorEmail, vi.Info.Maintainer, vi.Info.MaintEmail)
-		for _, f := range []string{vi.Info.Author, vi.Info.AuthorEmail, vi.Info.Maintainer, vi.Info.MaintEmail} {
-			if m.Supplier = personName(f); m.Supplier != "" {
-				break
-			}
-		}
-		if m.Repository == "" {
-			for k, u := range vi.Info.ProjectURLs {
-				lk := strings.ToLower(k)
-				if strings.Contains(u, "github.com") && (strings.Contains(lk, "source") || strings.Contains(lk, "repo") || strings.Contains(lk, "code") || lk == "homepage") {
-					m.Repository = normaliseRepo(u)
-					break
-				}
-			}
-			c.scorecard(ctx, m)
-		}
+		c.pypiInfo(ctx, m, vi)
 		if prev != "" {
-			pv, err := c.pypi.Version(ctx, comp.Name, prev)
-			unavailable(m, "PyPI", err)
-			if err == nil {
-				old := map[string]bool{}
-				for _, r := range pv.Info.RequiresDist {
-					if rq, ok := pypi.ParseRequirement(r); ok {
-						old[rq.Name] = true
-					}
-				}
-				for _, r := range vi.Info.RequiresDist {
-					if rq, ok := pypi.ParseRequirement(r); ok && !old[rq.Name] && pypi.EvalMarker(rq.Marker, nil) {
-						m.NewDependencies = append(m.NewDependencies, rq.Name)
-					}
-				}
-				// PyPI does not say which account uploaded a release; the
-				// people declared in the metadata stand in for the publisher
-				cur := pypiPeople(vi.Info.Author, vi.Info.AuthorEmail, vi.Info.Maintainer, vi.Info.MaintEmail)
-				prevPeople := pypiPeople(pv.Info.Author, pv.Info.AuthorEmail, pv.Info.Maintainer, pv.Info.MaintEmail)
-				m.Publisher = strings.Join(cur, ", ")
-				m.PreviousPublisher = strings.Join(prevPeople, ", ")
-				m.PrevMaintainers = prevPeople
-			}
+			c.pypiPrevious(ctx, comp.Name, m, vi, prev)
 		}
 	}
 	newDepAge(m, func(dep string) []time.Time {
@@ -522,6 +481,96 @@ func (c *Collector) pypiMeta(ctx context.Context, comp *model.Component, m *mode
 		}
 		return ts
 	})
+}
+
+// pypiFiles collects what the files of the release and of the previous one
+// (prev, may be empty) say: hashes, attestations and whether there is a wheel.
+func (c *Collector) pypiFiles(m *model.PackageMeta, sp *pypi.SimpleProject, version, prev string) {
+	hasWheel := map[string]bool{}
+	prov := map[string]bool{}
+	for _, f := range sp.Files {
+		v := pypi.VersionFromFilename(sp.Name, f.Filename)
+		if c.ArtifactHashes && v == version && f.Hashes["sha256"] != "" {
+			// every file of the release is a valid form of the component
+			m.RepoSHA256 = append(m.RepoSHA256, strings.ToLower(f.Hashes["sha256"]))
+		}
+		if strings.HasSuffix(f.Filename, ".whl") {
+			hasWheel[v] = true
+		}
+		if f.Provenance != nil && *f.Provenance != "" {
+			prov[v] = true
+			m.AnyProvenance = true
+		}
+	}
+	m.HasProvenance = prov[version]
+	m.PrevHasProvenance = prev != "" && prov[prev]
+	// a release without any wheel is installed by running setup.py
+	if !hasWheel[version] {
+		m.InstallScripts = []string{"setup.py (source distribution only)"}
+	}
+	if prev != "" && !hasWheel[prev] {
+		m.PrevInstallScripts = []string{"setup.py (source distribution only)"}
+	}
+}
+
+// pypiInfo collects the people and the source repository of a release.
+func (c *Collector) pypiInfo(ctx context.Context, m *model.PackageMeta, vi *pypi.VersionInfo) {
+	people := []string{vi.Info.Author, vi.Info.AuthorEmail, vi.Info.Maintainer, vi.Info.MaintEmail}
+	m.Maintainers = countPeople(people...)
+	for _, f := range people {
+		if m.Supplier = personName(f); m.Supplier != "" {
+			break
+		}
+	}
+	if m.Repository != "" {
+		return
+	}
+	// in a fixed order, so that every run takes the same link: one that names
+	// the code before the homepage
+	labels := slices.SortedFunc(maps.Keys(vi.Info.ProjectURLs), func(a, b string) int {
+		home := func(l string) int { return strings.Count(strings.ToLower(l), "homepage") }
+		return cmp.Or(home(a)-home(b), strings.Compare(a, b))
+	})
+	for _, k := range labels {
+		u := vi.Info.ProjectURLs[k]
+		if strings.Contains(u, "github.com") && sourceLabel(strings.ToLower(k)) {
+			m.Repository = normaliseRepo(u)
+			break
+		}
+	}
+	c.scorecard(ctx, m)
+}
+
+// sourceLabel reports whether the label of a project URL names the source code.
+func sourceLabel(l string) bool {
+	return strings.Contains(l, "source") || strings.Contains(l, "repo") || strings.Contains(l, "code") || l == "homepage"
+}
+
+// pypiPrevious compares the release vi with the previous version.
+func (c *Collector) pypiPrevious(ctx context.Context, name string, m *model.PackageMeta, vi *pypi.VersionInfo, prev string) {
+	pv, err := c.pypi.Version(ctx, name, prev)
+	unavailable(m, "PyPI", err)
+	if err != nil {
+		return
+	}
+	old := map[string]bool{}
+	for _, r := range pv.Info.RequiresDist {
+		if rq, ok := pypi.ParseRequirement(r); ok {
+			old[rq.Name] = true
+		}
+	}
+	for _, r := range vi.Info.RequiresDist {
+		if rq, ok := pypi.ParseRequirement(r); ok && !old[rq.Name] && pypi.EvalMarker(rq.Marker, nil) {
+			m.NewDependencies = append(m.NewDependencies, rq.Name)
+		}
+	}
+	// PyPI does not say which account uploaded a release; the
+	// people declared in the metadata stand in for the publisher
+	people := pypiPeople(vi.Info.Author, vi.Info.AuthorEmail, vi.Info.Maintainer, vi.Info.MaintEmail)
+	prevPeople := pypiPeople(pv.Info.Author, pv.Info.AuthorEmail, pv.Info.Maintainer, pv.Info.MaintEmail)
+	m.Publisher = strings.Join(people, ", ")
+	m.PreviousPublisher = strings.Join(prevPeople, ", ")
+	m.PrevMaintainers = prevPeople
 }
 
 // mavenMeta collects what the POMs on Maven Central say about an artifact: its

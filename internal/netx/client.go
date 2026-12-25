@@ -203,24 +203,8 @@ func (c *Client) record(k string, status int, b []byte) {
 }
 
 func (c *Client) do(ctx context.Context, k, method, u string, body []byte, accept string) ([]byte, error) {
-	if c.CacheDir != "" {
-		if raw, err := os.ReadFile(c.path(k)); err == nil {
-			if c.Offline && c.Seal != nil {
-				if err := c.Seal.Check(k[:2]+"/"+k+".json", raw); err != nil {
-					c.sealFailed(err)
-					return nil, err
-				}
-			}
-			var e cacheEntry
-			if json.Unmarshal(raw, &e) == nil && (c.Offline || time.Since(e.Fetched) < c.TTL) {
-				c.CacheHits.Add(1)
-				c.record(k, e.Status, e.Body)
-				if e.Status == http.StatusNotFound {
-					return nil, ErrNotFound
-				}
-				return e.Body, nil
-			}
-		}
+	if b, found, err := c.cached(k); found {
+		return b, err
 	}
 	if c.Offline {
 		return nil, fmt.Errorf("%w: %s", ErrOffline, u)
@@ -246,53 +230,109 @@ func (c *Client) do(ctx context.Context, k, method, u string, body []byte, accep
 			}
 		}
 		waited = false
-		req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
+		req, err := c.request(ctx, method, u, body, accept)
 		if err != nil {
 			return nil, err
 		}
-		if accept != "" {
-			req.Header.Set("Accept", accept)
-		}
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		req.Header.Set("User-Agent", c.UserAgent)
-		c.Requests.Add(1)
-		resp, err := c.HTTP.Do(req)
+		r, err := c.send(req)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
-		resp.Body.Close()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if len(b) > MaxBody {
+		if len(r.body) > MaxBody {
 			return nil, fmt.Errorf("response from %s exceeds size limit", pu.Host)
 		}
-		switch {
-		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
-			c.store(k, u, resp.StatusCode, nil)
-			c.record(k, resp.StatusCode, nil)
-			return nil, ErrNotFound
-		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-			lastErr = fmt.Errorf("%s: HTTP %d", u, resp.StatusCode)
-			d, given := retryDelay(resp.Header.Get("Retry-After"), time.Now())
+		if r.status == http.StatusTooManyRequests || r.status >= 500 {
+			lastErr = fmt.Errorf("%s: HTTP %d", u, r.status)
+			d, given := retryDelay(r.retryAfter, time.Now())
 			if err := sleep(ctx, d); err != nil {
 				return nil, err
 			}
 			waited = given
 			continue
-		case resp.StatusCode >= 300:
-			return nil, fmt.Errorf("%s: HTTP %d", u, resp.StatusCode)
 		}
-		c.store(k, u, resp.StatusCode, b)
-		c.record(k, resp.StatusCode, b)
-		return b, nil
+		return c.accept(k, u, r)
 	}
 	return nil, lastErr
+}
+
+// cached answers a request from the cache: found says that there is an answer,
+// which is an error if the file does not match the seal of the snapshot.
+func (c *Client) cached(k string) (b []byte, found bool, err error) {
+	if c.CacheDir == "" {
+		return nil, false, nil
+	}
+	raw, err := os.ReadFile(c.path(k))
+	if err != nil {
+		return nil, false, nil
+	}
+	if c.Offline && c.Seal != nil {
+		if err := c.Seal.Check(k[:2]+"/"+k+".json", raw); err != nil {
+			c.sealFailed(err)
+			return nil, true, err
+		}
+	}
+	var e cacheEntry
+	if json.Unmarshal(raw, &e) != nil || !c.Offline && time.Since(e.Fetched) >= c.TTL {
+		return nil, false, nil
+	}
+	c.CacheHits.Add(1)
+	c.record(k, e.Status, e.Body)
+	if e.Status == http.StatusNotFound || e.Status == http.StatusGone {
+		return nil, true, ErrNotFound
+	}
+	return e.Body, true, nil
+}
+
+func (c *Client) request(ctx context.Context, method, u string, body []byte, accept string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("User-Agent", c.UserAgent)
+	return req, nil
+}
+
+type response struct {
+	status     int
+	body       []byte // one byte longer than MaxBody if the server sent more
+	retryAfter string
+}
+
+// send makes one attempt.
+func (c *Client) send(req *http.Request) (*response, error) {
+	c.Requests.Add(1)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
+	if err != nil {
+		return nil, err
+	}
+	return &response{resp.StatusCode, b, resp.Header.Get("Retry-After")}, nil
+}
+
+// accept stores a final answer of the server and returns it.
+func (c *Client) accept(k, u string, r *response) ([]byte, error) {
+	switch {
+	case r.status == http.StatusNotFound || r.status == http.StatusGone:
+		c.store(k, u, r.status, nil)
+		c.record(k, r.status, nil)
+		return nil, ErrNotFound
+	case r.status >= 300:
+		return nil, fmt.Errorf("%s: HTTP %d", u, r.status)
+	}
+	c.store(k, u, r.status, r.body)
+	c.record(k, r.status, r.body)
+	return r.body, nil
 }
 
 // MaxRetryAfter caps the wait that a server asks for with Retry-After, so that

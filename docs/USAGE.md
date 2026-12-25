@@ -23,7 +23,7 @@ see the [README](../README.md). Every command prints its flags with `-h` (or
 |---|---|
 | 0 | no policy violation (or `-h`) |
 | 1 | policy violation: the build is blocked |
-| 2 | the analysis is incomplete and nothing was violated |
+| 2 | the analysis is incomplete and nothing was violated, or the result could not be written |
 | 3 | usage error: bad flag, flag after the arguments, missing directory or one without project files, unknown `--ecosystem`, invalid policy or VEX document |
 | 4 | self-check failure: a file of a sealed data snapshot was changed |
 
@@ -179,7 +179,8 @@ Exit code 1 if a change is high or critical (a phantom component, changed
 provenance, a hash mismatch of the same version, a young added package);
 otherwise 2 if one of the SBOMs states that it is incomplete (its missing
 packages may be no real change; `--json` lists the reasons under
-`incomplete`) or the age of an added package is unknown (`unknown_age`),
+`incomplete`), one has packages without a purl, which cannot be compared
+(`no_purl`), or the age of an added package is unknown (`unknown_age`),
 else 0.
 
 ### typosquat
@@ -268,7 +269,10 @@ runtime dependency also needs is runtime.
   graph, the SBOM and every check (the runtime view that other scanners report).
 - **`dev_heuristics: false`** in the policy limits registry metadata and
   indicators to the production scopes.
-- **Reachability analysis** covers production packages only.
+- **Reachability analysis** covers production packages only. A package is
+  `unknown`, not unreachable, if the project has no source files or if some of
+  them could not be read (over 40 MB, no permission, a link to a folder outside
+  the project); the report names them.
 
 Development requirement files are resolved with the runtime versions fixed, so
 the production part of the graph does not change; `-e .` is ignored there, and
@@ -386,6 +390,9 @@ of sync and the analysis is incomplete:
 - **Maven.** A dependency of the project whose coordinates use a property that
   no POM defines makes the analysis incomplete (Maven stops); in the POM of a
   dependency such an entry is left out with a note, as Maven does.
+  Dependencies of every type count, and like Maven ssca chooses the version of
+  each type and classifier on its own. A `war`, `ear` or `rar` contains its
+  dependencies; they are not analysed, and a note names the archive.
 
 A dependency that cannot be resolved (no version in range, registry
 unreachable, missing pom version) makes the analysis incomplete; only npm

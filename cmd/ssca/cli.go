@@ -30,7 +30,7 @@ const (
 
 // Version of the suite. "go install" takes it from here; action/build.sh sets it
 // with -ldflags as well and refuses to build a release with another version.
-var Version = "1.5.1"
+var Version = "1.5.2"
 
 type global struct {
 	cacheDir string
@@ -194,6 +194,18 @@ Usage:
 }
 
 func run(args []string) int {
+	console.err = nil
+	code := dispatch(args)
+	if console.err != nil {
+		fmt.Fprintln(os.Stderr, "error: the output is not complete:", console.err)
+		if code == exitOK {
+			return exitIncomplete
+		}
+	}
+	return code
+}
+
+func dispatch(args []string) int {
 	if len(args) == 0 {
 		usage()
 		return exitUsage
@@ -213,7 +225,7 @@ func run(args []string) int {
 		}
 		return exitOK
 	case "version", "--version", "-version":
-		fmt.Println("ssca", Version)
+		fmt.Fprintln(console, "ssca", Version)
 		return exitOK
 	}
 	if c, ok := commands[args[0]]; ok {

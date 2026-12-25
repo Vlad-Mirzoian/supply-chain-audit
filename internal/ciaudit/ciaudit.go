@@ -5,9 +5,11 @@ package ciaudit
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -287,56 +289,25 @@ func auditGitHub(dir, file string) ([]*model.Finding, []localRef, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// triggers
 	on := mapGet(root, "on")
 	if on == nil {
 		on = mapGet(root, "true") // YAML 1.1 parses "on" as boolean
 	}
 	on = deref(on)
-	triggers := map[string]bool{}
-	if on != nil {
-		switch on.Kind {
-		case yaml.ScalarNode:
-			triggers[on.Value] = true
-		case yaml.SequenceNode:
-			for _, x := range on.Content {
-				triggers[x.Value] = true
-			}
-		case yaml.MappingNode:
-			for i := 0; i < len(on.Content); i += 2 {
-				triggers[on.Content[i].Value] = true
-			}
-		}
-	}
 	// issue_comment runs in the context of the base repository like
 	// pull_request_target (secrets, write token), also for comments on pull
 	// requests from forks
-	fl := flags{privileged: triggers["pull_request_target"] || triggers["workflow_run"] || triggers["issue_comment"],
-		workflowRun: triggers["workflow_run"]}
-	// permissions
-	perms := mapGet(root, "permissions")
-	if perms == nil {
-		jobsHavePerms := true
-		for _, j := range jobs(root) {
-			if mapGet(j.node, "permissions") == nil {
-				jobsHavePerms = false
-			}
-		}
-		if !jobsHavePerms {
-			c.add("token-permissions", model.SevMedium, 1, "No explicit token permissions",
-				"GITHUB_TOKEN gets the repository default, which may include write access; declare 'permissions:' with least privilege")
-		}
-	} else if perms.Kind == yaml.ScalarNode && perms.Value == "write-all" {
-		c.add("token-permissions", model.SevHigh, perms.Line, "Workflow grants write-all token permissions", writeAll)
-	}
+	tr := triggers(on)
+	fl := flags{privileged: tr["pull_request_target"] || tr["workflow_run"] || tr["issue_comment"], workflowRun: tr["workflow_run"]}
+	c.checkPermissions(root)
 	var refs []localRef
 	for _, j := range jobs(root) {
-		if p := mapGet(j.node, "permissions"); p != nil && p.Kind == yaml.ScalarNode && p.Value == "write-all" {
+		if p := mapGet(j.node, "permissions"); isScalar(p, "write-all") {
 			c.add("token-permissions", model.SevHigh, p.Line, "Job "+j.name+" grants write-all token permissions", writeAll)
 		}
 		if u := mapGet(j.node, "uses"); u != nil { // reusable workflow
 			c.checkUses(u.Value, u.Line)
-			if s := mapGet(j.node, "secrets"); s != nil && s.Kind == yaml.ScalarNode && s.Value == "inherit" {
+			if s := mapGet(j.node, "secrets"); isScalar(s, "inherit") {
 				c.add("secrets-inherit", model.SevLow, s.Line, "Reusable workflow inherits all secrets", u.Value)
 			}
 		}
@@ -348,6 +319,44 @@ func auditGitHub(dir, file string) ([]*model.Finding, []localRef, error) {
 			"Workflow uses a privileged trigger", "pull_request_target, workflow_run and issue_comment have access to secrets; make sure no untrusted code is executed")
 	}
 	return c.out, refs, nil
+}
+
+// triggers returns the events of "on: x", "on: [x, y]" or a mapping.
+func triggers(on *yaml.Node) map[string]bool {
+	out := map[string]bool{}
+	if on == nil {
+		return out
+	}
+	switch on.Kind {
+	case yaml.ScalarNode:
+		out[on.Value] = true
+	case yaml.SequenceNode:
+		for _, x := range on.Content {
+			out[x.Value] = true
+		}
+	case yaml.MappingNode:
+		for i := 0; i < len(on.Content); i += 2 {
+			out[on.Content[i].Value] = true
+		}
+	}
+	return out
+}
+
+func isScalar(n *yaml.Node, value string) bool {
+	return n != nil && n.Kind == yaml.ScalarNode && n.Value == value
+}
+
+// checkPermissions checks the token permissions of the workflow; without them
+// every job has to declare its own.
+func (c *ctx) checkPermissions(root *yaml.Node) {
+	perms := mapGet(root, "permissions")
+	if isScalar(perms, "write-all") {
+		c.add("token-permissions", model.SevHigh, perms.Line, "Workflow grants write-all token permissions", writeAll)
+	}
+	if perms == nil && slices.ContainsFunc(jobs(root), func(j job) bool { return mapGet(j.node, "permissions") == nil }) {
+		c.add("token-permissions", model.SevMedium, 1, "No explicit token permissions",
+			"GITHUB_TOKEN gets the repository default, which may include write access; declare 'permissions:' with least privilege")
+	}
 }
 
 // checkJobImages reports job containers and service containers that are not
@@ -375,70 +384,88 @@ func (c *ctx) checkJobImages(j job) {
 // the local actions they use.
 func (c *ctx) auditSteps(steps []*yaml.Node, fl flags) []localRef {
 	var refs []localRef
-	artifact, artifactStep := 0, -1 // download of an artifact of the triggering run: line and step
-	artifactUse := 0                // first later line that runs commands
-	for i, st := range steps {
-		executes, downloads := false, 0
+	download, use := 0, 0 // of an artifact of the triggering run: the first line that fetches one and the first later line that runs commands
+	for _, st := range steps {
+		var s step
 		if u := mapGet(st, "uses"); u != nil {
-			c.checkUses(u.Value, u.Line)
 			if _, ok := local(u.Value); ok {
 				refs = append(refs, localRef{path: u.Value, from: c.file, line: u.Line, fl: fl})
-				executes = true
 			}
-			w := mapGet(st, "with")
-			if fl.privileged && strings.HasPrefix(u.Value, "actions/checkout") {
-				for _, key := range []string{"ref", "repository"} {
-					if r := mapGet(w, key); r != nil && headCheckout.MatchString(r.Value) {
-						c.untrustedCheckout(r.Line, r.Value)
-						break
-					}
-				}
-			}
-			// actions/github-script evaluates its script input as JavaScript
-			if strings.HasPrefix(u.Value, "actions/github-script") {
-				if sc := mapGet(w, "script"); sc != nil {
-					c.checkInjection(sc.Value, scriptLine(sc))
-					if strings.Contains(sc.Value, "downloadArtifact") {
-						downloads = u.Line
-					}
-				}
-				executes = true
-			}
-			if downloadsForeignArtifact(u.Value, w) {
-				downloads = u.Line
-			}
+			s = c.auditUses(u, mapGet(st, "with"), fl)
 		}
 		if r := mapGet(st, "run"); r != nil {
 			c.checkRun(r.Value, scriptLine(r), fl)
-			executes = true
-			lines := strings.Split(r.Value, "\n")
-			for j, l := range lines {
-				if loc := ghRunDownload.FindStringIndex(l); loc != nil {
-					downloads, executes = scriptLine(r)+j, false
-					// commands of the same script after the download
-					if fl.workflowRun && artifact == 0 {
-						artifactUse = laterCommand(lines, j, loc[1], scriptLine(r))
-					}
-					break
-				}
-			}
+			s.readScript(r)
 		}
-		if fl.workflowRun && artifact == 0 && downloads > 0 {
-			artifact, artifactStep = downloads, i
-		} else if artifact > 0 && executes && artifactUse == 0 && i > artifactStep {
-			artifactUse = st.Line
+		switch {
+		case !fl.workflowRun: // the run has no triggering run
+		case download == 0:
+			download, use = s.download, s.use
+		case use == 0 && s.executes:
+			use = st.Line
 		}
 	}
-	if artifact > 0 {
-		const why = "workflow_run runs with secrets and a write token, but the artifact was produced by the triggering run, which may be the code of a fork pull request; treat its content as untrusted data and never execute it (T-05, T-07)"
-		if artifactUse > 0 {
-			c.add("untrusted-artifact", model.SevHigh, artifact, "Privileged workflow runs commands after downloading an artifact of the triggering run",
-				fmt.Sprintf("%s; line %d runs commands after the download", why, artifactUse))
-		} else {
-			c.add("untrusted-artifact", model.SevMedium, artifact, "Privileged workflow downloads an artifact of the triggering run", why)
-		}
+	if download == 0 {
+		return refs
+	}
+	const why = "workflow_run runs with secrets and a write token, but the artifact was produced by the triggering run, which may be the code of a fork pull request; treat its content as untrusted data and never execute it (T-05, T-07)"
+	if use > 0 {
+		c.add("untrusted-artifact", model.SevHigh, download, "Privileged workflow runs commands after downloading an artifact of the triggering run",
+			fmt.Sprintf("%s; line %d runs commands after the download", why, use))
+	} else {
+		c.add("untrusted-artifact", model.SevMedium, download, "Privileged workflow downloads an artifact of the triggering run", why)
 	}
 	return refs
+}
+
+// step is what auditSteps has to know about a step to follow an artifact.
+type step struct {
+	executes bool // runs commands or a local action
+	download int  // line that downloads an artifact of another run (0: none)
+	use      int  // line of the same script that runs a command after that (0: none)
+}
+
+// auditUses checks a step that uses an action.
+func (c *ctx) auditUses(u, with *yaml.Node, fl flags) step {
+	var s step
+	c.checkUses(u.Value, u.Line)
+	_, s.executes = local(u.Value)
+	if fl.privileged && strings.HasPrefix(u.Value, "actions/checkout") {
+		for _, key := range []string{"ref", "repository"} {
+			if r := mapGet(with, key); r != nil && headCheckout.MatchString(r.Value) {
+				c.untrustedCheckout(r.Line, r.Value)
+				break
+			}
+		}
+	}
+	// actions/github-script evaluates its script input as JavaScript
+	if strings.HasPrefix(u.Value, "actions/github-script") {
+		s.executes = true
+		if sc := mapGet(with, "script"); sc != nil {
+			c.checkInjection(sc.Value, scriptLine(sc))
+			if strings.Contains(sc.Value, "downloadArtifact") {
+				s.download = u.Line
+			}
+		}
+	}
+	if downloadsForeignArtifact(u.Value, with) {
+		s.download = u.Line
+	}
+	return s
+}
+
+// readScript looks for a download in the script of a step; commands of the same
+// script after the download count as its use.
+func (s *step) readScript(run *yaml.Node) {
+	s.executes = true
+	first := scriptLine(run)
+	lines := strings.Split(run.Value, "\n")
+	for j, l := range lines {
+		if loc := ghRunDownload.FindStringIndex(l); loc != nil {
+			s.executes, s.download, s.use = false, first+j, laterCommand(lines, j, loc[1], first)
+			return
+		}
+	}
 }
 
 // downloadsForeignArtifact reports whether a step downloads an artifact of
@@ -465,45 +492,58 @@ func (c *ctx) untrustedCheckout(line int, what string) {
 // workflows that use them, and the other action.yml files of .github and of
 // the repository root (actions published from the repository).
 func auditActions(dir string, refs []localRef) (findings []*model.Finding, files, problems []string) {
-	type entry struct{ fl flags }
-	actions := map[string]*entry{} // action.yml path -> flags
-	var order []string
+	actions := map[string]flags{} // action.yml path -> flags
 	queue := append([]localRef{}, refs...)
-	resolve := func(uses string) string {
-		p, _ := local(uses)
-		d := filepath.Join(dir, filepath.FromSlash(p))
-		for _, n := range []string{"action.yml", "action.yaml"} {
-			if f := filepath.Join(d, n); fileExists(f) {
-				return f
-			}
-		}
-		return ""
-	}
 	for len(queue) > 0 {
 		r := queue[0]
 		queue = queue[1:]
-		f := resolve(r.path)
+		f := actionFile(dir, r.path)
 		if f == "" {
 			problems = append(problems, fmt.Sprintf("%s:%d: local action %s has no action.yml in the repository and was not audited", r.from, r.line, r.path))
 			continue
 		}
-		e := actions[f]
-		if e == nil {
-			e = &entry{}
-			actions[f] = e
-			order = append(order, f)
-		} else if merged := (flags{e.fl.privileged || r.fl.privileged, e.fl.workflowRun || r.fl.workflowRun}); merged == e.fl {
+		old, seen := actions[f]
+		merged := flags{old.privileged || r.fl.privileged, old.workflowRun || r.fl.workflowRun}
+		if seen && merged == old {
 			continue // already audited in this context
 		}
-		e.fl.privileged = e.fl.privileged || r.fl.privileged
-		e.fl.workflowRun = e.fl.workflowRun || r.fl.workflowRun
+		actions[f] = merged
 		// the actions used by this action get its flags
-		if sub, _, err := auditAction(dir, f, e.fl); err == nil {
+		if sub, _, err := auditAction(dir, f, merged); err == nil {
 			queue = append(queue, sub...)
 		}
 	}
-	// action definitions that no workflow of the repository uses
-	var other []string
+	for _, f := range actionDefinitions(dir) {
+		if _, ok := actions[f]; !ok {
+			actions[f] = flags{}
+		}
+	}
+	for _, f := range slices.Sorted(maps.Keys(actions)) {
+		files = append(files, f)
+		_, fs, err := auditAction(dir, f, actions[f])
+		if err != nil {
+			problems = append(problems, rel(dir, f)+": "+err.Error())
+		}
+		findings = append(findings, fs...)
+	}
+	return findings, files, problems
+}
+
+// actionFile returns the definition of a local action ("" if there is none).
+func actionFile(dir, uses string) string {
+	p, _ := local(uses)
+	for _, n := range []string{"action.yml", "action.yaml"} {
+		if f := filepath.Join(dir, filepath.FromSlash(p), n); fileExists(f) {
+			return f
+		}
+	}
+	return ""
+}
+
+// actionDefinitions returns the action definitions of .github and of the
+// repository root, also those that no workflow of the repository uses.
+func actionDefinitions(dir string) []string {
+	var out []string
 	gh := filepath.Join(dir, ".github")
 	filepath.WalkDir(gh, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -513,31 +553,16 @@ func auditActions(dir string, refs []localRef) (findings []*model.Finding, files
 			return filepath.SkipDir
 		}
 		if !d.IsDir() && (d.Name() == "action.yml" || d.Name() == "action.yaml") {
-			other = append(other, p)
+			out = append(out, p)
 		}
 		return nil
 	})
 	for _, n := range []string{"action.yml", "action.yaml"} {
 		if f := filepath.Join(dir, n); fileExists(f) {
-			other = append(other, f)
+			out = append(out, f)
 		}
 	}
-	for _, f := range other {
-		if actions[f] == nil {
-			actions[f] = &entry{}
-			order = append(order, f)
-		}
-	}
-	sort.Strings(order)
-	for _, f := range order {
-		files = append(files, f)
-		_, fs, err := auditAction(dir, f, actions[f].fl)
-		if err != nil {
-			problems = append(problems, rel(dir, f)+": "+err.Error())
-		}
-		findings = append(findings, fs...)
-	}
-	return findings, files, problems
+	return out
 }
 
 // auditAction checks one action definition: the steps of a composite action
@@ -667,40 +692,45 @@ func auditGitLab(dir, file string) ([]*model.Finding, error) {
 			return
 		}
 		visited[n] = true
-		if n.Kind == yaml.MappingNode {
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				k, v := n.Content[i].Value, deref(n.Content[i+1])
-				switch k {
-				case "image":
-					c.gitLabImage(v, "CI image")
-				case "services":
-					for _, s := range items(v) {
-						c.gitLabImage(s, "Service image")
-					}
-				case "include":
-					c.gitLabInclude(v)
-				case "script", "before_script", "after_script":
-					scripts := items(v)
-					if v != nil && v.Kind == yaml.ScalarNode {
-						scripts = []*yaml.Node{v}
-					}
-					for _, s := range scripts {
-						if s != nil && s.Kind == yaml.ScalarNode {
-							c.checkRun(s.Value, scriptLine(s), flags{})
-							c.checkGitLabInjection(s.Value, scriptLine(s))
-						}
-					}
-				}
-				walk(v)
+		if n.Kind != yaml.MappingNode {
+			for _, x := range n.Content {
+				walk(x)
 			}
 			return
 		}
-		for _, x := range n.Content {
-			walk(x)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			v := deref(n.Content[i+1])
+			c.gitLabKey(n.Content[i].Value, v)
+			walk(v)
 		}
 	}
 	walk(root)
 	return c.out, nil
+}
+
+// gitLabKey checks one key of a job or of the whole file.
+func (c *ctx) gitLabKey(key string, v *yaml.Node) {
+	switch key {
+	case "image":
+		c.gitLabImage(v, "CI image")
+	case "services":
+		for _, s := range items(v) {
+			c.gitLabImage(s, "Service image")
+		}
+	case "include":
+		c.gitLabInclude(v)
+	case "script", "before_script", "after_script":
+		scripts := items(v)
+		if v != nil && v.Kind == yaml.ScalarNode {
+			scripts = []*yaml.Node{v}
+		}
+		for _, s := range scripts {
+			if s != nil && s.Kind == yaml.ScalarNode {
+				c.checkRun(s.Value, scriptLine(s), flags{})
+				c.checkGitLabInjection(s.Value, scriptLine(s))
+			}
+		}
+	}
 }
 
 // gitLabImage reports an image (a name or a mapping with name) that is not

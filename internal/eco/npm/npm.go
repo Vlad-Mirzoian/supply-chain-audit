@@ -413,4 +413,4 @@ func (s *source) Transitive(parent model.Scope, d resolve.Dep, depth int) (model
 	return parent, true
 }
 
-func (s *source) Managed(string) (string, model.Scope, bool) { return "", "", false }
+func (s *source) Managed(string, string) (string, model.Scope, bool) { return "", "", false }

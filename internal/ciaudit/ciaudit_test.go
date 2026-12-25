@@ -607,3 +607,42 @@ jobs:
 		}
 	}
 }
+
+// The rarer forms of a workflow: "on" read as a boolean by a YAML 1.1 tool that
+// wrote the file again, write-all for one job, all secrets handed to a reusable
+// workflow, and one local action used twice (audited once).
+func TestRareWorkflowForms(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		".github/workflows/a.yml": `true:
+  pull_request_target:
+jobs:
+  build:
+    permissions: write-all
+    steps:
+      - uses: ./.github/actions/x
+      - uses: ./.github/actions/x
+  call:
+    permissions: {contents: read}
+    uses: ./.github/workflows/b.yml
+    secrets: inherit
+`,
+		".github/actions/x/action.yml": "runs:\n  using: composite\n  steps:\n    - run: npm ci\n      shell: bash\n",
+	})
+	findings, _, problems := Audit(dir)
+	if len(problems) != 0 {
+		t.Errorf("problems %v", problems)
+	}
+	expect(t, ruleSet(findings), []string{
+		".github/workflows/a.yml:privileged-trigger:2",
+		".github/workflows/a.yml:token-permissions:5",
+		".github/workflows/a.yml:secrets-inherit:12",
+		".github/actions/x/action.yml:install-scripts:4",
+	}, nil)
+}
+
+func TestGitLabFileNotYAML(t *testing.T) {
+	findings, _, problems := Audit(writeTree(t, map[string]string{".gitlab-ci.yml": "a: [\n"}))
+	if len(problems) != 1 || len(findings) != 0 {
+		t.Errorf("findings %+v, problems %v", findings, problems)
+	}
+}

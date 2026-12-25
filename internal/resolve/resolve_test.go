@@ -78,7 +78,7 @@ func (f *fake) Transitive(parent model.Scope, d Dep, depth int) (model.Scope, bo
 	return parent, true
 }
 
-func (f *fake) Managed(name string) (string, model.Scope, bool) {
+func (f *fake) Managed(name, _ string) (string, model.Scope, bool) {
 	v, ok := f.managed[name]
 	return v, "", ok
 }
@@ -371,8 +371,8 @@ func TestManagedScopeAndUnresolved(t *testing.T) {
 // managedScope is a registry whose managed versions also set the scope.
 type managedScope struct{ fake }
 
-func (m *managedScope) Managed(name string) (string, model.Scope, bool) {
-	v, _, ok := m.fake.Managed(name)
+func (m *managedScope) Managed(name, _ string) (string, model.Scope, bool) {
+	v, _, ok := m.fake.Managed(name, "")
 	return v, model.ScopeProvided, ok
 }
 

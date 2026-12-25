@@ -46,9 +46,9 @@ func cmdCIAudit(args []string) int {
 			fmt.Fprintln(os.Stderr, "error: SARIF:", err)
 			return exitIncomplete
 		}
-		fmt.Println(string(b))
+		fmt.Fprintln(console, string(b))
 	default:
-		printCIAudit(os.Stdout, findings, files, problems)
+		printCIAudit(console, findings, files, problems)
 	}
 	for _, f := range findings {
 		if model.SeverityRank(f.Severity) >= model.SeverityRank(model.SevHigh) {

@@ -599,6 +599,23 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 	if err != nil {
 		return nil, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
 	}
+	out, h, file := pypiHashes(c, sp)
+	if !v.Provenance {
+		return out, nil, h
+	}
+	if file == nil {
+		file = attestedFile(c, sp)
+	}
+	if file == nil || file.Provenance == nil || *file.Provenance == "" {
+		return out, nil, h
+	}
+	r := v.pep740(ctx, *file)
+	return out, &r, h
+}
+
+// pypiHashes compares the hashes of the lockfile with those of the files that
+// PyPI lists, and returns the file that a hash names, a wheel if there is one.
+func pypiHashes(c *model.Component, sp *pypi.SimpleProject) ([]*model.Finding, HashResult, *pypi.SimpleFile) {
 	published := map[string]pypi.SimpleFile{}
 	known := map[string]bool{} // files of any version: some old file names do not say which
 	for _, f := range sp.Files {
@@ -607,19 +624,15 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 			published[strings.ToLower(f.Hashes["sha256"])] = f
 		}
 	}
-	var out []*model.Finding
 	var match *pypi.SimpleFile
-	h := HashResult{Status: HashNoLockfile}
 	var unknown []string
+	checked := false
 	for _, lh := range c.Integrity {
 		alg, val, ok := strings.Cut(lh, ":")
 		if !ok || alg != "sha256" {
-			if h.Status == HashNoLockfile {
-				h.Status = HashNoReference // PyPI publishes sha256 only
-			}
-			continue
+			continue // PyPI publishes sha256 only
 		}
-		h.Status = HashVerified
+		checked = true
 		if f, ok := published[strings.ToLower(val)]; ok {
 			if match == nil || strings.HasSuffix(f.Filename, ".whl") {
 				match = &f
@@ -629,51 +642,47 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 		}
 	}
 	switch {
-	case h.Status != HashVerified:
-	case len(published) == 0:
-		h.Status = HashNoReference // no file of this version on PyPI
+	case len(c.Integrity) == 0:
+		return nil, HashResult{Status: HashNoLockfile}, nil
+	case !checked || len(published) == 0: // no file of this version on PyPI
+		return nil, HashResult{Status: HashNoReference}, nil
 	case match == nil:
-		h.Status = HashMismatch
-		out = append(out, &model.Finding{
+		return []*model.Finding{{
 			ID: "SSCA-HASH-MISMATCH", Kind: model.KindIntegrity, Rule: "hash-mismatch", Component: c.PURL,
 			Severity: model.SevCritical, Module: "M3",
 			Title:  "No lockfile hash matches a file published on PyPI",
 			Detail: fmt.Sprintf("%d lockfile hashes, %d published files", len(c.Integrity), len(published)),
-		})
+		}}, HashResult{Status: HashMismatch}, nil
 	case len(unknown) > 0:
 		// Installers accept a file with any of the hashes, so one added hash
 		// would let in a file that PyPI does not have. It is no violation:
 		// maintainers delete broken files of a release (matplotlib 3.9.1),
 		// and the lockfiles keep their hashes.
-		h.Status = HashPartly
-		out = append(out, &model.Finding{
+		return []*model.Finding{{
 			ID: "SSCA-HASH-UNKNOWN", Kind: model.KindSignal, Rule: "unknown-hash", Component: c.PURL,
 			Severity: model.SevMedium, Module: "M3",
 			Title: "Lockfile has hashes of files that PyPI does not list",
 			Detail: fmt.Sprintf("%d of %d hashes, the first is sha256:%s; the files were deleted from PyPI after the lockfile was written, or the hashes were added to it",
 				len(unknown), len(c.Integrity), unknown[0]),
-		})
+		}}, HashResult{Status: HashPartly}, match
 	}
-	if !v.Provenance {
-		return out, nil, h
-	}
-	if match == nil {
-		// in the order of the index, so that every run checks the same file
-		for _, f := range sp.Files {
-			f := f
-			if pypi.VersionFromFilename(sp.Name, f.Filename) != c.Version || f.Provenance == nil {
-				continue
-			}
-			if match == nil || strings.HasSuffix(f.Filename, ".whl") && !strings.HasSuffix(match.Filename, ".whl") {
-				match = &f
-			}
+	return nil, HashResult{Status: HashVerified}, match
+}
+
+// attestedFile returns a file of the version with provenance, a wheel if there
+// is one: the first in the order of the index, so that every run checks the
+// same file.
+func attestedFile(c *model.Component, sp *pypi.SimpleProject) *pypi.SimpleFile {
+	var match *pypi.SimpleFile
+	for _, f := range sp.Files {
+		if pypi.VersionFromFilename(sp.Name, f.Filename) != c.Version || f.Provenance == nil {
+			continue
+		}
+		if match == nil || strings.HasSuffix(f.Filename, ".whl") && !strings.HasSuffix(match.Filename, ".whl") {
+			match = &f
 		}
 	}
-	if match == nil || match.Provenance == nil || *match.Provenance == "" {
-		return out, nil, h
-	}
-	r := v.pep740(ctx, *match)
-	return out, &r, h
+	return match
 }
 
 // pep740 converts a PEP 740 provenance object into Sigstore bundles and

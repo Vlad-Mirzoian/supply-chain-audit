@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -467,6 +468,58 @@ func TestScanReachabilityWithoutSource(t *testing.T) {
 	}
 	if !note || with.Counters["reach_no_source"] != 1 {
 		t.Errorf("notes %v, counter %d", with.Notes, with.Counters["reach_no_source"])
+	}
+}
+
+// A source file that cannot be read may use a vulnerable package: the package
+// is not "not reachable", the rule for critical vulnerabilities still fires,
+// and the report names the file.
+func TestScanReachabilityUnreadSource(t *testing.T) {
+	srv := mock(t)
+	defer srv.Close()
+	vuln.API, vuln.EPSSURL, vuln.KEVURL = srv.URL+"/osv", srv.URL+"/epss", srv.URL+"/kev"
+	risk.DepsDev, npm.Registry, npm.DownloadsAPI = srv.URL+"/depsdev", srv.URL+"/npm", srv.URL+"/downloads/"
+	pol, err := policy.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "testdata", "npm-v3"))); err != nil {
+		t.Fatal(err)
+	}
+	scan := func() (reach string, rules []string, notes string) {
+		rep, _, err := Scan(context.Background(), Options{
+			Dir: dir, Net: netx.New("", false), Policy: pol, Reachability: true,
+			Now: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Version: "test",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range rep.Findings {
+			if f.Vuln != nil {
+				reach = f.Vuln.Reachable
+			}
+		}
+		for _, v := range rep.Decision.Violations {
+			rules = append(rules, v.Rule)
+		}
+		return reach, rules, strings.Join(rep.Notes, "\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.js"), []byte("require('fs')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if reach, rules, _ := scan(); reach != "no" || slices.Contains(rules, "critical-reachable-cve") {
+		t.Fatalf("all files read: reachable %q, violated rules %v", reach, rules)
+	}
+	big := filepath.Join(dir, "bundle.js")
+	if err := os.WriteFile(big, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(big, 100<<20); err != nil {
+		t.Fatal(err)
+	}
+	if reach, rules, notes := scan(); reach != "unknown" || !slices.Contains(rules, "critical-reachable-cve") || !strings.Contains(notes, "could not be read (bundle.js)") {
+		t.Errorf("one file not read: reachable %q, violated rules %v, notes %s", reach, rules, notes)
 	}
 }
 
