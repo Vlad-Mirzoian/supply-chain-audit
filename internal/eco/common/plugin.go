@@ -45,3 +45,14 @@ func DirName(dir string) string {
 	}
 	return filepath.Base(dir)
 }
+
+// SkipDir reports whether a walk over the source tree of a project leaves a
+// directory of this name out: installed dependencies, generated output and the
+// data of git are not source files of the project.
+func SkipDir(name string) bool {
+	switch name {
+	case "node_modules", ".git", "dist", "build", "coverage", ".venv", "venv", "site-packages", "__pycache__", "vendor", "target":
+		return true
+	}
+	return false
+}

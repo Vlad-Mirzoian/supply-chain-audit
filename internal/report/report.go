@@ -12,6 +12,7 @@ import (
 	"html/template"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -109,6 +110,23 @@ type Project struct {
 	Inputs      []string          `json:"inputs"`
 	InputHashes map[string]string `json:"input_sha256"`
 	CIFiles     []string          `json:"ci_files,omitempty"`
+	// Uncovered lists the lockfiles in the project directory that the scan
+	// did not read, so that a report never passes for the audit of the whole
+	// project when it is not.
+	Uncovered []Uncovered `json:"uncovered_lockfiles,omitempty"`
+}
+
+// Uncovered is a lockfile (or a folder that could not be read) whose packages
+// are not part of the scan.
+type Uncovered struct {
+	File string `json:"file"`
+	// Tool is the package manager that writes the file.
+	Tool string `json:"tool,omitempty"`
+	// Reason says why the file was not read and, if ssca can read it, how to
+	// scan it.
+	Reason string `json:"reason"`
+	// Ignored is the pattern of coverage_ignore that accepts the gap.
+	Ignored string `json:"ignored_by,omitempty"`
 }
 
 // ScopeInfo records which dependency scopes were analysed and how.
@@ -271,6 +289,7 @@ func fingerprint(parts ...string) string {
 // report has every section of the summary, in the same order, and adds the
 // tables of scores and findings and the notes.
 const (
+	headUncovered  = "Not covered by this scan (%d)"
 	headViolations = "Policy violations (build blocked)"
 	headWarnings   = "Warnings (%d)"
 	headExcepted   = "Accepted by exceptions of the policy (%d)"
@@ -279,12 +298,35 @@ const (
 	headCRA        = "CRA Article 14 candidates (actively exploited)"
 )
 
+// uncoveredNote introduces the lockfiles that were not read.
+const uncoveredNote = "The packages of these files were not checked, so the verdict says nothing about them."
+
 // fixedNote says how far the table of fixed versions can be relied on: it
 // repeats the advisories and is no instruction to install the version.
 const fixedNote = "The lowest version that fixes the most reported vulnerabilities, according to the advisories. " +
 	"Compatibility with the project is not checked. For a transitive component, first look for a newer version of the dependency " +
 	"that brings it in; override its version only if there is none. Update modules of one product together. " +
 	"Test the project and scan it again afterwards."
+
+// uncovered returns the lockfiles that were not read and that the policy does
+// not ignore, and a sentence about the ignored ones.
+func (r *Report) uncovered() (open []Uncovered, ignored string) {
+	n, by := 0, []string{}
+	for _, u := range r.Project.Uncovered {
+		if u.Ignored == "" {
+			open = append(open, u)
+			continue
+		}
+		n++
+		if !slices.Contains(by, u.Ignored) {
+			by = append(by, u.Ignored)
+		}
+	}
+	if n > 0 {
+		ignored = fmt.Sprintf("%d %s not covered and ignored by the policy (coverage_ignore: %s).", n, plural(n, "lockfile is", "lockfiles are"), strings.Join(by, ", "))
+	}
+	return open, ignored
+}
 
 var bands = []string{model.SevCritical, model.SevHigh, model.SevMedium, model.SevLow}
 
@@ -351,6 +393,21 @@ func (r *Report) Markdown() string {
 	}
 	if h := r.HashSummary(); h != "" {
 		b.WriteString("\n" + h + "\n")
+	}
+	if open, ignored := r.uncovered(); len(open) > 0 {
+		fmt.Fprintf(&b, "\n### "+headUncovered+"\n\n"+uncoveredNote+"\n\n| Lockfile | Package manager | Why |\n|---|---|---|\n", len(open))
+		for i, u := range open {
+			if i == 15 {
+				fmt.Fprintf(&b, "| … %d more | | |\n", len(open)-15)
+				break
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", code(u.File), esc(u.Tool), esc(u.Reason))
+		}
+		if ignored != "" {
+			b.WriteString("\n" + ignored + "\n")
+		}
+	} else if ignored != "" {
+		b.WriteString("\n" + ignored + "\n")
 	}
 	if len(r.Decision.Violations) > 0 {
 		b.WriteString("\n### " + headViolations + "\n\n| Rule | Component | Finding | Message |\n|---|---|---|---|\n")
@@ -586,6 +643,10 @@ th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c7530
 {{range .Bands}}<tr><td class="{{.}}">{{.}}</td><td>{{index $.Stats.ByBand .}}</td></tr>
 {{end}}</table>
 {{with .HashSummary}}<p>{{.}}</p>{{end}}
+{{with .NotCovered}}<h2>{{printf $.Head.Uncovered (len .)}}</h2><p>{{$.Head.UncoveredNote}}</p><table><tr><th>Lockfile</th><th>Package manager</th><th>Why</th></tr>
+{{range .}}<tr><td>{{.File}}</td><td>{{.Tool}}</td><td>{{.Reason}}</td></tr>
+{{end}}</table>{{end}}
+{{with .IgnoredNote}}<p>{{.}}</p>{{end}}
 {{with .Decision.Violations}}<h2>{{$.Head.Violations}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Message</th></tr>
 {{range .}}<tr><td>{{rule .}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
 {{end}}</table>{{end}}
@@ -636,9 +697,11 @@ type htmlView struct {
 	HighDirect, TopScores  []*model.Score
 	MoreScores             int
 	FixedIn                map[string]string
+	NotCovered             []Uncovered
+	IgnoredNote            string
 }
 
-type headings struct{ Violations, Warnings, Excepted, Fixed, FixedNote, Direct, CRA string }
+type headings struct{ Uncovered, UncoveredNote, Violations, Warnings, Excepted, Fixed, FixedNote, Direct, CRA string }
 
 // HTML renders a static HTML report.
 func (r *Report) HTML() ([]byte, error) {
@@ -646,8 +709,9 @@ func (r *Report) HTML() ([]byte, error) {
 	v := htmlView{Report: r, Bands: bands, FixedRows: r.fixedRows(func(s string) string { return s }), HighDirect: r.highDirect(),
 		TopScores: r.Scores[:n], MoreScores: len(r.Scores) - n, FixedIn: map[string]string{},
 		IncompleteLines: CompactIncomplete(r.Incomplete, 5),
-		Head: headings{Violations: headViolations, Warnings: headWarnings, Excepted: headExcepted,
+		Head: headings{Uncovered: headUncovered, UncoveredNote: uncoveredNote, Violations: headViolations, Warnings: headWarnings, Excepted: headExcepted,
 			Fixed: headFixed, FixedNote: fixedNote, Direct: headDirect, CRA: headCRA}}
+	v.NotCovered, v.IgnoredNote = r.uncovered()
 	for _, f := range r.FixedVersions {
 		v.FixedIn[f.PURL] = f.Version
 	}

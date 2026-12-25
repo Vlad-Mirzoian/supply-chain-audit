@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/npm"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/pypi"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
@@ -152,8 +153,7 @@ func AppImports(dir, eco string) imports {
 			return nil
 		}
 		if d.IsDir() {
-			switch d.Name() {
-			case "node_modules", ".git", "dist", "build", "coverage", ".venv", "venv", "site-packages", "__pycache__", "vendor", "target":
+			if common.SkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

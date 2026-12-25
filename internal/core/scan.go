@@ -184,6 +184,7 @@ func (s *scan) describeInput() {
 		s.r.Project.InputHashes[in] = report.HashFile(filepath.Join(s.Dir, in))
 	}
 	s.incomplete = append(s.incomplete, s.g.Incomplete...)
+	s.checkCoverage()
 	// PyPI dependencies without a lockfile are a valid input, but their
 	// versions are resolved at this run and their hashes are not pinned; the
 	// policy can make that an incomplete analysis (npm without a lockfile

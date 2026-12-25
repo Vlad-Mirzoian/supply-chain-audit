@@ -67,7 +67,16 @@ type Policy struct {
 		// no hashes pinned by the project): "warn" (default) only warns,
 		// "fail" makes the analysis incomplete, as npm without a lockfile.
 		UnpinnedDependencies string `yaml:"unpinned_dependencies"`
+		// UncoveredLockfiles decides about lockfiles in the project
+		// directory that the scan does not read (another folder, an
+		// unsupported package manager): "fail" (default) makes the analysis
+		// incomplete, "warn" only lists them.
+		UncoveredLockfiles string `yaml:"uncovered_lockfiles"`
 	} `yaml:"thresholds"`
+	// CoverageIgnore names the files and folders whose lockfiles need no scan
+	// (examples, test data): paths from the project directory, in which "*"
+	// matches within one folder name and "**" any number of folders.
+	CoverageIgnore    []string          `yaml:"coverage_ignore"`
 	Rules             []*Rule           `yaml:"rules"`
 	Exceptions        []Exception       `yaml:"exceptions"`
 	Weights           risk.Weights      `yaml:"weights"`
@@ -121,6 +130,7 @@ const Default = `thresholds:
   fail_on_band: critical
   warn_on_band: high
   incomplete_analysis: fail
+  uncovered_lockfiles: fail
 rules:
   - id: known-malicious
     when: vuln.id startswith 'MAL-'
@@ -254,6 +264,16 @@ func Load(path string) (*Policy, error) {
 	default:
 		return nil, fmt.Errorf("policy: thresholds.unpinned_dependencies: unknown value %q (fail or warn)", p.Thresholds.UnpinnedDependencies)
 	}
+	switch p.Thresholds.UncoveredLockfiles {
+	case "", "fail", "warn":
+	default:
+		return nil, fmt.Errorf("policy: thresholds.uncovered_lockfiles: unknown value %q (fail or warn)", p.Thresholds.UncoveredLockfiles)
+	}
+	for _, g := range p.CoverageIgnore {
+		if err := checkGlob(g); err != nil {
+			return nil, fmt.Errorf("policy: coverage_ignore: %q: %w", g, err)
+		}
+	}
 	for _, r := range p.Registries {
 		if u, err := url.Parse(r); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return nil, fmt.Errorf("policy: registries: %q is not an http(s) URL", r)
@@ -290,6 +310,9 @@ func Load(path string) (*Policy, error) {
 	}
 	if p.Thresholds.UnpinnedDependencies == "" {
 		p.Thresholds.UnpinnedDependencies = "warn"
+	}
+	if p.Thresholds.UncoveredLockfiles == "" {
+		p.Thresholds.UncoveredLockfiles = "fail"
 	}
 	if err := compileRules(p.Rules); err != nil {
 		return nil, err
@@ -404,6 +427,7 @@ func (p *Policy) inherit() error {
 	for _, x := range []struct{ v, def *string }{
 		{&t.FailOnBand, &bt.FailOnBand}, {&t.WarnOnBand, &bt.WarnOnBand},
 		{&t.IncompleteAnalysis, &bt.IncompleteAnalysis}, {&t.UnpinnedDependencies, &bt.UnpinnedDependencies},
+		{&t.UncoveredLockfiles, &bt.UncoveredLockfiles},
 	} {
 		if *x.v == "" {
 			*x.v = *x.def
