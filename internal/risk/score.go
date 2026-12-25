@@ -15,11 +15,14 @@ import (
 
 // Weights are the policy parameters of the composite risk score (CRS).
 type Weights struct {
-	HealthFactor    float64            `yaml:"health_factor"`
-	TyposquatFactor float64            `yaml:"typosquat_factor"`
-	CooldownDays    float64            `yaml:"cooldown_days"`
-	Signals         map[string]float64 `yaml:"signals"`
-	Health          map[string]float64 `yaml:"health"`
+	HealthFactor    float64 `yaml:"health_factor"`
+	TyposquatFactor float64 `yaml:"typosquat_factor"`
+	CooldownDays    float64 `yaml:"cooldown_days"`
+	// SignalMaxAgeDays is the age of a release after which the indicators of
+	// a takeover at its publication no longer count (see expires).
+	SignalMaxAgeDays float64            `yaml:"signal_max_age_days"`
+	Signals          map[string]float64 `yaml:"signals"`
+	Health           map[string]float64 `yaml:"health"`
 }
 
 // DefaultWeights returns the expert estimates of the weights with the health
@@ -27,7 +30,7 @@ type Weights struct {
 // gives at most CRS 40, the Medium band).
 func DefaultWeights() Weights {
 	return Weights{
-		HealthFactor: 0.4, TyposquatFactor: 0.7, CooldownDays: 7,
+		HealthFactor: 0.4, TyposquatFactor: 0.7, CooldownDays: 7, SignalMaxAgeDays: 90,
 		Signals: map[string]float64{
 			"install_script": 0.4, "install_script_added": 0.5, "publisher_changed": 0.4,
 			"provenance_regression": 0.4, "young_new_dependency": 0.5, "version_jump": 0.5,
@@ -36,6 +39,15 @@ func DefaultWeights() Weights {
 		Health: map[string]float64{"scorecard": 0.40, "recency": 0.25, "maintainers": 0.15, "provenance": 0.20},
 	}
 }
+
+// expires lists the signals about the circumstances of one publication: who
+// published the release, what it newly depends on and which number it got.
+// They warn of a hijacked release that nobody has examined yet. A release that
+// has been public for months without an advisory has been examined, and in an
+// old project nearly every hit of these signals is an ordinary change of
+// maintainers of years ago. The other signals describe the release as it is
+// (an install script, a similar name, a missing provenance) and do not expire.
+var expires = map[string]bool{"publisher_changed": true, "young_new_dependency": true, "version_jump": true}
 
 func (w Weights) sig(name string) float64 {
 	if v, ok := w.Signals[name]; ok {
@@ -97,12 +109,15 @@ func within(u, base string) bool {
 	return u == base || strings.HasPrefix(u, base+"/")
 }
 
-// Signals computes the malicious-indicator signals m_j of one component.
+// Signals computes the malicious-indicator signals m_j of one component. The
+// signals of expires are marked as expired when the release is older than
+// SignalMaxAgeDays; without a known release date they count.
 func Signals(c *model.Component, ix *Index, w Weights, in Internal, now time.Time) ([]model.Signal, []Squat) {
 	var out []model.Signal
+	old := c.Meta != nil && !c.Meta.PublishedAt.IsZero() && now.Sub(c.Meta.PublishedAt).Hours()/24 > w.SignalMaxAgeDays
 	add := func(name string, v float64, reason string) {
 		if v > 0 {
-			out = append(out, model.Signal{Name: name, Value: math.Min(v, 1), Reason: reason})
+			out = append(out, model.Signal{Name: name, Value: math.Min(v, 1), Reason: reason, Expired: old && expires[name]})
 		}
 	}
 	var squats []Squat
@@ -144,7 +159,7 @@ func Signals(c *model.Component, ix *Index, w Weights, in Internal, now time.Tim
 	}
 	if len(m.NewDependencies) > 0 && m.NewDepMinAgeDays >= 0 && m.NewDepMinAgeDays < w.CooldownDays {
 		add("young_new_dependency", w.sig("young_new_dependency"),
-			fmt.Sprintf("new dependency %s is %.1f days old", strings.Join(m.NewDependencies, ", "), m.NewDepMinAgeDays))
+			fmt.Sprintf("new dependency %s was %.1f days old when the release was published", strings.Join(m.NewDependencies, ", "), m.NewDepMinAgeDays))
 	}
 	if jump(c.Version, m.PreviousVersion) {
 		add("version_jump", w.sig("version_jump"), "anomalous version jump from "+m.PreviousVersion+" to "+c.Version)
@@ -304,9 +319,13 @@ func ScoreGraph(g *model.Graph, in Input, w Weights, now time.Time) map[string]*
 		s.V = NoisyOr(probs)
 		s.C = Exposure(c, anyVuln && unreachable)
 		s.H, s.Health = Health(c, w, now)
-		s.Signals = in.Signals[c.PURL]
 		var ms []float64
-		for _, sg := range s.Signals {
+		for _, sg := range in.Signals[c.PURL] {
+			if sg.Expired {
+				s.Expired = append(s.Expired, sg)
+				continue
+			}
+			s.Signals = append(s.Signals, sg)
 			ms = append(ms, sg.Value)
 		}
 		s.M = NoisyOr(ms)

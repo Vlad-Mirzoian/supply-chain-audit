@@ -677,7 +677,7 @@ th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c7530
 {{end}}
 <h2>Highest composite risk scores</h2><table><tr><th>Component</th><th>Scope</th><th>CRS</th><th>c</th><th>V</th><th>H</th><th>M</th><th>Signals</th><th>Fixed in</th></tr>
 {{range .TopScores}}<tr><td>{{.PURL}}</td><td>{{.Scope}}</td><td class="{{.Band}}">{{f1 .CRS}}</td><td>{{f1 .C}}</td><td>{{printf "%.2f" .V}}</td><td>{{printf "%.2f" .H}}</td><td>{{printf "%.2f" .M}}</td>
-<td>{{range .Signals}}{{.Reason}}<br>{{end}}{{.Override}}</td><td>{{index $.FixedIn .PURL}}</td></tr>
+<td>{{range .Signals}}{{.Reason}}<br>{{end}}{{range .Expired}}<span class="low">{{.Reason}} (old release, not counted)</span><br>{{end}}{{.Override}}</td><td>{{index $.FixedIn .PURL}}</td></tr>
 {{end}}</table>
 {{with .MoreScores}}<p>… {{.}} more in report.json</p>{{end}}
 <h2>Findings</h2><table><tr><th>Severity</th><th>ID</th><th>Component / file</th><th>Title</th><th>Status</th></tr>

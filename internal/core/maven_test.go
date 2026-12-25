@@ -245,7 +245,7 @@ func TestScanMavenNewDependency(t *testing.T) {
 		return rep, signal(rep, lib, "young_new_dependency")
 	}
 	rep, got := run(world(evil + inner(mvnDeps("org.old:util:1.0", "org.x:module:1.0"))))
-	if want := "new dependency com.evil:payload, org.old:util is 2.0 days old"; got != want || len(rep.Incomplete) != 0 {
+	if want := "new dependency com.evil:payload, org.old:util was 2.0 days old when the release was published"; got != want || len(rep.Incomplete) != 0 {
 		t.Errorf("young dependency: %q, want %q; incomplete %v", got, want, rep.Incomplete)
 	}
 	if d := component(t, rep, "org.x:lib").Meta.NewDependencies; strings.Join(d, " ") != "com.evil:payload org.old:util" {

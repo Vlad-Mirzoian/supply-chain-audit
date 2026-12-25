@@ -299,6 +299,12 @@ func Load(path string) (*Policy, error) {
 	if p.Weights.CooldownDays == 0 {
 		p.Weights.CooldownDays = def.CooldownDays
 	}
+	if p.Weights.SignalMaxAgeDays < 0 {
+		return nil, fmt.Errorf("policy: weights.signal_max_age_days: %v is negative", p.Weights.SignalMaxAgeDays)
+	}
+	if p.Weights.SignalMaxAgeDays == 0 {
+		p.Weights.SignalMaxAgeDays = def.SignalMaxAgeDays
+	}
 	if p.Weights.Signals == nil {
 		p.Weights.Signals = def.Signals
 	}

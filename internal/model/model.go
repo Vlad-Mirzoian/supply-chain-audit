@@ -527,20 +527,26 @@ type Signal struct {
 	Name   string  `json:"name"`
 	Value  float64 `json:"value"`
 	Reason string  `json:"reason"`
+	// Expired marks an indicator about the publication of a release that has
+	// been public for a long time (Score.Expired).
+	Expired bool `json:"-"`
 }
 
 // Score is the composite risk score with its explanation.
 type Score struct {
-	PURL      string   `json:"purl"`
-	Scope     Scope    `json:"scope"`
-	C         float64  `json:"c"`
-	V         float64  `json:"v"`
-	H         float64  `json:"h"`
-	M         float64  `json:"m"`
-	CRS       float64  `json:"crs"`
-	Band      string   `json:"band"`
-	Override  string   `json:"override,omitempty"`
-	Signals   []Signal `json:"signals,omitempty"`
+	PURL     string   `json:"purl"`
+	Scope    Scope    `json:"scope"`
+	C        float64  `json:"c"`
+	V        float64  `json:"v"`
+	H        float64  `json:"h"`
+	M        float64  `json:"m"`
+	CRS      float64  `json:"crs"`
+	Band     string   `json:"band"`
+	Override string   `json:"override,omitempty"`
+	Signals  []Signal `json:"signals,omitempty"`
+	// Expired lists indicators that are too old to count: they are shown for
+	// information, but neither the score nor the rules of a policy use them.
+	Expired   []Signal `json:"expired_signals,omitempty"`
 	Health    []Signal `json:"health,omitempty"`
 	Subtree   float64  `json:"subtree_risk"`
 	WorstPath []string `json:"worst_path,omitempty"`

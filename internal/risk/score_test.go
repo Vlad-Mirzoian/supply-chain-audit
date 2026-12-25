@@ -201,3 +201,55 @@ func TestDependencyConfusion(t *testing.T) {
 		}
 	}
 }
+
+// The signals about the publication of a release count for 90 days; then they
+// are kept for information only. Without a release date they count.
+func TestSignalsExpire(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	w := DefaultWeights()
+	comp := func(published time.Time) *model.Component {
+		c := model.NewComponent(model.NPM, "", "lib", "99.0.0")
+		c.Scope = model.ScopeRuntime
+		c.Meta = &model.PackageMeta{PublishedAt: published, Publisher: "new", PreviousPublisher: "old", PreviousVersion: "1.0.0", PrevMaintainers: []string{"old"},
+			NewDependencies: []string{"x"}, NewDepMinAgeDays: 0.1, PrevHasProvenance: true, InstallScripts: []string{"postinstall"}, Scorecard: -1}
+		return c
+	}
+	names := func(sigs []model.Signal) string {
+		var out []string
+		for _, s := range sigs {
+			out = append(out, s.Name)
+		}
+		return strings.Join(out, " ")
+	}
+	const all, lasting = "install_script_added publisher_changed provenance_regression young_new_dependency version_jump", "install_script_added provenance_regression"
+	for _, x := range []struct {
+		name            string
+		published       time.Time
+		maxAge          float64
+		active, expired string
+	}{
+		{"89 days", now.AddDate(0, 0, -89), 90, all, ""},
+		{"90 days", now.AddDate(0, 0, -90), 90, all, ""},
+		{"91 days", now.AddDate(0, 0, -91), 90, lasting, "publisher_changed young_new_dependency version_jump"},
+		{"no date", time.Time{}, 90, all, ""},
+		{"91 days, limit 365", now.AddDate(0, 0, -91), 365, all, ""},
+	} {
+		c := comp(x.published)
+		w.SignalMaxAgeDays = x.maxAge
+		sigs, _ := Signals(c, nil, w, Internal{}, now)
+		g := model.NewGraph(model.NewComponent(model.NPM, "", "app", "1.0.0"))
+		g.AddNode(c)
+		g.AddEdge(model.Edge{From: g.Root, To: c.PURL, Scope: model.ScopeRuntime})
+		s := ScoreGraph(g, Input{Signals: map[string][]model.Signal{c.PURL: sigs}}, w, now)[c.PURL]
+		if names(s.Signals) != x.active || names(s.Expired) != x.expired {
+			t.Errorf("%s: active %q, expired %q", x.name, names(s.Signals), names(s.Expired))
+		}
+		var ms []float64
+		for _, sg := range s.Signals {
+			ms = append(ms, sg.Value)
+		}
+		if math.Abs(s.M-NoisyOr(ms)) > 1e-9 {
+			t.Errorf("%s: M %.3f counts expired signals", x.name, s.M)
+		}
+	}
+}
