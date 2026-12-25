@@ -759,9 +759,9 @@ online runs refresh the cache and ignore the seal.
 
 | File | Content |
 |---|---|
-| `summary.md` | the printed summary: decision, bands, lockfiles that are not covered, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; long tables are cut |
+| `summary.md` | the printed summary: decision, bands, lockfiles that are not covered, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; entries that differ only in the component or file are one row, which names three of them, and long tables are cut |
 | `report.json` | full machine-readable report: components, findings, scores, fixed versions, decision |
-| `report.html` | standalone HTML page: the sections of the summary in the same order without the cuts, then the 40 highest scores with their parts, all findings and the notes |
+| `report.html` | standalone HTML page: the sections of the summary in the same order without the cuts (the components or files that a row does not name unfold in it), then the 40 highest scores with their parts, all findings and the notes |
 | `findings.sarif` | findings for GitHub code scanning |
 | `sbom.cdx.json`, `sbom.spdx.json` | CycloneDX 1.6 and SPDX 2.3 SBOMs |
 | `manifest.json` | evidence bundle: SHA-256 of every output, tool version, policy, data snapshot ID |

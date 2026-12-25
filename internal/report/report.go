@@ -210,11 +210,12 @@ type sarifRule struct {
 type sarifRun struct {
 	rules   map[string]*sarifRule
 	results []map[string]any
+	seen    map[string]int // fingerprint -> results that have it
 }
 
 func newSARIF() *sarifRun {
 	// SARIF 2.1.0 requires arrays: a run without findings has "results": []
-	return &sarifRun{rules: map[string]*sarifRule{}, results: []map[string]any{}}
+	return &sarifRun{rules: map[string]*sarifRule{}, results: []map[string]any{}, seen: map[string]int{}}
 }
 
 // add adds the findings of the project in a folder of the repository ("." for
@@ -273,12 +274,18 @@ func (l *sarifRun) add(r *Report, folder string) {
 		if folder != "." {
 			fp = append(fp, folder)
 		}
+		id := fingerprint(fp...)
+		if l.seen[id]++; l.seen[id] > 1 {
+			// the same action twice in one file: code scanning would show
+			// results with equal fingerprints as one
+			id = fingerprint(append(fp, fmt.Sprint(l.seen[id]))...)
+		}
 		res := map[string]any{
 			"ruleId": rid, "level": level(f.Severity), "message": map[string]string{"text": msg},
 			"locations": []map[string]any{{"physicalLocation": map[string]any{
 				"artifactLocation": map[string]string{"uri": path.Join(folder, filepath.ToSlash(uri))},
 				"region":           map[string]int{"startLine": line}}}},
-			"partialFingerprints": map[string]string{"ssca/v1": fingerprint(fp...)},
+			"partialFingerprints": map[string]string{"ssca/v1": id},
 		}
 		l.results = append(l.results, res)
 	}
@@ -421,29 +428,26 @@ func (r *Report) Markdown() string {
 	}
 	b.WriteString(uncoveredMarkdown(r.uncovered()))
 	if len(r.Decision.Violations) > 0 {
-		b.WriteString("\n### " + headViolations + "\n\n| Rule | Component | Finding | Message |\n|---|---|---|---|\n")
-		for _, v := range r.Decision.Violations {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", esc(ruleName(v)), code(v.Component), esc(v.Finding), esc(v.Message))
+		b.WriteString("\n### " + headViolations + "\n\n| Rule | Component / file | Finding | Message |\n|---|---|---|---|\n")
+		for _, g := range rows(r.Decision.Violations) {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", esc(ruleName(g.Violation)), g.Places.markdown(), esc(g.Finding), esc(g.Message))
 		}
 	}
 	if len(r.Decision.Warnings) > 0 {
 		fmt.Fprintf(&b, "\n### "+headWarnings+"\n\n", len(r.Decision.Warnings))
-		for i, v := range r.Decision.Warnings {
-			if i == 15 {
-				fmt.Fprintf(&b, "- … %d more\n", len(r.Decision.Warnings)-15)
-				break
-			}
-			fmt.Fprintf(&b, "- **%s** %s %s\n", esc(v.Rule), code(v.Component), esc(v.Message))
+		for _, l := range warningLines(r.Decision.Warnings) {
+			b.WriteString("- " + l + "\n")
 		}
 	}
 	if len(r.Decision.Excepted) > 0 {
-		fmt.Fprintf(&b, "\n### "+headExcepted+"\n\n| Rule | Component | Finding | Reason |\n|---|---|---|---|\n", len(r.Decision.Excepted))
-		for i, v := range r.Decision.Excepted {
-			if i == 15 {
-				fmt.Fprintf(&b, "| … %d more | | | |\n", len(r.Decision.Excepted)-15)
+		fmt.Fprintf(&b, "\n### "+headExcepted+"\n\n| Rule | Component / file | Finding | Reason |\n|---|---|---|---|\n", len(r.Decision.Excepted))
+		gs := rows(r.Decision.Excepted)
+		for i, g := range gs {
+			if i == listRows {
+				fmt.Fprintf(&b, "| … %d more | | | |\n", len(gs)-listRows)
 				break
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", esc(ruleName(v)), code(v.Component), esc(v.Finding), esc(v.Excepted))
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", esc(ruleName(g.Violation)), g.Places.markdown(), esc(g.Finding), esc(g.Excepted))
 		}
 	}
 	if rows := r.fixedRows(code); len(rows) > 0 {
@@ -669,8 +673,9 @@ th{background:#f3f3f3}.critical{color:#b00020;font-weight:600}.high{color:#c7530
 
 var page = template.Must(template.New("r").Funcs(template.FuncMap{
 	"join": strings.Join, "f1": func(x float64) string { return fmt.Sprintf("%.1f", x) },
-	"rule": ruleName, "count": func(format string, v []policy.Violation) string { return fmt.Sprintf(format, len(v)) },
-}).Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ssca report: {{.Decision.Verdict}}</title>
+	"rule": func(g *row) string { return ruleName(g.Violation) }, "rows": rows, "findings": findingRows,
+	"count": func(format string, v []policy.Violation) string { return fmt.Sprintf(format, len(v)) },
+}).Parse(placesHTML + `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ssca report: {{.Decision.Verdict}}</title>
 ` + pageStyle + `</head><body>
 <h1>ssca supply-chain audit: {{.Decision.Verdict}}</h1>
 <p>Project <code>{{.Project.Root}}</code> ({{.Project.Ecosystem}}), {{.Stats.Components}} components ({{.Stats.Direct}} direct, max depth {{.Stats.MaxDepth}}), scanned in {{f1 .DurationSec}} s. Data snapshot <code>{{.Snapshot}}</code>.</p>
@@ -684,14 +689,14 @@ var page = template.Must(template.New("r").Funcs(template.FuncMap{
 {{range .}}<tr><td>{{.File}}</td><td>{{.Tool}}</td><td>{{.Reason}}</td></tr>
 {{end}}</table>{{end}}
 {{with .IgnoredNote}}<p>{{.}}</p>{{end}}
-{{with .Decision.Violations}}<h2>{{$.Head.Violations}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Message</th></tr>
-{{range .}}<tr><td>{{rule .}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
+{{with .Decision.Violations}}<h2>{{$.Head.Violations}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Message</th></tr>
+{{range rows .}}<tr><td>{{rule .}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
 {{end}}</table>{{end}}
-{{with .Decision.Warnings}}<h2>{{count $.Head.Warnings .}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Message</th></tr>
-{{range .}}<tr><td>{{.Rule}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
+{{with .Decision.Warnings}}<h2>{{count $.Head.Warnings .}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Message</th></tr>
+{{range rows .}}<tr><td>{{.Rule}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
 {{end}}</table>{{end}}
-{{with .Decision.Excepted}}<h2>{{count $.Head.Excepted .}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Reason</th></tr>
-{{range .}}<tr><td>{{rule .}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Excepted}}</td></tr>
+{{with .Decision.Excepted}}<h2>{{count $.Head.Excepted .}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Reason</th></tr>
+{{range rows .}}<tr><td>{{rule .}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Excepted}}</td></tr>
 {{end}}</table>{{end}}
 {{with .FixedRows}}<h2>{{$.Head.Fixed}}</h2><p>{{$.Head.FixedNote}}</p><table><tr><th>Component</th><th>Brought in by</th><th>Fixed in</th><th>Fixes</th><th>Still open</th></tr>
 {{range .}}<tr><td>{{.Component}}</td><td>{{.BroughtInBy}}</td><td>{{.Version}}</td><td>{{.Fixes}}</td><td>{{.Remaining}}</td></tr>
@@ -718,7 +723,7 @@ var page = template.Must(template.New("r").Funcs(template.FuncMap{
 {{end}}</table>
 {{with .MoreScores}}<p>… {{.}} more in report.json</p>{{end}}
 <h2>Findings</h2><table><tr><th>Severity</th><th>ID</th><th>Component / file</th><th>Title</th><th>Status</th></tr>
-{{range .Findings}}<tr><td class="{{.Severity}}">{{.Severity}}</td><td>{{.ID}}</td><td>{{.Component}}{{.File}}</td><td>{{.Title}}</td><td>{{if .Suppressed}}suppressed: {{.Reason}}{{end}}{{if .Vuln}} reachable: {{.Vuln.Reachable}}{{end}}</td></tr>
+{{range findings .Findings}}<tr><td class="{{.Severity}}">{{.Severity}}</td><td>{{.ID}}</td><td>{{template "places" .Places}}</td><td>{{.Title}}</td><td>{{if .Suppressed}}suppressed: {{.Reason}}{{end}}{{if .Vuln}} reachable: {{.Vuln.Reachable}}{{end}}</td></tr>
 {{end}}</table>
 {{with .Notes}}<h2>Notes</h2><ul>
 {{range .}}<li>{{.}}</li>

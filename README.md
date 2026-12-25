@@ -82,7 +82,7 @@ Policy: built-in default policy (the project has no .ssca/policy.yaml).
 
 ### Policy violations (build blocked)
 
-| Rule | Component | Finding | Message |
+| Rule | Component / file | Finding | Message |
 |---|---|---|---|
 | band-critical | `pkg:pypi/django@4.2` |  | CRS 100.0 (critical) |
 | critical-reachable-cve | `pkg:pypi/django@4.2` | GHSA-frmv-pr5f-9mcr | Django vulnerable to SQL injection … |

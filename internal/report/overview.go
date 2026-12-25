@@ -78,21 +78,15 @@ func (o *Overview) Add(folder string, r *Report) {
 	}
 }
 
-// groupedViolation is a violation with the projects in which it occurs.
-type groupedViolation struct {
-	policy.Violation
-	Projects string
-}
-
-// violations returns the violations of all projects; one that concerns the
-// same component in several projects is one entry.
-func (o *Overview) violations() []groupedViolation {
-	type key struct{ rule, component, finding, message string }
+// violations returns the violations of all projects as rows. Violations that
+// differ only in the component are one row if they occur in the same projects.
+func (o *Overview) violations() []*row {
+	type key struct{ rule, place, finding, message string }
 	var order []key
 	first, in := map[key]policy.Violation{}, map[key][]string{}
 	for _, p := range o.Projects {
 		for _, v := range p.Report.Decision.Violations {
-			k := key{ruleName(v), v.Component, v.Finding, v.Message}
+			k := key{ruleName(v), place(v.Component, v.File, v.Line), v.Finding, v.Message}
 			if _, ok := first[k]; !ok {
 				first[k] = v
 				order = append(order, k)
@@ -102,9 +96,17 @@ func (o *Overview) violations() []groupedViolation {
 			}
 		}
 	}
-	var out []groupedViolation
+	var out []*row
+	at := map[key]*row{}
 	for _, k := range order {
-		out = append(out, groupedViolation{first[k], firstOf(in[k], 3)})
+		same := key{k.rule, strings.Join(in[k], "\n"), k.finding, k.message}
+		g := at[same]
+		if g == nil {
+			g = &row{Violation: first[k], Projects: firstOf(in[k], 3)}
+			at[same] = g
+			out = append(out, g)
+		}
+		g.add(k.place)
 	}
 	return out
 }
@@ -193,13 +195,13 @@ func (o *Overview) Markdown() string {
 	}
 	b.WriteString("\nThe full reports of a project are in the folder " + code(ProjectsDir+"/FOLDER") + " of the output directory.\n")
 	if vs := o.violations(); len(vs) > 0 {
-		b.WriteString("\n### " + headViolations + "\n\n| Rule | Component | Finding | Message | Projects |\n|---|---|---|---|---|\n")
+		b.WriteString("\n### " + headViolations + "\n\n| Rule | Component / file | Finding | Message | Projects |\n|---|---|---|---|---|\n")
 		for i, v := range vs {
 			if i == violationRows {
 				fmt.Fprintf(&b, "| … %d more | | | | |\n", len(vs)-violationRows)
 				break
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", esc(ruleName(v.Violation)), code(v.Component), esc(v.Finding), esc(v.Message), esc(v.Projects))
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", esc(ruleName(v.Violation)), v.Places.markdown(), esc(v.Finding), esc(v.Message), esc(v.Projects))
 		}
 	}
 	open, ignored := o.uncovered()
@@ -220,8 +222,8 @@ func (o *Overview) Markdown() string {
 	return b.String()
 }
 
-var overviewPage = template.Must(template.New("o").Funcs(template.FuncMap{"rule": func(v groupedViolation) string { return ruleName(v.Violation) }}).
-	Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ssca report: {{.Verdict}}</title>
+var overviewPage = template.Must(template.New("o").Funcs(template.FuncMap{"rule": func(v *row) string { return ruleName(v.Violation) }}).
+	Parse(placesHTML + `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ssca report: {{.Verdict}}</title>
 ` + pageStyle + `</head><body>
 <h1>ssca supply-chain audit: {{.Verdict}}</h1>
 <p>{{.Intro}}</p>
@@ -229,8 +231,8 @@ var overviewPage = template.Must(template.New("o").Funcs(template.FuncMap{"rule"
 <h2>{{.HeadProjects}}</h2><table><tr><th>Folder</th><th>Ecosystem</th><th>Components</th><th>Verdict</th><th>Violations</th><th>Warnings</th></tr>
 {{range .Projects}}<tr><td><a href="{{.Reports}}/report.html">{{.Path}}</a></td><td>{{.Ecosystem}}</td><td>{{.Components}}</td><td>{{.Verdict}}</td><td>{{.Violations}}</td><td>{{.Warnings}}</td></tr>
 {{end}}</table>
-{{with .AllViolations}}<h2>{{$.HeadViolations}}</h2><table><tr><th>Rule</th><th>Component</th><th>Finding</th><th>Message</th><th>Projects</th></tr>
-{{range .}}<tr><td>{{rule .}}</td><td>{{.Component}}</td><td>{{.Finding}}</td><td>{{.Message}}</td><td>{{.Projects}}</td></tr>
+{{with .AllViolations}}<h2>{{$.HeadViolations}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Message</th><th>Projects</th></tr>
+{{range .}}<tr><td>{{rule .}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Message}}</td><td>{{.Projects}}</td></tr>
 {{end}}</table>{{end}}
 {{with .NotCovered}}<h2>{{printf $.HeadUncovered (len .)}}</h2><p>{{$.UncoveredNote}}</p><table><tr><th>Lockfile</th><th>Package manager</th><th>Why</th></tr>
 {{range .}}<tr><td>{{.File}}</td><td>{{.Tool}}</td><td>{{.Reason}}</td></tr>
@@ -250,7 +252,7 @@ func (o *Overview) HTML() ([]byte, error) {
 	err := overviewPage.Execute(&b, struct {
 		*Overview
 		Intro, HeadProjects, HeadViolations, HeadUncovered, UncoveredNote, HeadGaps, IgnoredNote string
-		AllViolations                                                                            []groupedViolation
+		AllViolations                                                                            []*row
 		NotCovered                                                                               []Uncovered
 		Gaps                                                                                     []gap
 		Remarks                                                                                  []string
