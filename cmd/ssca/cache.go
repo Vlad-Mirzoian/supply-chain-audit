@@ -25,15 +25,15 @@ func cmdCache(args []string) int {
 	}
 	seal := fs.NArg() == 1 && fs.Arg(0) == "seal"
 	if fs.NArg() > 0 && !seal {
-		fmt.Fprintln(os.Stderr, "usage: ssca cache [--cache DIR] [--json] [seal]")
+		fmt.Fprintln(stderr, "usage: ssca cache [--cache DIR] [--json] [seal]")
 		return exitUsage
 	}
 	if *dir == "" {
-		fmt.Fprintln(os.Stderr, "error: no cache selected: set SSCA_CACHE or use --cache DIR (the default cache of the application is not shown)")
+		fmt.Fprintln(stderr, "error: no cache selected: set SSCA_CACHE or use --cache DIR (the default cache of the application is not shown)")
 		return exitUsage
 	}
 	if st, err := os.Stat(*dir); err != nil || !st.IsDir() {
-		fmt.Fprintf(os.Stderr, "error: %s is not a directory\n", *dir)
+		fmt.Fprintf(stderr, "error: %s is not a directory\n", *dir)
 		return exitUsage
 	}
 	now := time.Now()
@@ -42,7 +42,7 @@ func cmdCache(args []string) int {
 		// against this manifest (exit code 4 on a difference)
 		s, err := netx.SealCache(*dir, now)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
+			fmt.Fprintln(stderr, "error:", err)
 			return exitIncomplete
 		}
 		if *asJSON {
@@ -55,7 +55,7 @@ func cmdCache(args []string) int {
 	}
 	st, err := netx.InspectCache(*dir, now)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return exitIncomplete
 	}
 	root := integrity.SavedRoot(*dir, now)

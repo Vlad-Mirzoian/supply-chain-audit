@@ -186,7 +186,7 @@ func (o *Overview) Markdown() string {
 		for _, s := range o.remarks() {
 			b.WriteString("\n" + esc(s) + "\n")
 		}
-		return b.String()
+		return Printable(b.String())
 	}
 	fmt.Fprintf(&b, "## %s ssca supply-chain audit: %s\n\n%s\n\nPolicy: %s.\n", icons[o.Verdict], o.Verdict, o.intro(), o.Policy.Describe())
 	b.WriteString("\n### " + headProjects + "\n\n| Folder | Ecosystem | Components | Verdict | Violations | Warnings |\n|---|---|---|---|---|---|\n")
@@ -219,7 +219,7 @@ func (o *Overview) Markdown() string {
 	for _, s := range o.remarks() {
 		b.WriteString("\n" + esc(s) + "\n")
 	}
-	return b.String()
+	return Printable(b.String())
 }
 
 var overviewPage = template.Must(template.New("o").Funcs(template.FuncMap{"rule": func(v *row) string { return ruleName(v.Violation) }}).
@@ -257,7 +257,7 @@ func (o *Overview) HTML() ([]byte, error) {
 		Gaps                                                                                     []gap
 		Remarks                                                                                  []string
 	}{o, o.intro(), headProjects, headViolations, headUncovered, uncoveredNote, headGaps, ignored, o.violations(), open, o.gaps(), o.remarks()})
-	return b.Bytes(), err
+	return []byte(Printable(b.String())), err
 }
 
 // SARIF renders the findings of all projects in one run, with paths relative

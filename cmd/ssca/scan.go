@@ -55,15 +55,15 @@ func cmdScan(args []string) int {
 	pol, err := loadPolicy(dir, polFile, discovered)
 	if err != nil {
 		if polFile != "" {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", polFile, err)
+			fmt.Fprintf(stderr, "error: %s: %v\n", polFile, err)
 		} else {
-			fmt.Fprintln(os.Stderr, "error:", err)
+			fmt.Fprintln(stderr, "error:", err)
 		}
 		return exitUsage
 	}
 	polInfo, err := policyInfo(dir, polFile, discovered, pol)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return exitUsage
 	}
 	polInfo.Forced = *policyPath == policy.Builtin
@@ -72,7 +72,7 @@ func cmdScan(args []string) int {
 	// reported before any network access
 	if len(vex) > 0 {
 		if _, err := vuln.LoadVEX(vex); err != nil {
-			fmt.Fprintln(os.Stderr, "error: VEX:", err)
+			fmt.Fprintln(stderr, "error: VEX:", err)
 			return exitUsage
 		}
 	}
@@ -82,7 +82,7 @@ func cmdScan(args []string) int {
 		set := false
 		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "provenance" })
 		if set && *prov != *pol.Provenance {
-			fmt.Fprintf(os.Stderr, "warning: --provenance=%t is overridden by verify_provenance: %t of the policy\n", *prov, *pol.Provenance)
+			fmt.Fprintf(stderr, "warning: --provenance=%t is overridden by verify_provenance: %t of the policy\n", *prov, *pol.Provenance)
 		}
 		*prov = *pol.Provenance
 	}
@@ -98,7 +98,7 @@ func cmdScan(args []string) int {
 	}
 	created := nowOr(now)
 	if err := report.ClearProjects(*out); err != nil {
-		fmt.Fprintln(os.Stderr, "error writing evidence:", err)
+		fmt.Fprintln(stderr, "error writing evidence:", err)
 		return exitIncomplete
 	}
 	if *recursive {
@@ -110,12 +110,12 @@ func cmdScan(args []string) int {
 	}
 	rep.Policy = polInfo
 	if err := writeReports(rep, doc, *out, created); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return exitIncomplete
 	}
 	printSummary(rep.Markdown(), *out, rep.Decision.ExitCode, *quiet)
 	for _, w := range unlockedWarnings(rep.Project.Inputs, rep.Components, "") {
-		fmt.Fprintln(os.Stderr, "warning:", w)
+		fmt.Fprintln(stderr, "warning:", w)
 	}
 	return rep.Decision.ExitCode
 }
@@ -125,7 +125,7 @@ func cmdScan(args []string) int {
 func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.Time, quiet bool) int {
 	ov, docs, err := core.ScanAll(context.Background(), opts, func(step, folder string) {
 		if !quiet {
-			fmt.Fprintf(os.Stderr, "%s: %s\n", step, folder)
+			fmt.Fprintf(stderr, "%s: %s\n", step, folder)
 		}
 	})
 	if err != nil {
@@ -138,18 +138,18 @@ func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.
 			ov.Notes = append(ov.Notes, fmt.Sprintf("The policy file in %s was not applied: one policy applies to all projects of a recursive scan.", p.Path))
 		}
 		if err := writeReports(p.Report, docs[i], filepath.Join(out, filepath.FromSlash(p.Reports)), created); err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", p.Path, err)
+			fmt.Fprintf(stderr, "error: %s: %v\n", p.Path, err)
 			return exitIncomplete
 		}
 	}
 	if err := ov.Evidence(out, created); err != nil {
-		fmt.Fprintln(os.Stderr, "error writing evidence:", err)
+		fmt.Fprintln(stderr, "error writing evidence:", err)
 		return exitIncomplete
 	}
 	printSummary(ov.Markdown(), out, ov.ExitCode, quiet)
 	for _, p := range ov.Projects {
 		for _, w := range unlockedWarnings(p.Report.Project.Inputs, p.Report.Components, "") {
-			fmt.Fprintf(os.Stderr, "warning: %s: %s\n", p.Path, w)
+			fmt.Fprintf(stderr, "warning: %s: %s\n", p.Path, w)
 		}
 	}
 	return ov.ExitCode
@@ -157,7 +157,7 @@ func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.
 
 // scanFailed reports a scan that gave no result and returns its exit code.
 func scanFailed(err error) int {
-	fmt.Fprintln(os.Stderr, "error:", err)
+	fmt.Fprintln(stderr, "error:", err)
 	var sc core.SelfCheckError
 	if errors.As(err, &sc) {
 		return exitSelfCheck
@@ -194,7 +194,7 @@ func printSummary(text, out string, code int, quiet bool) {
 		if err := appendFile(p, text); err != nil {
 			// the reports are written and the decision stands; only the job
 			// summary of GitHub Actions is missing
-			fmt.Fprintln(os.Stderr, "warning: GITHUB_STEP_SUMMARY:", err)
+			fmt.Fprintln(stderr, "warning: GITHUB_STEP_SUMMARY:", err)
 		}
 	}
 	if !quiet {

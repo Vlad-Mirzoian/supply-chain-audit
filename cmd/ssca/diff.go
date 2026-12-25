@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -35,7 +34,7 @@ func cmdDiff(args []string) int {
 		return exitUsage
 	}
 	if fs.NArg() != 2 {
-		fmt.Fprintln(os.Stderr, "usage: ssca diff [--mode M] [--json] [--offline] [--now T] baseline.json compared.json")
+		fmt.Fprintln(stderr, "usage: ssca diff [--mode M] [--json] [--offline] [--now T] baseline.json compared.json")
 		return exitUsage
 	}
 	switch sbom.Mode(*mode) {
@@ -47,22 +46,22 @@ func cmdDiff(args []string) int {
 		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 		for _, f := range []string{"now", "offline", "cache"} {
 			if set[f] {
-				fmt.Fprintf(os.Stderr, "error: --%s applies only to --mode release-vs-release, which reads the release history of added packages\n", f)
+				fmt.Fprintf(stderr, "error: --%s applies only to --mode release-vs-release, which reads the release history of added packages\n", f)
 				return exitUsage
 			}
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "error: unknown mode %q (declared-vs-observed, release-vs-release or vendor-vs-generated)\n", *mode)
+		fmt.Fprintf(stderr, "error: unknown mode %q (declared-vs-observed, release-vs-release or vendor-vs-generated)\n", *mode)
 		return exitUsage
 	}
 	a, err := sbom.Read(fs.Arg(0))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return exitUsage
 	}
 	b, err := sbom.Read(fs.Arg(1))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return exitUsage
 	}
 	ages := &packageAges{g: g, ref: diffTime(now, b)}

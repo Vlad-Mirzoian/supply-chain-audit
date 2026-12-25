@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -32,11 +31,11 @@ func cmdTyposquat(args []string) int {
 		return code
 	}
 	if *top < 0 {
-		fmt.Fprintln(os.Stderr, "error: --top must not be negative")
+		fmt.Fprintln(stderr, "error: --top must not be negative")
 		return exitUsage
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: ssca typosquat [--ecosystem npm|pypi] [--top N] [--names-only] [--offline] NAME...")
+		fmt.Fprintln(stderr, "usage: ssca typosquat [--ecosystem npm|pypi] [--top N] [--names-only] [--offline] NAME...")
 		return exitUsage
 	}
 	// Maven has no corpus of popular names: an empty corpus would report
@@ -44,15 +43,15 @@ func cmdTyposquat(args []string) int {
 	switch *eco {
 	case "npm", "pypi":
 	case "maven":
-		fmt.Fprintln(os.Stderr, "error: no corpus of popular Maven names: typosquat checks npm or pypi names")
+		fmt.Fprintln(stderr, "error: no corpus of popular Maven names: typosquat checks npm or pypi names")
 		return exitUsage
 	default:
-		fmt.Fprintf(os.Stderr, "error: unknown ecosystem %q (npm or pypi)\n", *eco)
+		fmt.Fprintf(stderr, "error: unknown ecosystem %q (npm or pypi)\n", *eco)
 		return exitUsage
 	}
 	for _, n := range fs.Args() {
 		if strings.TrimSpace(n) == "" {
-			fmt.Fprintln(os.Stderr, "error: empty package name")
+			fmt.Fprintln(stderr, "error: empty package name")
 			return exitUsage
 		}
 	}
@@ -65,14 +64,14 @@ func cmdTyposquat(args []string) int {
 		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 		for _, f := range []string{"offline", "cache", "now"} {
 			if set[f] {
-				fmt.Fprintf(os.Stderr, "error: --%s does not apply to --names-only, which reads no registry data\n", f)
+				fmt.Fprintf(stderr, "error: --%s does not apply to --names-only, which reads no registry data\n", f)
 				return exitUsage
 			}
 		}
 	}
 	corpus, src, err := data.Corpus(*eco, *top)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return exitUsage
 	}
 	ix := risk.NewIndex(*eco, corpus, nil)

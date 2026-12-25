@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -29,11 +28,11 @@ func cmdGraph(args []string) int {
 		return code
 	}
 	if *maxDepth < 0 {
-		fmt.Fprintln(os.Stderr, "error: --depth must not be negative")
+		fmt.Fprintln(stderr, "error: --depth must not be negative")
 		return exitUsage
 	}
 	if *asJSON && (*asTree || *maxDepth > 0) {
-		fmt.Fprintln(os.Stderr, "error: --tree and --depth apply to the text output, not to --json")
+		fmt.Fprintln(stderr, "error: --tree and --depth apply to the text output, not to --json")
 		return exitUsage
 	}
 	if *maxDepth > 0 {
@@ -51,7 +50,7 @@ func cmdGraph(args []string) int {
 		return exitSelfCheck
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return buildExit(err)
 	}
 	comps := gr.Components()
@@ -79,7 +78,7 @@ func cmdGraph(args []string) int {
 		// the JSON has no field for it: the warning goes to stderr, as
 		// in scan
 		for _, w := range unlockedWarnings(gr.Inputs, comps, "") {
-			fmt.Fprintln(os.Stderr, "warning:", w)
+			fmt.Fprintln(stderr, "warning:", w)
 		}
 		return graphExit(gr)
 	}

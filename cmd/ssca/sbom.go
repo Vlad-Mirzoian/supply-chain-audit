@@ -32,7 +32,7 @@ func cmdSBOM(args []string) int {
 		return code
 	}
 	if msg := sbomFlagError(fs, *validate, *minScore); msg != "" {
-		fmt.Fprintln(os.Stderr, "error:", msg)
+		fmt.Fprintln(stderr, "error:", msg)
 		return exitUsage
 	}
 	if *validate != "" {
@@ -59,12 +59,12 @@ func cmdSBOM(args []string) int {
 		return exitSelfCheck
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return buildExit(err)
 	}
 	doc := sbom.FromGraph(gr, Version, nowOr(now))
 	if err := writeSBOMs(doc, *out); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return exitIncomplete
 	}
 	// the SBOMs are written also for an incomplete graph (they record it),
@@ -123,7 +123,7 @@ func sbomFlagError(fs *flag.FlagSet, validate string, minScore float64) string {
 func validateSBOM(path string, minScore float64, asJSON bool) int {
 	d, err := sbom.Read(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return exitUsage
 	}
 	c := d.Assess()
