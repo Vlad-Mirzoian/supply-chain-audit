@@ -300,6 +300,13 @@ fuzzed with, for example:
 
     go test -run '^$' -fuzz '^FuzzYarnV1$' -fuzztime 60s ./internal/eco/npm
 
+## Reporting problems
+
+A false alarm, a missed problem or a project that `ssca` cannot read is worth a
+report: [open an issue](https://github.com/Vlad-Mirzoian/supply-chain-audit/issues/new/choose).
+A public repository or a small lockfile that shows the problem is the most
+useful part of it.
+
 ## Security
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).

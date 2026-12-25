@@ -1,0 +1,56 @@
+name: Wrong result
+description: A false alarm, a missed problem or a verdict that you do not agree with
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Lockfiles and reports can contain names of internal packages and addresses of private registries: remove them first.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong?
+      options:
+        - A false alarm
+        - A missed problem
+        - The verdict or the risk score is wrong
+        - The dependency graph has a wrong, missing or extra package
+        - A lockfile or project was not found or not read
+        - Something else in the result
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did ssca report, and what did you expect?
+      description: The line of the report is enough, with the package and its version. If you know why it is wrong, a link helps.
+    validations:
+      required: true
+  - type: textarea
+    id: project
+    attributes:
+      label: How can it be repeated?
+      description: A link to a public repository and commit, or the smallest manifest or lockfile that shows it.
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: ssca scan --recursive .
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `ssca version`, or the version of the GitHub action
+      placeholder: ssca 1.5.1
+    validations:
+      required: true
+  - type: textarea
+    id: policy
+    attributes:
+      label: Policy
+      description: Only if the project has a `.ssca/policy.yaml` or you used `--policy`
+      render: yaml

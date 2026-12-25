@@ -1,0 +1,42 @@
+name: Error or crash
+description: ssca stops with an error, crashes, hangs or cannot be installed
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove names of internal packages, addresses of private registries and access tokens from the output first.
+  - type: textarea
+    id: output
+    attributes:
+      label: Command and complete output
+      description: If it hangs, say how long you waited.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: project
+    attributes:
+      label: How can it be repeated?
+      description: A link to a public repository and commit, or the smallest manifest or lockfile that shows it. Leave it empty if the installation fails.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `ssca version`, or the version of the GitHub action
+      placeholder: ssca 1.5.1
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Where does it run?
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - GitHub Actions
+        - GitLab CI
+        - Other
+    validations:
+      required: true
