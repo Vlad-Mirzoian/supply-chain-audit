@@ -42,7 +42,7 @@
    "ecosystem": "npm",
    "name": "o",
    "version": "1.0.0",
-   "scope": "optional",
+   "scope": "runtime",
    "direct": true,
    "depth": 1,
    "integrity": [
@@ -131,7 +131,7 @@
   {
    "from": "pkg:npm/app@1.0.0",
    "to": "pkg:npm/o@1.0.0",
-   "scope": "optional"
+   "scope": "runtime"
   },
   {
    "from": "pkg:npm/app@1.0.0",
@@ -168,7 +168,9 @@
  "inputs": [
   "pnpm-lock.yaml"
  ],
- "notes": null,
+ "notes": [
+  "pnpm-lock.yaml: 1 packages of pnpm itself (packageManager, configDependencies) are not analysed: pnpm-helper@1.0.0"
+ ],
  "repositories": null,
  "root": {
   "purl": "pkg:npm/app@1.0.0",

@@ -112,6 +112,16 @@ func TestPyPIRegistryFields(t *testing.T) {
 	if m.Repository != "github.com/o/x" || len(m.InstallScripts) != 1 || len(m.PrevInstallScripts) != 0 {
 		t.Errorf("repository %q, install scripts %v, before %v", m.Repository, m.InstallScripts, m.PrevInstallScripts)
 	}
+	// neither release has an attestation
+	serve(t, map[string]string{
+		"/dd/systems/pypi/packages/y": `{"versions":[{"versionKey":{"version":"1.0"},"publishedAt":"2026-01-01T00:00:00Z"},{"versionKey":{"version":"1.1"}}]}`,
+		"/simple/y/":                  `{"name":"y","files":[` + file("y-1.0-py3-none-any.whl", "01-01", "null") + "," + file("y-1.1.tar.gz", "02-01", "null") + `]}`,
+		"/pypi/y/1.0/json":            `{"info":{"name":"y","version":"1.0"}}`,
+		"/pypi/y/1.1/json":            `{"info":{"name":"y","version":"1.1"}}`,
+	})
+	if m := NewCollector(netx.New("", false), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)).collectOne(context.Background(), model.NewComponent(model.PyPI, "", "y", "1.1")); m.PreviousVersion != "1.0" || m.PrevHasProvenance {
+		t.Errorf("without attestations: previous version %q, before %v", m.PreviousVersion, m.PrevHasProvenance)
+	}
 	// of several links every run takes the same one, a link to the code before
 	// the homepage (it was a random one)
 	vi := &pypi.VersionInfo{}

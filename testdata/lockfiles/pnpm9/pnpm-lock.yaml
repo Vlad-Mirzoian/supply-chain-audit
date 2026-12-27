@@ -72,6 +72,9 @@ packages:
   changed@1.0.0:
     resolution: {integrity: sha512-HHH=}
 
+  dir@file:../dir:
+    resolution: {directory: ../dir, type: directory}
+
   git@https://codeload.github.com/x/git/tar.gz/abc:
     resolution: {tarball: https://codeload.github.com/x/git/tar.gz/abc}
     version: 6.0.0
@@ -104,6 +107,10 @@ snapshots:
       noopt2: 1.0.0
 
   changed@1.0.0: {}
+
+  dir@file:../dir:
+    dependencies:
+      o: 1.0.0
 
   git@https://codeload.github.com/x/git/tar.gz/abc:
     dependencies:

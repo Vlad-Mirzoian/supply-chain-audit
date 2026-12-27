@@ -37,12 +37,14 @@
    "to": "pkg:pypi/jinja2@3.0.1"
   }
  ],
- "incomplete": null,
+ "incomplete": [
+  "poetry.lock: 1 entry that no dependency leads to is not analysed: orphan 1.0 (writing the lockfile again removes entries that are not used any more)"
+ ],
  "inputs": [
   "poetry.lock"
  ],
  "notes": [
-  "2 lockfile entries are not reachable from the selected dependency groups"
+  "1 lockfile entries are not reachable from the selected dependency groups"
  ],
  "repositories": null,
  "root": {

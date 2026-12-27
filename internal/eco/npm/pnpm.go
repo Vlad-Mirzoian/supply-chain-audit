@@ -170,9 +170,9 @@ func (v pnpmKeys) key(name, ver string) string {
 		return ""
 	case strings.HasPrefix(ver, "file:") && v.major >= 9:
 		return name + "@" + ver
-	case strings.HasPrefix(ver, "file:"):
-		return ver
-	case strings.HasPrefix(ver, "/"): // already a key (alias in version 5 and 6)
+	case v.major < 9 && (strings.HasPrefix(ver, "file:") || strings.Contains(stripPeers(ver), "/")):
+		// already a key in version 5 and 6: file:, an alias (/real/1.0.0), git
+		// (github.com/x/y/abc) or an address (@host/x.tgz)
 		return ver
 	case v.major >= 9 && strings.LastIndex(stripPeers(ver), "@") > 0: // alias "real@1.0.0"
 		return ver

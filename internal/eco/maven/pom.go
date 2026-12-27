@@ -4,6 +4,7 @@
 package maven
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/xml"
@@ -681,31 +682,41 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	for i := range e.Deps {
 		interpDep(&e.Deps[i], e.Props)
 	}
-	// what the POM and its parents declare wins over every imported BOM,
-	// wherever the import stands; of several BOMs the earlier one wins
+	e.Managed = r.withBOMs(ctx, e)
+	e.manageDeps()
+	return e
+}
+
+// withBOMs returns the managed dependencies with those of the imported BOMs.
+// What the POM and its parents declare wins over every BOM, wherever the import
+// stands; of several BOMs the earlier one wins.
+func (r *Repo) withBOMs(ctx context.Context, e *Effective) []pomDep {
 	var own, imported []pomDep
 	for _, m := range e.Managed {
-		if m.Scope == "import" && (m.Type == "pom") {
-			e.snapshots = e.snapshots || Floating(m.Version) && !r.isLocal(m)
-			be, err := r.model(ctx, m.GroupID, m.ArtifactID, m.Version, e.project)
-			if err != nil {
-				e.problem("BOM "+m.GroupID+":"+m.ArtifactID, err)
-				continue
-			}
-			e.snapshots = e.snapshots || be.snapshots
-			// what is missing in the BOM is missing here as well
-			for _, p := range be.Problems {
-				e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)
-			}
-			e.open = append(e.open, be.open...)
-			e.missing = append(e.missing, be.missing...)
-			imported = append(imported, be.Managed...)
+		if m.Scope != "import" || m.Type != "pom" {
+			own = append(own, m)
 			continue
 		}
-		own = append(own, m)
+		e.snapshots = e.snapshots || Floating(m.Version) && !r.isLocal(m)
+		be, err := r.model(ctx, m.GroupID, m.ArtifactID, m.Version, e.project)
+		if err != nil {
+			e.problem("BOM "+m.GroupID+":"+m.ArtifactID, err)
+			continue
+		}
+		e.snapshots = e.snapshots || be.snapshots
+		// what is missing in the BOM is missing here as well
+		for _, p := range be.Problems {
+			e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)
+		}
+		e.open = append(e.open, be.open...)
+		e.missing = append(e.missing, be.missing...)
+		imported = append(imported, be.Managed...)
 	}
-	e.Managed = mergeDeps(own, imported)
-	// apply dependencyManagement to direct dependencies
+	return mergeDeps(own, imported)
+}
+
+// manageDeps applies dependencyManagement to the direct dependencies.
+func (e *Effective) manageDeps() {
 	idx := map[string]pomDep{}
 	for _, m := range e.Managed {
 		if _, ok := idx[m.key()]; !ok {
@@ -714,19 +725,16 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	}
 	for i := range e.Deps {
 		d := &e.Deps[i]
-		if m, ok := idx[d.key()]; ok {
-			if d.Version == "" {
-				d.Version = m.Version
-			}
-			if d.Scope == "" {
-				d.Scope = m.Scope
-			}
-			if len(d.Exclusions) == 0 {
-				d.Exclusions = m.Exclusions
-			}
+		m, ok := idx[d.key()]
+		if !ok {
+			continue
+		}
+		d.Version = cmp.Or(d.Version, m.Version)
+		d.Scope = cmp.Or(d.Scope, m.Scope)
+		if len(d.Exclusions) == 0 {
+			d.Exclusions = m.Exclusions
 		}
 	}
-	return e
 }
 
 // mergeDeps returns child entries followed by inherited entries whose key is
