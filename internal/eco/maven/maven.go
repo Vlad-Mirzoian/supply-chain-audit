@@ -121,9 +121,9 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 	}
 	p := &loader{dir: dir, repo: NewRepo(opt.Net), reactor: map[string]bool{}, read: map[string]bool{}}
 	p.repo.root = boundary.Root(dir)
-	if p.repo.options, err = readOptions(p.repo.root, dir); err != nil {
-		p.unread = append(p.unread, err.Error()+"; the profiles and properties that it sets are not known")
-	}
+	var skipped []string
+	p.repo.options, skipped = readOptions(p.repo.root, dir)
+	p.unread = append(p.unread, skipped...)
 	p.collect(rootPOM, filepath.Join(dir, "pom.xml"))
 	if err := p.buildModels(ctx); err != nil {
 		return nil, err
@@ -283,16 +283,18 @@ func listSome(names []string) string {
 }
 
 // dropSnapshotRepositories removes the repositories that serve only SNAPSHOT
-// versions if the project can get none from them: Maven does not ask them for
+// versions if the project is known to use none: Maven does not ask them for
 // anything else.
 func (p *loader) dropSnapshotRepositories() {
-	deps, plugins := false, slices.ContainsFunc(p.modules, func(m *module) bool { return m.eff.snapshotPlugins })
-	for id, c := range p.merged.Nodes {
-		deps = deps || id != p.merged.Root && (isSnapshot(c.Version) || Floating(c.Declared))
+	if len(p.merged.Incomplete) > 0 || slices.ContainsFunc(p.modules, func(m *module) bool { return m.eff.snapshots }) {
+		return
 	}
-	p.merged.Repositories = slices.DeleteFunc(p.merged.Repositories, func(r model.Repository) bool {
-		return r.SnapshotsOnly && (r.Plugin && !plugins || !r.Plugin && !deps)
-	})
+	for id, c := range p.merged.Nodes {
+		if id != p.merged.Root && (isSnapshot(c.Version) || Floating(c.Declared)) {
+			return
+		}
+	}
+	p.merged.Repositories = slices.DeleteFunc(p.merged.Repositories, func(r model.Repository) bool { return r.SnapshotsOnly })
 }
 
 func isSnapshot(version string) bool { return strings.HasSuffix(strings.ToUpper(version), "-SNAPSHOT") }

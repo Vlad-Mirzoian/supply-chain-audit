@@ -81,10 +81,11 @@ func TestMavenConfig(t *testing.T) {
 		"-Pa -Dx=1 -Dy -B\n":                {on: []string{"a"}, props: map[string]string{"x": "1", "y": "true"}},
 		"-P -a\n--define\nx=a b\n-Dz = 1\n": {off: []string{"a"}, props: map[string]string{"x": "a b", "z": " 1"}},
 		"-P a -Dx=1\n":                      {on: []string{"a"}, props: map[string]string{"x": "1"}},
-		"-pl\nx\n--projects=y\n-P":          {},
+		"-s .mvn/settings.xml\n-gs=a.xml\n--settings\nb.xml\n-f c.xml\n-fae\n--fail-fast": {files: []string{".mvn/settings.xml", "a.xml", "b.xml", "c.xml"}},
+		"-pl\nx\n--projects=y\n-P": {},
 	} {
-		got := parseOptions(text)
-		if !slices.Equal(got.on, want.on) || !slices.Equal(got.off, want.off) || len(got.props) != len(want.props) {
+		got := parseOptions(text, "true")
+		if !slices.Equal(got.on, want.on) || !slices.Equal(got.off, want.off) || len(got.props) != len(want.props) || !slices.Equal(got.files, want.files) {
 			t.Errorf("%q: %+v, want %+v", text, got, want)
 		}
 		for k, v := range want.props {
@@ -105,14 +106,28 @@ func TestMavenConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(top, "repo")
-	if o, err := readOptions(root, dir); err != nil || len(o.on) != 0 {
-		t.Errorf("without a file: %+v, %v", o, err)
+	if o, skipped := readOptions(root, dir); len(skipped) != 0 || len(o.on) != 0 {
+		t.Errorf("without a file: %+v, %q", o, skipped)
 	}
 	if err := os.WriteFile(config, []byte("-Pok"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := readOptions(root, dir); err != nil || !slices.Equal(o.on, []string{"ok"}) {
-		t.Errorf("of the folder above: %+v, %v", o, err)
+	if o, skipped := readOptions(root, dir); len(skipped) != 0 || !slices.Equal(o.on, []string{"ok"}) {
+		t.Errorf("of the folder above: %+v, %q", o, skipped)
+	}
+	for _, c := range []struct {
+		settings string
+		want     int
+	}{{"<settings><servers/></settings>", 0}, {"<settings><mirrors><mirror><url>x</url></mirror></mirrors></settings>", 1}, {"", 1}} {
+		if err := os.WriteFile(filepath.Join(root, ".mvn", "s.xml"), []byte(c.settings), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(config, []byte("-s\n.mvn/s.xml\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, skipped := readOptions(root, dir); len(skipped) != c.want {
+			t.Errorf("settings %q: %q", c.settings, skipped)
+		}
 	}
 	if err := os.Remove(config); err != nil {
 		t.Fatal(err)
@@ -120,8 +135,8 @@ func TestMavenConfig(t *testing.T) {
 	if err := os.Symlink(outside, config); err != nil {
 		t.Skip("no symbolic links:", err)
 	}
-	if o, err := readOptions(root, dir); err == nil {
-		t.Errorf("a link to the outside was read: %+v", o)
+	if o, skipped := readOptions(root, dir); len(skipped) != 1 || len(o.on) != 0 {
+		t.Errorf("a link to the outside was read: %+v, %q", o, skipped)
 	}
 }
 
@@ -212,6 +227,7 @@ func TestProfilesOfProject(t *testing.T) {
 		{"-P", map[string]string{"pom.xml": xmlPOM("app", profiles(xmlProfile("p", ci, b), xmlProfile("d", byDefault, a1))), ".mvn/maven.config": "-Pp"}, "b@1", `not analysed: "d"`, ""},
 		{"-P !", map[string]string{"pom.xml": xmlPOM("app", a1+profiles(xmlProfile("p", ci, b))), ".mvn/maven.config": "-P!p"}, "a@1", "", ""},
 		{"-D", map[string]string{"pom.xml": xmlPOM("app", "<properties><v>1</v></properties>"+deps(xmlDep("a", "${v}"))), ".mvn/maven.config": "-Dv=2"}, "a@2", "", ""},
+		{"-D of Java", map[string]string{"pom.xml": xmlPOM("app", "<properties><v>1</v></properties>"+deps(xmlDep("a", "${v}"))+profiles(xmlProfile("p", x, b))), ".mvn/jvm.config": "-Xmx1g -Dv=2 -Dx=1"}, "a@1 b@1", "", ""},
 		{"-D for a BOM", map[string]string{"pom.xml": xmlPOM("app", managed(strings.Replace(xmlDep("bom", "1"), "</version>", "</version><type>pom</type><scope>import</scope>", 1))+noVersion), ".mvn/maven.config": "-Dv=2"}, "a@2", "", ""},
 		{"managed version", map[string]string{"pom.xml": xmlPOM("app", managed(xmlDep("a", "1"))+noVersion+profiles(xmlProfile("p", notX, managed(xmlDep("a", "2")))))}, "a@2", "", ""},
 		{"dependency", map[string]string{"pom.xml": xmlPOM("app", a1+profiles(xmlProfile("p", notX, a2)))}, "a@2", "", ""},
@@ -246,16 +262,26 @@ func TestSnapshotRepositories(t *testing.T) {
 		"<repository><url>https://snap.example/</url><releases><enabled>false</enabled></releases></repository></repositories>" +
 		"<pluginRepositories><pluginRepository><url>https://plug.example/</url><releases><enabled>${off}</enabled></releases></pluginRepository></pluginRepositories>" +
 		"<properties><off>false</off></properties>"
-	repo := map[string]string{"g:a:1": xmlPOM("a", ""), "g:a:2-SNAPSHOT": strings.Replace(xmlPOM("a", ""), "<version>1", "<version>2-SNAPSHOT", 1)}
+	const bom = "<dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>bom</artifactId><version>1-SNAPSHOT</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>"
+	repo := map[string]string{"g:bom:1-SNAPSHOT": xmlPOM("bom", ""), "g:top:1": xmlPOM("top", "<packaging>pom</packaging>"+repos), "g:a:1": xmlPOM("a", ""), "g:a:2-SNAPSHOT": strings.Replace(xmlPOM("a", ""), "<version>1", "<version>2-SNAPSHOT", 1)}
 	plugin := func(v string) string {
 		return "<build><plugins><plugin><artifactId>p</artifactId><version>" + v + "</version></plugin></plugins></build>"
 	}
+	const all = "https://all.example/ https://snap.example/ https://plug.example/"
 	for _, c := range []struct{ body, want string }{
 		{"<dependencies>" + xmlDep("a", "1") + "</dependencies>" + plugin("1"), "https://all.example/"},
-		{"<dependencies>" + xmlDep("a", "2-SNAPSHOT") + "</dependencies>", "https://all.example/ https://snap.example/"},
-		{"<dependencies>" + xmlDep("a", "1") + "</dependencies>" + plugin("2-SNAPSHOT"), "https://all.example/ https://plug.example/"},
+		{"<dependencies>" + xmlDep("a", "2-SNAPSHOT") + "</dependencies>", all},
+		{"<dependencies>" + xmlDep("a", "1") + "</dependencies>" + plugin("2-SNAPSHOT"), all},
+		{"<dependencies>" + xmlDep("a", "1") + "</dependencies>" + plugin("1</version><dependencies>"+xmlDep("x", "2-SNAPSHOT")+"</dependencies><version>1"), all},
+		{bom, all},
+		{"<profiles>" + xmlProfile("p", "<property><name>env.CI</name></property>", "<dependencies>"+xmlDep("a", "1")+"</dependencies>") + "</profiles>", all},
+		{"<name>child</name>", "https://all.example/ https://plug.example/"},
 	} {
-		g := loadPOMs(t, map[string]string{"pom.xml": xmlPOM("app", repos+c.body)}, repo)
+		body := repos + c.body
+		if strings.Contains(body, "<name>child") { // a property of the module replaces the one of its parent
+			body = "<parent><groupId>g</groupId><artifactId>top</artifactId><version>1</version></parent><properties><off>true</off></properties>"
+		}
+		g := loadPOMs(t, map[string]string{"pom.xml": xmlPOM("app", body)}, repo)
 		var got []string
 		for _, r := range g.Repositories {
 			got = append(got, r.URL)

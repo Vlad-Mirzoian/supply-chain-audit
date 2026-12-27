@@ -3,7 +3,9 @@
 package maven
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -77,37 +79,76 @@ func when(b bool) answer {
 
 func (a answer) not() answer { return yes - a }
 
-// options are the profiles (-P) and properties (-D) of .mvn/maven.config.
+// options are the profiles (-P) and properties (-D) of .mvn/maven.config, and the
+// properties of .mvn/jvm.config, which do not replace those of a POM.
 type options struct {
 	on, off []string
 	props   map[string]string
+	jvm     map[string]string
+	files   []string // settings and POMs that the options name (-s, -gs, -f)
 }
 
-// readOptions reads the .mvn/maven.config that a build in dir uses: that of the
-// nearest folder with .mvn, dir itself or one above it in the repository.
-func readOptions(root, dir string) (options, error) {
-	for d := dir; ; d = filepath.Dir(d) {
+// readOptions reads the options of a build in dir: those in the nearest folder
+// .mvn, in dir itself or above it in the repository. skipped says what is not
+// known because a file cannot be read or has settings that ssca does not follow.
+func readOptions(root, dir string) (o options, skipped []string) {
+	d := dir
+	for {
 		if st, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && st.IsDir() {
-			file := filepath.Join(d, ".mvn", "maven.config")
-			if _, err := os.Lstat(file); err != nil {
-				return options{}, nil
-			}
-			if err := boundary.Check(root, file); err != nil {
-				return options{}, fmt.Errorf(".mvn/maven.config: %w", err)
-			}
-			b, err := os.ReadFile(file)
-			if err != nil {
-				return options{}, fmt.Errorf(".mvn/maven.config cannot be read")
-			}
-			return parseOptions(string(b)), nil
+			break
 		}
-		if boundary.Check(root, filepath.Dir(d)) != nil || d == filepath.Dir(d) {
+		up := filepath.Dir(d)
+		if up == d || boundary.Check(root, up) != nil {
 			return options{}, nil
 		}
+		d = up
 	}
+	read := func(name string) string {
+		text, err := readInside(root, filepath.Join(d, filepath.FromSlash(name)))
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s: %v; the profiles and properties that it sets are not known", name, err))
+		}
+		return text
+	}
+	jvm := read(".mvn/jvm.config")
+	o = parseOptions(read(".mvn/maven.config"), "true")
+	o.jvm = parseOptions(jvm, "").props
+	for _, f := range o.files {
+		file := f
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(d, file)
+		}
+		text, err := readInside(root, file)
+		if err == nil && text != "" && !settingsMatter.MatchString(text) {
+			continue
+		}
+		skipped = append(skipped, fmt.Sprintf(".mvn/maven.config uses %s for every build, which ssca does not follow: its profiles, mirrors or modules are not known", f))
+	}
+	return o, skipped
 }
 
-func parseOptions(text string) options {
+// settingsMatter matches the parts of settings.xml, and the beginning of a POM,
+// that change what a build installs.
+var settingsMatter = regexp.MustCompile(`<(mirror|profile|activeProfile|project)[\s>]`)
+
+// readInside reads a file of the repository, "" if there is none.
+func readInside(root, file string) (string, error) {
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err := boundary.Check(root, file); err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", errors.New("it cannot be read")
+	}
+	return string(b), nil
+}
+
+// parseOptions reads a file with options; plain is the value of a property
+// without one (-Dx).
+func parseOptions(text, plain string) options {
 	// Maven 3.9 takes every line for one argument, earlier releases split the
 	// lines at white space
 	var args []string
@@ -123,7 +164,8 @@ func parseOptions(text string) options {
 				continue
 			}
 			args = append(args, f)
-			value = slices.Contains([]string{"-P", "-D", "--activate-profiles", "--define"}, f)
+			opt, v := cutOption(f)
+			value = opt != 0 && v == ""
 		}
 	}
 	o := options{props: map[string]string{}}
@@ -147,28 +189,28 @@ func parseOptions(text string) options {
 		case 'D':
 			name, val, ok := strings.Cut(v, "=")
 			if !ok {
-				val = "true"
+				val = plain
 			}
 			o.props[strings.TrimSpace(name)] = val
+		case 's', 'f':
+			o.files = append(o.files, v)
 		}
 	}
 	return o
 }
 
 // cutOption splits "-Pvalue", "-P value" and "--activate-profiles=value", and
-// the same with -D and --define. Other options are 0.
+// the same for -D, -s (also -gs) and -f. Other options are 0.
 func cutOption(arg string) (opt byte, value string) {
 	for _, o := range []struct {
 		short byte
-		long  string
-	}{{'P', "--activate-profiles"}, {'D', "--define"}} {
-		rest, ok := strings.CutPrefix(arg, "-"+string(o.short))
-		if !ok {
-			if rest, ok = strings.CutPrefix(arg, o.long); !ok || rest != "" && rest[0] != '=' && rest[0] != ' ' {
-				continue
-			}
+		name  string
+	}{{'P', "-P"}, {'D', "-D"}, {'P', "--activate-profiles"}, {'D', "--define"}, {'s', "-s"}, {'s', "--settings"}, {'s', "-gs"},
+		{'s', "--global-settings"}, {'s', "-ps"}, {'s', "--project-settings"}, {'f', "-f"}, {'f', "--file"}} {
+		rest, ok := strings.CutPrefix(arg, o.name)
+		if ok && (o.name == "-P" || o.name == "-D" || rest == "" || rest[0] == '=' || rest[0] == ' ') {
+			return o.short, strings.TrimSpace(strings.TrimPrefix(rest, "="))
 		}
-		return o.short, strings.TrimSpace(strings.TrimPrefix(rest, "="))
 	}
 	return 0, ""
 }
@@ -189,13 +231,18 @@ func (r *Repo) environment(p *POM, imported bool) *environment {
 	packaging := or(p.Packaging, "jar")
 	switch {
 	case p.dir != "":
-		env := &environment{project: true, options: r.options, dir: p.dir, root: r.root}
+		env := &environment{project: true, options: r.options, system: r.options.jvm, dir: p.dir, root: r.root}
 		env.props = with(r.options.props, "packaging", packaging)
 		return env
 	case imported:
-		return &environment{project: true, options: options{props: with(r.options.props, "packaging", packaging)}}
+		return &environment{project: true, options: options{props: with(r.options.props, "packaging", packaging)}, system: r.options.jvm}
 	}
-	return &environment{options: options{props: map[string]string{"packaging": packaging}}, system: r.options.props}
+	system := maps.Clone(r.options.jvm)
+	if system == nil {
+		system = map[string]string{}
+	}
+	maps.Copy(system, r.options.props)
+	return &environment{options: options{props: map[string]string{"packaging": packaging}}, system: system}
 }
 
 func with(m map[string]string, k, v string) map[string]string {

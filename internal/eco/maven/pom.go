@@ -105,9 +105,12 @@ type pomParts struct {
 	Modules            []string     `xml:"modules>module"`
 	Repositories       []repository `xml:"repositories>repository"`
 	PluginRepositories []repository `xml:"pluginRepositories>pluginRepository"`
-	PluginVersions     []string     `xml:"build>plugins>plugin>version"`
-	ManagedPlugins     []string     `xml:"build>pluginManagement>plugins>plugin>version"`
-	Extensions         []string     `xml:"build>extensions>extension>version"`
+	// versions of what the build itself uses
+	Plugins           []string `xml:"build>plugins>plugin>version"`
+	PluginDeps        []string `xml:"build>plugins>plugin>dependencies>dependency>version"`
+	ManagedPlugins    []string `xml:"build>pluginManagement>plugins>plugin>version"`
+	ManagedPluginDeps []string `xml:"build>pluginManagement>plugins>plugin>dependencies>dependency>version"`
+	Extensions        []string `xml:"build>extensions>extension>version"`
 }
 
 // POM is the subset of the Maven project model used by the suite.
@@ -163,7 +166,9 @@ type Effective struct {
 	project                      bool     // of the project itself, not of a dependency
 	choices                      []choice // the profiles of the POM and its parents that the report has to name
 	open, assumed, inactive      []choice // those that change the dependencies, by kind
-	snapshotPlugins              bool     // a build plugin or extension has a SNAPSHOT version
+	releases                     []string // of each of RepoDecls: "false" if it has none
+	buildVersions                []string // of the plugins with their dependencies and of the extensions
+	snapshots                    bool     // a parent POM or BOM of a repository, a plugin or an extension has a SNAPSHOT version
 }
 
 // problem records a parent POM or BOM that could not be read.
@@ -464,6 +469,12 @@ func (r *Repo) addLocal(ctx context.Context, p *POM) error {
 	return nil
 }
 
+func (r *Repo) isLocal(d pomDep) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.local[gav(d.GroupID, d.ArtifactID, d.Version)] != nil
+}
+
 func or(a, b string) string {
 	if strings.TrimSpace(a) != "" {
 		return strings.TrimSpace(a)
@@ -536,7 +547,8 @@ func (r *Repo) raw(ctx context.Context, env *environment, p *POM, depth int) (*E
 			e.GroupID, e.Version = pe.GroupID, pe.Version
 			e.Problems = append(e.Problems, pe.Problems...)
 			e.missing = append(e.missing, pe.missing...)
-			e.snapshotPlugins = pe.snapshotPlugins
+			e.releases, e.buildVersions = pe.releases, pe.buildVersions
+			e.snapshots = pe.snapshots || pp.dir == "" && isSnapshot(p.Parent.Version)
 			for _, c := range pe.choices {
 				c.own = false
 				e.choices = append(e.choices, c)
@@ -608,14 +620,14 @@ func (r *Repo) raw(ctx context.Context, env *environment, p *POM, depth int) (*E
 func (e *Effective) addRepositories(pt *pomParts, self string) {
 	for _, rp := range pt.Repositories {
 		e.Repos = append(e.Repos, strings.TrimSpace(rp.URL))
-		e.RepoDecls = append(e.RepoDecls, model.Repository{URL: strings.TrimSpace(rp.URL), DeclaredIn: self, SnapshotsOnly: interpolate(rp.Releases, e.Props) == "false"})
+		e.RepoDecls = append(e.RepoDecls, model.Repository{URL: strings.TrimSpace(rp.URL), DeclaredIn: self})
+		e.releases = append(e.releases, rp.Releases)
 	}
 	for _, rp := range pt.PluginRepositories {
-		e.RepoDecls = append(e.RepoDecls, model.Repository{URL: strings.TrimSpace(rp.URL), Plugin: true, DeclaredIn: self, SnapshotsOnly: interpolate(rp.Releases, e.Props) == "false"})
+		e.RepoDecls = append(e.RepoDecls, model.Repository{URL: strings.TrimSpace(rp.URL), Plugin: true, DeclaredIn: self})
+		e.releases = append(e.releases, rp.Releases)
 	}
-	for _, v := range slices.Concat(pt.PluginVersions, pt.ManagedPlugins, pt.Extensions) {
-		e.snapshotPlugins = e.snapshotPlugins || isSnapshot(interpolate(v, e.Props))
-	}
+	e.buildVersions = slices.Concat(e.buildVersions, pt.Plugins, pt.PluginDeps, pt.ManagedPlugins, pt.ManagedPluginDeps, pt.Extensions)
 }
 
 // lastWins keeps one of several declarations of a dependency in one POM (an
@@ -657,6 +669,10 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	for i := range e.RepoDecls {
 		e.RepoDecls[i].URL = interpolate(e.RepoDecls[i].URL, e.Props)
 		e.RepoDecls[i].DeclaredIn = interpolate(e.RepoDecls[i].DeclaredIn, e.Props)
+		e.RepoDecls[i].SnapshotsOnly = interpolate(e.releases[i], e.Props) == "false"
+	}
+	for _, v := range e.buildVersions {
+		e.snapshots = e.snapshots || isSnapshot(interpolate(v, e.Props))
 	}
 	for i := range e.Managed {
 		interpDep(&e.Managed[i], e.Props)
@@ -674,6 +690,7 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 				e.problem("BOM "+m.GroupID+":"+m.ArtifactID, err)
 				continue
 			}
+			e.snapshots = e.snapshots || be.snapshots || isSnapshot(m.Version) && !r.isLocal(m)
 			// what is missing in the BOM is missing here as well
 			for _, p := range be.Problems {
 				e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)
