@@ -393,4 +393,8 @@ func TestUnreadDependencyFiles(t *testing.T) {
 	if len(g.Unread) > 0 || !strings.Contains(strings.Join(g.Notes, "\n"), "setup.py declares dependencies in code, which was not compared with requirements.txt") {
 		t.Errorf("setup.py: unread %v, notes %q", g.Unread, g.Notes)
 	}
+	g = loadOnline(t, map[string]string{"requirements.txt": "a==1\n", "Pipfile": "[packages\n"}, false)
+	if len(g.Unread) != 1 || g.Unread[0].File != "Pipfile" || !strings.Contains(g.Unread[0].Reason, "toml") {
+		t.Errorf("broken Pipfile: unread %v", g.Unread)
+	}
 }
