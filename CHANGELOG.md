@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-27
+
 This version reads projects more exactly. Rule for all formats: an entry of a lockfile is analysed or named. A project that passed before can now be
 `INCOMPLETE` or `FAIL`, because `ssca` sees packages that it did not see before.
 
@@ -267,7 +269,8 @@ A project that passed with 1.3.1 can end with `INCOMPLETE` (exit code 2) in this
 First public version: dependency graph, SBOMs, vulnerabilities, integrity and provenance, package risk, CI audit, policy and reports for
 npm, PyPI and Maven.
 
-[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.3...main
+[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.6.0...main
+[1.6.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.3...v1.6.0
 [1.5.3]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.0...v1.5.1
