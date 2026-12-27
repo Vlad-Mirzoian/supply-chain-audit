@@ -141,6 +141,8 @@ type Requirement struct {
 	Marker string
 	Hashes []string
 	URL    bool
+
+	elsewhere bool // the marker does not hold in the environment of the analysis
 }
 
 var reqRe = regexp.MustCompile(`^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*(\(?[^;@]*\)?)?\s*(@[^;]*)?\s*(;.*)?$`)
@@ -164,6 +166,8 @@ func ParseRequirement(s string) (Requirement, bool) {
 	if m[5] != "" {
 		r.Marker = strings.TrimSpace(m[5][1:])
 	}
+	// a ";" belongs to an address unless a space is before it
+	r.elsewhere = (!r.URL || strings.TrimRight(m[4], " \t") != m[4]) && !EvalMarker(r.Marker, nil)
 	return r, true
 }
 
@@ -183,7 +187,7 @@ func (p Plugin) Load(ctx context.Context, dir string, opt common.Options) (*mode
 	if err != nil {
 		return nil, err
 	}
-	g.Notes = append(g.Notes, pr.notes...)
+	g.Notes = append(append(g.Notes, pr.notes...), indexNotes(g)...)
 	g.Unread = pr.unread(g, opt.IncludeDev)
 	if pr.err != nil {
 		g.Incomplete = append(g.Incomplete, fmt.Sprintf("%v; what it declares is not known", pr.err))

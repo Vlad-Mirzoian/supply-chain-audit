@@ -85,8 +85,7 @@ func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, n
 		c.Integrity = append(c.Integrity, hashes...)
 	case !IsPyPIIndex(index):
 		// another package index (download.pytorch.org): its files differ
-		// from the PyPI files of the same version
-		g.Notes = append(g.Notes, fmt.Sprintf("%s: %s %s is installed from %s; its hashes are not compared with PyPI", input, name, version, index))
+		// from the PyPI files of the same version (indexNotes)
 		c.Sources = append(c.Sources, index)
 		if !fromPyPI {
 			c.Resolved = cmp.Or(c.Resolved, index)
@@ -100,6 +99,26 @@ func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, n
 		c.Integrity = append(c.Integrity, hashes...)
 	}
 	return c
+}
+
+// indexNotes names the packages of a lockfile that come from another index than
+// PyPI.
+func indexNotes(g *model.Graph) []string {
+	from := map[[2]string][]string{}
+	for _, c := range g.Components() {
+		for _, s := range c.Sources {
+			if s != pypiSimple {
+				k := [2]string{c.Source, s}
+				from[k] = append(from[k], c.Name+" "+c.Version)
+			}
+		}
+	}
+	var out []string
+	for k, names := range from {
+		out = append(out, fmt.Sprintf("%s: the hashes of packages from %s are not compared with PyPI: %s", k[0], k[1], common.List(names)))
+	}
+	slices.Sort(out)
+	return out
 }
 
 // pypiSimple is the address of PyPI in Component.Sources.

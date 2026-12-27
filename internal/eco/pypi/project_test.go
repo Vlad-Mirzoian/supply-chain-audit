@@ -157,6 +157,20 @@ func TestViaAnnotations(t *testing.T) {
 	}
 }
 
+// A requirement with an address counts only where its marker holds. A ";" without
+// a space before it is a part of the address.
+func TestDirectRequirementsForOtherSystems(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{"a": {"1.0": nil}})
+	const x, y = `x @ git+https://h.example/x ; sys_platform == 'android'`, `y @ https://h.example/y.whl;sys_platform=='android'`
+	for file, text := range map[string]string{
+		"requirements.txt": "a==1.0\n" + x + "\n" + y + "\n",
+		"pyproject.toml":   "[project]\nname = \"app\"\ndependencies = [\"a==1.0\", \"" + x + "\", \"" + y + "\", \"z; sys_platform == 'android'\"]\n[tool.uv.sources]\nz = {git = \"https://h.example/z\"}\n",
+	} {
+		g := loadOnline(t, map[string]string{file: text}, true)
+		checkGraph(t, g, "a==1.0 runtime "+file+" | app>a", file+": requirement not analysed: "+y)
+	}
+}
+
 // Development files that add nothing but a skipped line.
 func TestDevRequirementsWithoutPackages(t *testing.T) {
 	fakeIndex(t, map[string]map[string][]string{"a": {"1.0": nil}})
@@ -358,6 +372,7 @@ func TestUnreadDependencyFiles(t *testing.T) {
 		{"development files, all read", map[string]string{"requirements.txt": "a==1\n", "requirements-dev.txt": "-r extra-requirements.txt\n", "extra-requirements.txt": "c\n"}, true, ""},
 		{"development files, not wanted", map[string]string{"requirements.txt": "a==1\n", "requirements-dev.txt": "c\n", "requirements-ci.txt": "c\n"}, false, "requirements-ci.txt: 1 of the 1: c"},
 		{"pyproject.toml next to requirements.txt", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": own}, false, "pyproject.toml: 1 of the 2: b"},
+		{"an address for another system", map[string]string{"poetry.lock": lock, "pyproject.toml": "[project]\nname = \"app\"\ndependencies = [\"a\", \"c @ git+https://x.example/c ; sys_platform == 'win32'\"]\n"}, true, ""},
 		{"optional packages of Poetry", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": "[tool.poetry.dependencies]\na = \"^1\"\nb = {version = \"1\", optional = true}\n"}, false, ""},
 		{"pyproject.toml that reads it", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": "[project]\nname = \"app\"\ndynamic = [\"dependencies\"]\n[tool.setuptools.dynamic]\ndependencies = {file = \"requirements.txt\"}\n"}, false, ""},
 		{"Pipfile without a lockfile", map[string]string{"requirements.txt": "a==1\n", "Pipfile": "[packages]\na = \"*\"\nb = {version = \"==1\"}\nc = {git = \"https://x.example/c\"}\n"}, false, "Pipfile: 2 of the 3: b==1, c"},

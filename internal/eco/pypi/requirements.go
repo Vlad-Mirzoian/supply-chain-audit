@@ -196,6 +196,9 @@ func (r *reqReader) requirement(t string) {
 	line, _, _ := strings.Cut(strings.Join(keep, " "), " #")
 	name, _, _ := strings.Cut(line, ";")
 	q, ok := ParseRequirement(line)
+	if ok && q.URL && q.elsewhere {
+		return
+	}
 	if !ok || q.URL || strings.Contains(line, "://") || strings.ContainsAny(name, `/\`) || !validSpec(q.Spec) {
 		r.skipped = append(r.skipped, r.describe(line)) // VCS or URL requirement, local path, malformed line
 		return

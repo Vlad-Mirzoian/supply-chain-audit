@@ -224,6 +224,9 @@ func (pp *pyproject) deps() ([]reqLine, []string) {
 	var skipped []string
 	for _, d := range pp.Project.Dependencies {
 		r, ok := ParseRequirement(d)
+		if ok && r.elsewhere && (r.URL || pp.uvElsewhere(r.Name)) {
+			continue
+		}
 		if !ok || r.URL || !validSpec(r.Spec) {
 			skipped = append(skipped, d) // direct reference ("x @ git+https://...") or malformed
 			continue
