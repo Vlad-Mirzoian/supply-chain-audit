@@ -4,7 +4,8 @@
   "ssca-snapshot-2026-11-25.tar.gz": "cb643ef42ed3ca03407ab7aa86060342a6243a1548ab2ff968aa1ac5f25978e9",
   "ssca-snapshot-2026-11-25-maven.tar.gz": "91121d7aecca078368fec0d3f0dcf424fa1ace54362660ad3ffcd9c132001d4c",
   "ssca-snapshot-2026-11-25-prerelease.tar.gz": "a11ae210b82e85dbd258ebe452edc118d58f09149210520e8104c26117ef9a6d",
-  "ssca-snapshot-2026-11-25-bom.tar.gz": "31d66b635881cee9b98fab90b453168b4839cb7dfe2aac3f85f9546017a45baa"
+  "ssca-snapshot-2026-11-25-bom.tar.gz": "31d66b635881cee9b98fab90b453168b4839cb7dfe2aac3f85f9546017a45baa",
+  "ssca-snapshot-2026-11-25-entries.tar.gz": "5c261a37b06adf5827b743c18ba13b323156be65617960882adff0e4fef2d7aa"
  },
  "runs": [
   {
@@ -225,6 +226,13 @@
       "data_snapshot": "sha256:6423dd1ad95134c3f6a433537b67548f"
      },
      "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    },
+    {
+     "since": "1.6.0",
+     "expected": {
+      "incomplete": 1
+     },
+     "reason": "21 entries of yarn.lock belong to an example that the corpus does not contain; an entry that no dependency leads to makes the analysis incomplete"
     }
    ]
   },
@@ -323,7 +331,16 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:8afab82a3f2f9954c7aa8651f789e300"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.6.0",
+     "expected": {
+      "data_snapshot": "sha256:1198c82edd439a7fb48600ab454f760d"
+     },
+     "reason": "a final release is preferred to a prerelease, as in pip: the run no longer reads the record of defusedxml 0.8.0rc2, so only the ID of the data snapshot differs"
+    }
+   ]
   },
   {
    "run": "a/paperless-ngx",
@@ -454,7 +471,21 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:5901d91530c89379fbf0501d00f94e30"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.6.0",
+     "expected": {
+      "verdict": "FAIL",
+      "exit_code": 1,
+      "findings": 271,
+      "violations": [
+       "integrity-failure"
+      ]
+     },
+     "reason": "packages of uv.lock that come from a package index of the project are reported (SSCA-LOCKFILE-SOURCE); a policy of the project would name this index under registries"
+    }
+   ]
   },
   {
    "run": "a/sigstore-js",
@@ -570,6 +601,15 @@
       "data_snapshot": "sha256:5caf4dd711dcfa2f259283f2788dabef"
      },
      "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    },
+    {
+     "since": "1.6.0",
+     "supplement": "ssca-snapshot-2026-11-25-entries.tar.gz",
+     "expected": {
+      "components": 2855,
+      "data_snapshot": "sha256:0014d63d2280a81795080db639b9910e"
+     },
+     "reason": "yarn 4 installs every entry of its lockfile, so the entries that no dependency leads to are analysed as well; the run also reads the fourth supplement of the snapshot"
     }
    ]
   },
@@ -816,7 +856,16 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:84557a1f7ab7be759ebd8a3ef5e586ce"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.6.0",
+     "expected": {
+      "incomplete": 1
+     },
+     "reason": "21 entries of yarn.lock belong to an example that the corpus does not contain; an entry that no dependency leads to makes the analysis incomplete"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/mitmproxy",
@@ -915,7 +964,16 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:8afab82a3f2f9954c7aa8651f789e300"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.6.0",
+     "expected": {
+      "data_snapshot": "sha256:1198c82edd439a7fb48600ab454f760d"
+     },
+     "reason": "a final release is preferred to a prerelease, as in pip: the run no longer reads the record of defusedxml 0.8.0rc2, so only the ID of the data snapshot differs"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/paperless-ngx",
@@ -1041,7 +1099,21 @@
     "violations": [],
     "incomplete": 0,
     "data_snapshot": "sha256:19610de9692a65d130b06d21d4bffa4e"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.6.0",
+     "expected": {
+      "verdict": "FAIL",
+      "exit_code": 1,
+      "findings": 182,
+      "violations": [
+       "integrity-failure"
+      ]
+     },
+     "reason": "packages of uv.lock that come from a package index of the project are reported (SSCA-LOCKFILE-SOURCE); a policy of the project would name this index under registries"
+    }
+   ]
   },
   {
    "run": "a_runtime_only/sigstore-js",
@@ -1150,6 +1222,15 @@
       "data_snapshot": "sha256:2aa641b26e83fde883e110090418603c"
      },
      "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    },
+    {
+     "since": "1.6.0",
+     "supplement": "ssca-snapshot-2026-11-25-entries.tar.gz",
+     "expected": {
+      "components": 1755,
+      "data_snapshot": "sha256:6380b985696a7e8f64c5a20d42b1ffec"
+     },
+     "reason": "yarn 4 installs every entry of its lockfile, so the entries that no dependency leads to are analysed as well; the run also reads the fourth supplement of the snapshot"
     }
    ]
   },
@@ -1873,6 +1954,14 @@
       "data_snapshot": "sha256:6d6e2bccb421794eab1d21d039377829"
      },
      "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    },
+    {
+     "since": "1.6.0",
+     "supplement": "ssca-snapshot-2026-11-25-entries.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:8846797a9e9d2054e0c7e6eecc9310c6"
+     },
+     "reason": "a final release is preferred to a prerelease, as in pip (pyopengl, sympy, mpmath), so the run also reads the fourth supplement of the snapshot"
     }
    ]
   },
@@ -2214,6 +2303,15 @@
       "data_snapshot": "sha256:9e81405cbc94ae08269609e2f871ba60"
      },
      "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    },
+    {
+     "since": "1.6.0",
+     "supplement": "ssca-snapshot-2026-11-25-entries.tar.gz",
+     "expected": {
+      "components": 3412,
+      "data_snapshot": "sha256:65449516de7835b08b7c55dc20dfc9bf"
+     },
+     "reason": "yarn 4 installs every entry of its lockfile, so the entries that no dependency leads to are analysed as well; the run also reads the fourth supplement of the snapshot"
     }
    ]
   },
@@ -2289,6 +2387,14 @@
       "data_snapshot": "sha256:94cda465a7412de2dad14ea575f834d9"
      },
      "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    },
+    {
+     "since": "1.6.0",
+     "supplement": "ssca-snapshot-2026-11-25-entries.tar.gz",
+     "expected": {
+      "data_snapshot": "sha256:c4faf405fb48104d257b5eeb26790c96"
+     },
+     "reason": "a final release is preferred to a prerelease, as in pip (protobuf), so the run also reads the fourth supplement of the snapshot"
     }
    ]
   },
@@ -2451,6 +2557,15 @@
       "data_snapshot": "sha256:7d74c5dc0f6396a94b5684cf65061971"
      },
      "reason": "a prerelease is compared with the version before it of any kind, not with the last stable one, so the run also reads the second supplement of the snapshot and its data snapshot ID covers other responses"
+    },
+    {
+     "since": "1.6.0",
+     "supplement": "ssca-snapshot-2026-11-25-entries.tar.gz",
+     "expected": {
+      "components": 5602,
+      "data_snapshot": "sha256:00dd340ad4a23cb1232efb9015543327"
+     },
+     "reason": "yarn 4 installs every entry of its lockfile, so the entries that no dependency leads to are analysed as well; the run also reads the fourth supplement of the snapshot"
     }
    ]
   },
