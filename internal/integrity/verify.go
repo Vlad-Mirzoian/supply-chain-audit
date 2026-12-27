@@ -267,7 +267,7 @@ func (v *Verifier) checkOne(ctx context.Context, c *model.Component) ([]*model.F
 		var fs []*model.Finding
 		fs, res, h = v.pypiCheck(ctx, c)
 		out = append(out, fs...)
-		if res == nil && h.Status == HashUnavailable && v.Provenance && v.expects(c) {
+		if len(fs) == 0 && res == nil && h.Status == HashUnavailable && v.Provenance && v.expects(c) {
 			// the package index (which lists the attestations) could not be
 			// read, so it is unknown whether this release has provenance
 			res = &Result{Error: "package index: " + h.Error, Unavailable: true}
@@ -651,7 +651,7 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 	}
 	out, h, file := pypiHashes(c, sp)
 	out = append(foreign, out...)
-	if !v.Provenance {
+	if !v.Provenance || len(foreign) > 0 { // an attestation of PyPI says nothing about a file from elsewhere
 		return out, nil, h
 	}
 	if file == nil {

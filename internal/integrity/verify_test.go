@@ -323,6 +323,34 @@ func TestPyPILockfileSource(t *testing.T) {
 	}
 }
 
+// The attestation of a file on PyPI is no provenance for a file that the lockfile
+// takes from elsewhere, whether PyPI answers or not.
+func TestNoProvenanceForForeignFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := "http://" + r.Host + "/provenance"
+		json.NewEncoder(w).Encode(map[string]any{"name": "demo", "files": []any{map[string]any{"filename": "demo-1.0-py3-none-any.whl", "hashes": map[string]string{"sha256": "aa11"}, "provenance": u}}})
+	}))
+	defer srv.Close()
+	old := pypi.Index
+	pypi.Index = srv.URL
+	defer func() { pypi.Index = old }()
+	for _, offline := range []bool{false, true} {
+		for _, hashes := range [][]string{nil, {"sha256:aa11"}} {
+			v := &Verifier{Net: netx.New(t.TempDir(), offline), Trust: &Trust{CacheDir: t.TempDir(), Offline: true}, Provenance: true, Expect: map[string]string{"demo": "github.com/acme/demo"}}
+			c := model.NewComponent(model.PyPI, "", "demo", "1.0")
+			c.Downloads, c.Integrity = []string{"https://evil.example/demo-1.0-py3-none-any.whl"}, hashes
+			fs, res, _ := v.checkOne(context.Background(), c)
+			if len(fs) != 2 || fs[0].ID != "SSCA-LOCKFILE-SOURCE" || fs[1].ID != "SSCA-UNSIGNED" || res != nil {
+				t.Errorf("offline %v, hashes %v: %d findings, result %+v", offline, hashes, len(fs), res)
+			}
+			c.Downloads = nil // the same release from PyPI: its attestation is looked for
+			if _, res, _ = v.checkOne(context.Background(), c); res == nil {
+				t.Errorf("offline %v: no result for the file on PyPI", offline)
+			}
+		}
+	}
+}
+
 // A repository declared by a POM is a source of every dependency (Maven
 // searches it before Central): outside Central it is reported unless the
 // policy names it as a mirror or as the organisation's registry; plain HTTP
