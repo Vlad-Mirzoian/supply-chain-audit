@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -32,13 +33,13 @@ func (Plugin) Detect(dir string) []string {
 		return out
 	}
 	// an older project that has only the files of setuptools
-	p := openProject("", dir)
-	if _, _, ok := p.setupCfg(); ok {
-		out = append(out, "setup.cfg")
+	s := openProject("", dir).setupFiles()
+	for f, ok := range map[string]bool{"setup.cfg": s.cfg, "setup.py": s.py} {
+		if ok || slices.ContainsFunc(s.errs, func(e string) bool { return strings.HasPrefix(e, f+": ") }) {
+			out = append(out, f)
+		}
 	}
-	if p.setupPy() {
-		out = append(out, "setup.py")
-	}
+	slices.Sort(out)
 	return out
 }
 

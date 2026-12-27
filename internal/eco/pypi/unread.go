@@ -32,8 +32,8 @@ func (p *project) unread(g *model.Graph, includeDev bool) []model.Unread {
 				strings.Join(g.Inputs, ", "), len(missing), n, listSome(missing))})
 		}
 	}
-	files, included := p.requirementFiles(includeDev), map[string]bool{}
-	lists := map[string]*requirements{}
+	files := p.requirementFiles(includeDev)
+	lists, included := map[string]*requirements{}, map[string]bool{}
 	for _, f := range files {
 		rq := &requirements{constraints: map[string][]string{}, seen: map[string]bool{}}
 		full := filepath.Join(p.dir, f)
@@ -45,16 +45,23 @@ func (p *project) unread(g *model.Graph, includeDev bool) []model.Unread {
 		rq.add(f, model.ScopeRuntime, lines)
 		rq.skipped = skipped
 		lists[f] = rq
-		delete(rq.seen, full)
-		maps.Copy(included, rq.seen)
+		for other := range rq.seen {
+			included[other] = included[other] || other != full
+		}
 	}
-	for _, f := range files {
-		if rq := lists[f]; rq != nil && !included[filepath.Join(p.dir, f)] {
-			check(f, rq)
+	// a file that another one includes is checked with it; files that include
+	// each other are checked once
+	checked := map[string]bool{}
+	for _, again := range []bool{false, true} {
+		for _, f := range files {
+			if full := filepath.Join(p.dir, f); lists[f] != nil && !checked[full] && (again || !included[full]) {
+				check(f, lists[f])
+				maps.Copy(checked, lists[f].seen)
+			}
 		}
 	}
 	if own := (&requirements{constraints: map[string][]string{}, seen: map[string]bool{}}); !p.used && p.err == nil && own.declared(p) {
-		if !p.py.static() && p.setupPy() {
+		if !p.py.static() && p.setupFiles().py {
 			g.Notes = append(g.Notes, "setup.py declares dependencies in code, which was not compared with "+strings.Join(g.Inputs, ", "))
 		} else {
 			check(own.inputs[0], own)
@@ -106,7 +113,7 @@ func (rq *requirements) missing(versions map[string][]string, self string) (miss
 	}
 	for _, s := range rq.skipped {
 		if !selfReference(s) {
-			missing = append(missing, s)
+			missing = append(missing, withoutUser(s))
 			n++
 		}
 	}

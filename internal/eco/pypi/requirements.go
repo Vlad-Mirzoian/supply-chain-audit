@@ -57,11 +57,22 @@ type reqLine struct {
 // The options that change where pip downloads from (--index-url,
 // --extra-index-url, --find-links) are added to idx for M3: ssca resolves the
 // requirements against PyPI, pip would use these sources.
+//
+// seen gets the files that were read; a file that was only read as a constraints
+// file has the prefix "-c ".
 func readRequirements(root, file string, seen map[string]bool, idx *[]model.Repository) (out []reqLine, skipped []string, err error) {
-	if seen[file] {
+	return readReqFile(root, file, false, seen, idx)
+}
+
+func readReqFile(root, file string, constraint bool, seen map[string]bool, idx *[]model.Repository) (out []reqLine, skipped []string, err error) {
+	key := file
+	if constraint {
+		key = "-c " + file
+	}
+	if seen[key] {
 		return nil, nil, nil
 	}
-	seen[file] = true
+	seen[key] = true
 	if err := boundary.Check(root, file); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", filepath.Base(file), err)
 	}
@@ -70,7 +81,7 @@ func readRequirements(root, file string, seen map[string]bool, idx *[]model.Repo
 		return nil, nil, err
 	}
 	defer f.Close()
-	r := &reqReader{root: root, file: file, seen: seen, idx: idx}
+	r := &reqReader{root: root, file: file, constraint: constraint, seen: seen, idx: idx}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<22)
 	for sc.Scan() {
@@ -79,22 +90,26 @@ func readRequirements(root, file string, seen map[string]bool, idx *[]model.Repo
 			r.line(t)
 		}
 	}
+	for i, s := range r.skipped {
+		r.skipped[i] = withoutUser(s)
+	}
 	return r.out, r.skipped, sc.Err()
 }
 
 // reqReader is the state of readRequirements for one file.
 type reqReader struct {
-	root    string
-	file    string
-	no      int // number of the line, and that of the first one of joined lines
-	first   int
-	seen    map[string]bool
-	idx     *[]model.Repository
-	out     []reqLine
-	skipped []string
-	cur     *reqLine // the last requirement of this file, which "# via" comments follow
-	inVia   bool     // the last line was a part of such a comment
-	cont    string   // the beginning of a line that goes on after a backslash
+	root       string
+	file       string
+	constraint bool // it is read as a constraints file
+	no         int  // number of the line, and that of the first one of joined lines
+	first      int
+	seen       map[string]bool
+	idx        *[]model.Repository
+	out        []reqLine
+	skipped    []string
+	cur        *reqLine // the last requirement of this file, which "# via" comments follow
+	inVia      bool     // the last line was a part of such a comment
+	cont       string   // the beginning of a line that goes on after a backslash
 }
 
 // join removes the comments and joins continued lines; it returns "" while
@@ -153,7 +168,9 @@ func (r *reqReader) line(t string) {
 }
 
 func (r *reqReader) include(t, inc string, constraint bool) {
-	sub, skip, err := readRequirements(r.root, filepath.Join(filepath.Dir(r.file), inc), r.seen, r.idx)
+	// as in pip, a file that a constraints file includes with -r is no
+	// constraints file
+	sub, skip, err := readReqFile(r.root, filepath.Join(filepath.Dir(r.file), inc), constraint, r.seen, r.idx)
 	if errors.Is(err, boundary.ErrOutside) {
 		r.skipped = append(r.skipped, t+" ("+boundary.ErrOutside.Error()+")")
 		return
@@ -162,10 +179,7 @@ func (r *reqReader) include(t, inc string, constraint bool) {
 		r.skipped = append(r.skipped, t+" (cannot be read)")
 		return
 	}
-	for _, l := range sub {
-		l.constraint = l.constraint || constraint
-		r.out = append(r.out, l)
-	}
+	r.out = append(r.out, sub...)
 	r.skipped = append(r.skipped, skip...)
 }
 
@@ -186,7 +200,7 @@ func (r *reqReader) requirement(t string) {
 		return
 	}
 	q.Hashes = hashes
-	r.out = append(r.out, reqLine{Requirement: q})
+	r.out = append(r.out, reqLine{Requirement: q, constraint: r.constraint})
 	r.cur = &r.out[len(r.out)-1]
 }
 
@@ -272,7 +286,7 @@ func (rq *requirements) add(file string, scope model.Scope, lines []reqLine) {
 }
 
 func (rq *requirements) skip(file, line string) {
-	rq.skipped = append(rq.skipped, file+": requirement not analysed: "+line)
+	rq.skipped = append(rq.skipped, file+": requirement not analysed: "+withoutUser(line))
 }
 
 // pins returns the versions that the lines fix ("" for a line without an exact

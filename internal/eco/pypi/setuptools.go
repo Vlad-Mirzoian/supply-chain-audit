@@ -4,6 +4,7 @@
 package pypi
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,27 +14,27 @@ import (
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
-// read returns a file of the project, "" if there is none or if it is a link
-// to a file outside of the repository.
-func (p *project) read(name string) string {
+// read returns a file of the project, "" if there is none. A link to a file
+// outside of the repository is an error.
+func (p *project) read(name string) (string, error) {
 	f := filepath.Join(p.dir, name)
-	if boundary.Check(p.root, f) != nil {
-		return ""
+	if _, err := os.Lstat(f); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err := boundary.Check(p.root, f); err != nil {
+		return "", err
 	}
 	b, err := os.ReadFile(f)
-	if err != nil {
-		return ""
-	}
-	return string(b)
+	return string(b), err
 }
 
 var cfgKey = regexp.MustCompile(`^install[_-]requires\s*[=:]\s*(.*)$`)
 
 // setupCfg returns install_requires of setup.cfg: the requirements, or the
 // files that "file:" names, and whether the key is there.
-func (p *project) setupCfg() (reqs, files []string, ok bool) {
+func setupCfg(text string) (reqs, files []string, ok bool) {
 	section := ""
-	for _, line := range strings.Split(p.read("setup.cfg"), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(line)
 		indented := t != "" && (line[0] == ' ' || line[0] == '\t')
 		switch {
@@ -77,17 +78,119 @@ func cfgRequires(lines []string) (reqs, files []string, ok bool) {
 	return lines, nil, true
 }
 
-// setupPyDeps matches a setup.py that passes dependencies to setup(), and
-// setupPyNone the empty list.
+// In setup.py: a mention of install_requires, an argument that says that there
+// are none, a call of setup() and a name for setup() that hides the call.
 var (
-	setupPyDeps = regexp.MustCompile(`(?m)^[^#\n]*(\binstall_requires\b['"]?\s*[=:]|\bsetup\(\s*\*\*)`)
-	setupPyNone = regexp.MustCompile(`\binstall_requires\s*=\s*(\[\s*\]|None\b)`)
+	setupPyDeps  = regexp.MustCompile(`\binstall_requires\b`)
+	setupPyNone  = regexp.MustCompile(`\binstall_requires\s*=\s*(\[\s*\]|\(\s*\)|None)\s*([,)])`)
+	setupPyCall  = regexp.MustCompile(`(\bdef\s+)?\bsetup\s*\(`)
+	setupPyAlias = regexp.MustCompile(`\bsetup\s+as\s|=\s*(setuptools\s*\.\s*)?setup\s*(\n|;|$)`)
 )
 
-// setupPy reports whether setup.py declares dependencies. It is a program, and
-// ssca does not run code of the project.
-func (p *project) setupPy() bool {
-	return setupPyDeps.MatchString(setupPyNone.ReplaceAllString(p.read("setup.py"), ""))
+// setupPy reports whether setup.py can declare dependencies. It is a program,
+// and ssca does not run code of the project, so everything counts except for a
+// setup() without install_requires and without arguments from elsewhere (**).
+func setupPy(text string) bool {
+	code := pythonCode(text)
+	if setupPyDeps.MatchString(setupPyNone.ReplaceAllString(code, "$2")) || setupPyAlias.MatchString(code) {
+		return true
+	}
+	for _, m := range setupPyCall.FindAllStringSubmatchIndex(code, -1) {
+		if m[2] < 0 && unpacks(code[m[1]:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// unpacks reports whether the arguments of a call, which begin with args, have a
+// "**" of their own (not one of a call or dictionary inside of them).
+func unpacks(args string) bool {
+	depth := 0
+	for i := 0; i < len(args); i++ {
+		switch c := args[i]; {
+		case c == '"' || c == '\'':
+			i += stringEnd(args[i:]) - 1
+		case strings.IndexByte("([{", c) >= 0:
+			depth++
+		case strings.IndexByte(")]}", c) >= 0:
+			if depth--; depth < 0 {
+				return false
+			}
+		case depth == 0 && strings.HasPrefix(args[i:], "**"):
+			return true
+		}
+	}
+	return false
+}
+
+// pythonCode removes the comments from a Python program.
+func pythonCode(text string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		n := 1
+		switch text[i] {
+		case '"', '\'':
+			n = stringEnd(text[i:])
+		case '#':
+			if n = strings.IndexByte(text[i:], '\n'); n < 0 {
+				return b.String()
+			}
+			i, n = i+n, 1
+		}
+		b.WriteString(text[i : i+n])
+		i += n
+	}
+	return b.String()
+}
+
+// stringEnd returns the length of the string literal at the beginning of s. One
+// that is not closed ends with its line or, with three quotes, with the file.
+func stringEnd(s string) int {
+	quote := s[:1]
+	if strings.HasPrefix(s, strings.Repeat(quote, 3)) {
+		quote = s[:3]
+	}
+	for i := len(quote); i < len(s); i++ {
+		switch {
+		case s[i] == '\\':
+			i++
+		case strings.HasPrefix(s[i:], quote):
+			return i + len(quote)
+		case s[i] == '\n' && len(quote) == 1:
+			return i
+		}
+	}
+	return len(s)
+}
+
+// setupFiles are the files of setuptools that can declare the dependencies.
+type setupFiles struct {
+	reqs, files []string // of setup.cfg
+	cfg, py     bool     // whether they declare dependencies
+	errs        []string // files that cannot be read
+}
+
+func (p *project) setupFiles() (s setupFiles) {
+	cfg, err := p.read("setup.cfg")
+	if err != nil {
+		s.errs = append(s.errs, "setup.cfg: "+reason(err))
+	}
+	py, err := p.read("setup.py")
+	if err != nil {
+		s.errs = append(s.errs, "setup.py: "+reason(err))
+	}
+	s.reqs, s.files, s.cfg = setupCfg(cfg)
+	s.py = setupPy(py)
+	return s
+}
+
+// reason is the error without the path of the file on this computer.
+func reason(err error) string {
+	if errors.Is(err, boundary.ErrOutside) {
+		return err.Error()
+	}
+	return "it cannot be read"
 }
 
 // declared adds the runtime dependencies that the project declares for itself:
@@ -107,11 +210,16 @@ func (rq *requirements) declared(p *project) bool {
 		rq.inputs = append(rq.inputs, "pyproject.toml")
 	}
 	files, found := py.dynamicFiles(), false
+	var setup setupFiles
 	if len(files) == 0 {
-		var reqs []string
-		if reqs, files, found = p.setupCfg(); found {
-			rq.addRequires("setup.cfg", reqs)
+		setup = p.setupFiles()
+		if files, found = setup.files, setup.cfg; found {
+			rq.addRequires("setup.cfg", setup.reqs)
 		}
+	}
+	for _, s := range setup.errs {
+		found = true
+		rq.skipped = append(rq.skipped, s+"; dependencies that it declares are not known")
 	}
 	for _, f := range files {
 		found = true
@@ -127,7 +235,7 @@ func (rq *requirements) declared(p *project) bool {
 	}
 	backend := py.BuildSystem.Backend
 	switch {
-	case len(py.dynamicFiles()) == 0 && p.setupPy():
+	case setup.py:
 		rq.inputs = append(rq.inputs, "setup.py")
 		rq.skipped = append(rq.skipped, "setup.py: the project declares its dependencies in code, which ssca does not run, so they are not analysed")
 		return true

@@ -58,3 +58,24 @@ func TestIncludeOutside(t *testing.T) {
 		t.Errorf("no repository: %q, %v", rq.skipped, err)
 	}
 }
+
+// A setup.py or setup.cfg that is a link to a file outside of the repository is
+// not read, and the report says so.
+func TestSetupFilesOutside(t *testing.T) {
+	outside, dir := t.TempDir(), t.TempDir()
+	for _, f := range []string{"setup.py", "setup.cfg"} {
+		if err := os.WriteFile(filepath.Join(outside, f), []byte("setup(install_requires=['a'])"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, f), filepath.Join(dir, f)); err != nil {
+			t.Skip("no symbolic links:", err)
+		}
+	}
+	if got := (Plugin{}).Detect(dir); !slices.Equal(got, []string{"setup.cfg", "setup.py"}) {
+		t.Errorf("found %q", got)
+	}
+	rq, err := runtimeRequirements(openProject(dir, dir))
+	if err != nil || len(rq.skipped) != 2 || !strings.HasPrefix(rq.skipped[0], "setup.cfg: outside of the repository") {
+		t.Errorf("%v, %q", err, rq.skipped)
+	}
+}
