@@ -442,7 +442,8 @@ func (env *environment) choose(p *POM) (active []profile, choices []choice) {
 		}
 	}
 	for i := range choices {
-		if choices[i].kind == undecided && !others || choices[i].kind == unset && choices[i].active { // it switches off those
+		// it switches off those or would do so
+		if c := choices[i]; !others && (c.kind == undecided || c.kind == unset) || c.kind == unset && c.active {
 			choices[i].brings = append(choices[i].brings, byDefault...)
 		}
 	}
