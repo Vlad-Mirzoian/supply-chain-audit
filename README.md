@@ -210,6 +210,9 @@ SHA-256 manifest; a changed file then stops an offline run with exit code 4.
 - Ecosystems: npm, PyPI and Maven only.
 - Without `--recursive` a scan covers one directory. It names the lockfiles in
   the folders below, but not projects without a lockfile.
+- ssca does not run the project: dependencies that `setup.py` computes are not
+  analysed, and Maven profiles are chosen for a build without options on Linux
+  with Java 25. The report says so where it matters.
 - Reachability is package-level (import statements), not function-level.
 - The malicious-package signals and typosquatting rely on registry metadata
   and deps.dev; they flag suspicious releases for review and are not a proof

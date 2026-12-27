@@ -48,10 +48,11 @@ keep every reason.
 
 Causes of an incomplete analysis include: registry or metadata sources that
 could not be read (one reason per source with the number of components), a
-lockfile in the project directory that the scan does not cover (see
+lockfile or Python requirements file in the project directory that the scan does not cover (see
 [Coverage](#coverage)), a dependency that cannot be resolved, a parent POM or BOM
 of a Maven dependency that cannot be read, a lockfile that is out of sync with its
-manifest, requirements that cannot be analysed, a CI workflow that cannot be
+manifest or has entries that nothing leads to, requirements that cannot be
+analysed, a condition of a Maven profile that cannot be decided, a CI workflow that cannot be
 parsed, a local action without `action.yml`, and a policy condition that fails
 at run time. The answer "not found" from a registry is not a failure.
 
@@ -303,15 +304,44 @@ Policy rules can test `component.production` (runtime, optional or provided).
 | Ecosystem | Inputs |
 |---|---|
 | npm | package-lock.json (v1–v3), yarn.lock (v1 and berry), pnpm-lock.yaml; workspaces |
-| PyPI | uv.lock, poetry.lock, Pipfile.lock, requirements files (with `-c` constraints), pyproject.toml |
-| Maven | pom.xml with parents, BOM imports, properties and multi-module projects |
+| PyPI | uv.lock, poetry.lock, Pipfile.lock, requirements files (with `-c` constraints), pyproject.toml, setup.cfg |
+| Maven | pom.xml with parents, BOM imports, properties, profiles and multi-module projects |
 
 A directory with several ecosystems (e.g. package.json next to pyproject.toml)
 is audited as one project; `--ecosystem` restricts the audit to one of them.
 The root of such a project is the project itself, a generic component named
 after the directory (`pkg:generic/NAME`, with the version that all manifests
 state if they agree), not the package of one of its ecosystems.
-`--resolve` ignores lockfiles and resolves versions from the manifests.
+`--resolve` ignores lockfiles and resolves versions from the manifests. A
+pre-release (`2.0rc1`) of a PyPI package is chosen only if the requirement names
+one or if there is no other version, as pip does it.
+
+The names of fields are read as the package manager reads them: npm, uv, Poetry
+and Pipenv do not know `"Version"` in place of `"version"`. ssca ignores such a
+field too, and a note names it.
+
+**setuptools.** If `pyproject.toml` leaves the dependencies to setuptools
+(`dynamic = ["dependencies"]`), ssca reads the files that it names, and
+`install_requires` of `setup.cfg`. A `setup.py` is a program, which ssca does not
+run: if it declares dependencies, the analysis is incomplete.
+
+### Maven profiles
+
+ssca activates the profiles of the POMs as `mvn` without options would do it on
+Linux x86-64 with Java 25: `property`, `jdk`, `os`, `file` and
+`activeByDefault`. The options that every build of the project gets count too:
+`-P` and `-D` in `.mvn/maven.config` and `-D` in `.mvn/jvm.config`.
+
+- A note names the profiles that were chosen for this Java version or system,
+  and those that change the dependencies but are not active.
+- A condition that ssca cannot decide, for example on a variable of the
+  environment, makes the analysis incomplete if the profile changes
+  dependencies, modules or repositories. So does an option in
+  `.mvn/maven.config` that ssca does not know, or another settings file (`-s`)
+  that can change what is installed. In the POM of a dependency only variables
+  that computers and CI systems usually set count as open; others count as not set.
+- `settings.xml` of the user and options on the command line of the real build
+  are not part of the project, and ssca does not see them.
 
 ### Several projects in one repository
 
@@ -355,6 +385,12 @@ command that scans it (`project.uncovered_lockfiles` in `report.json`). With the
 default policy they make the analysis incomplete, because a pass would look like
 one for the whole repository.
 
+A Python project can have several lists of dependencies: `requirements.txt` next
+to `poetry.lock`, `requirements/production.txt` next to `requirements/base.txt`.
+The graph comes from one of them. Another one in the folder of the project is
+listed in the same way if it has a requirement that no package of the graph
+meets; an export of the lockfile is not listed.
+
 - `coverage_ignore` in the policy names files and folders that need no scan here,
   for example test data or a folder that a job of its own scans:
   `coverage_ignore: [examples, "test/**/fixtures", api/uv.lock]`. The paths start
@@ -365,7 +401,7 @@ one for the whole repository.
 
 Folders with installed packages, build output and caches are not searched
 (`node_modules`, `vendor`, `dist`, `build`, `target`, `coverage`, `.venv`,
-`.tox`, `.cache` and similar). Only lockfiles are looked for: without
+`.tox`, `.cache` and similar). In other folders only lockfiles are looked for: without
 `--recursive` a `requirements.txt` or a `pom.xml` in another folder is not
 reported. `graph` and `sbom` do not make this check.
 
@@ -400,6 +436,21 @@ of sync and the analysis is incomplete:
   each type and classifier on its own. A `war`, `ear` or `rar` contains its
   dependencies; they are not analysed, and a note names the archive.
 
+Every entry of a lockfile is either analysed or named. An entry that no
+dependency of the project leads to is left over from an earlier state, or it
+belongs to something that ssca does not read:
+
+- yarn 4 and Pipenv install every entry, so ssca analyses it as a dependency of
+  the project; for yarn 4 a note names such entries.
+- yarn 1, pnpm, uv and Poetry do not install it. The analysis is incomplete and
+  names the entries. Writing the lockfile again removes them (`yarn install`,
+  `pnpm install`, `uv lock`, `poetry lock`).
+
+The same rule holds for workspaces: the patterns may use `*`, `**`, `{a,b}` and
+`!`, and a `package.json` of a member that cannot be read makes the analysis
+incomplete. The packages that a folder in the project needs (`portal:` of yarn,
+`file:` of pnpm) are analysed as well.
+
 A dependency that cannot be resolved (no version in range, registry
 unreachable, missing pom version) makes the analysis incomplete; only npm
 optional dependencies may be missing.
@@ -424,14 +475,22 @@ hashes; compare the entry with a freshly written lockfile.
 **Package sources.** An npm package that the lockfile downloads from anywhere
 but the public registry (another host, git, a local path) is an integrity
 finding (`SSCA-LOCKFILE-SOURCE`), as is a registry URL that names another
-package or version. Mirrors are listed in the policy
-(`registries: [https://...]`), the organisation's registry in
-`internal.registry`. Maven searches the repositories that a POM declares
+package or version. For a Python lockfile the same holds for an index or a file
+address outside of PyPI; `https://download.pytorch.org/whl` is accepted.
+Mirrors are listed in the policy (`registries: [https://...]`), the
+organisation's registry in `internal.registry`. Without a lockfile the package
+sources in `pyproject.toml` and `uv.toml` are checked
+(`SSCA-REPOSITORY-SOURCE`). The hashes of a package from another accepted source
+are not compared.
+
+Maven searches the repositories that a POM declares
 (`<repositories>`, `<pluginRepositories>`, also in parents) before Maven
 Central, so each one outside Central is an integrity finding of the project
 (`SSCA-REPOSITORY-SOURCE`, high) unless the policy names it as a mirror or as
 the internal registry; one over plain HTTP is critical in every case, and ssca
-itself does not download from it.
+itself does not download from it. A repository for snapshots only
+(`<releases><enabled>false</enabled></releases>`) is no finding if the build uses
+no SNAPSHOT version.
 
 **Internal packages (dependency confusion).** The policy names the packages of
 the organisation and the registry that they must come from:
@@ -509,6 +568,12 @@ times in the order of the files and statements), so a later `affected` or
 and `fixed` suppress a finding; a suppressed finding stays in the report with
 its justification, and every matched finding records `vex_status`. OpenVEX
 vulnerability aliases are matched.
+
+A document that the policy found in the project names (`.ssca/policy.yaml`)
+cannot suppress a vulnerability of the CISA KEV list: a pull request could bring
+the dependency and the statement together. The report says that the statement was
+not applied. To accept such a vulnerability, use an exception with a date, or name
+the document with `--vex` or the policy with `--policy`.
 
 A statement without a product or vulnerability, with a missing or unknown
 status, a `not_affected` without justification or impact statement (CycloneDX:
