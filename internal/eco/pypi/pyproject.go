@@ -13,6 +13,7 @@ import (
 	pep440 "github.com/aquasecurity/go-pep440-version"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
 // pyproject is what ssca reads from pyproject.toml.
@@ -33,11 +34,102 @@ type pyproject struct {
 			Group           map[string]struct {
 				Dependencies map[string]any `toml:"dependencies"`
 			} `toml:"group"`
+			Source []struct {
+				URL      string `toml:"url"` // none for "PyPI"
+				Priority string `toml:"priority"`
+			} `toml:"source"`
 		} `toml:"poetry"`
 		UV struct {
-			DevDependencies []string `toml:"dev-dependencies"`
+			uvIndexes
+			DevDependencies []string       `toml:"dev-dependencies"`
+			Sources         map[string]any `toml:"sources"`
 		} `toml:"uv"`
 	} `toml:"tool"`
+}
+
+// uvIndexes are the package sources in the settings of uv.
+type uvIndexes struct {
+	Index []struct {
+		URL      string `toml:"url"`
+		Default  bool   `toml:"default"`
+		Explicit bool   `toml:"explicit"`
+	} `toml:"index"`
+	IndexURL      string   `toml:"index-url"`
+	ExtraIndexURL []string `toml:"extra-index-url"`
+	FindLinks     []string `toml:"find-links"`
+}
+
+// repos returns the package sources in the settings of uv and Poetry. ssca
+// resolves the dependencies against PyPI, the installer would use these.
+func (p *project) repos() []model.Repository {
+	var out []model.Repository
+	file := "pyproject.toml"
+	add := func(kind string, urls ...string) {
+		for _, u := range urls {
+			if u != "" {
+				out = append(out, model.Repository{URL: u, DeclaredIn: file, Kind: kind})
+			}
+		}
+	}
+	for _, s := range p.py.Tool.Poetry.Source {
+		switch s.Priority {
+		case "explicit":
+			add("explicit", s.URL)
+		case "supplemental", "secondary":
+			add("extra-index-url", s.URL)
+		default: // primary: PyPI is asked only if it is listed too
+			add("index-url", s.URL)
+		}
+	}
+	uv := p.py.Tool.UV.uvIndexes
+	if common.Exists(p.dir, "uv.toml") { // replaces the settings in pyproject.toml
+		uv, file = uvIndexes{}, "uv.toml"
+		if _, err := common.DecodeTOML(filepath.Join(p.dir, file), &uv); err != nil {
+			p.err = cmp.Or(p.err, fmt.Errorf("uv.toml: %w", err))
+		}
+	}
+	for _, ix := range uv.Index {
+		switch {
+		case ix.Explicit:
+			add("explicit", ix.URL)
+		case ix.Default:
+			add("index-url", ix.URL)
+		default:
+			add("extra-index-url", ix.URL)
+		}
+	}
+	add("index-url", uv.IndexURL)
+	add("extra-index-url", uv.ExtraIndexURL...)
+	add("find-links", uv.FindLinks...)
+	return out
+}
+
+// uvElsewhere reports whether [tool.uv.sources] takes a package from another
+// place than an index: git, a URL, a folder or the workspace. An entry can be
+// a list of sources for different platforms.
+func (pp *pyproject) uvElsewhere(name string) bool {
+	for n, v := range pp.Tool.UV.Sources {
+		if Normalise(n) != name {
+			continue
+		}
+		var list []any
+		switch v := v.(type) {
+		case []any:
+			list = v
+		case []map[string]any:
+			for _, m := range v {
+				list = append(list, m)
+			}
+		default:
+			list = []any{v}
+		}
+		for _, x := range list {
+			if m, ok := x.(map[string]any); ok && m["index"] == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // project is a Python project folder with what its pyproject.toml says.
@@ -80,6 +172,10 @@ func (pp *pyproject) deps() ([]reqLine, []string) {
 		r, ok := ParseRequirement(d)
 		if !ok || r.URL || !validSpec(r.Spec) {
 			skipped = append(skipped, d) // direct reference ("x @ git+https://...") or malformed
+			continue
+		}
+		if pp.uvElsewhere(r.Name) {
+			skipped = append(skipped, r.Name+" (tool.uv.sources)")
 			continue
 		}
 		out = append(out, reqLine{Requirement: r})

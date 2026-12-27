@@ -218,3 +218,63 @@ version = "1.0"
 		t.Errorf("with a manifest: %s", got)
 	}
 }
+
+// Without a lockfile the package sources in the settings of uv and Poetry are
+// checked like the pip options of a requirements file, and a dependency that
+// [tool.uv.sources] takes from elsewhere is not analysed as its PyPI namesake.
+func TestSettingsWithoutLockfile(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{"a": {"1": nil}, "b": {"1": nil}, "c": {"1": nil}, "d": {"1": nil}})
+	files := map[string]string{"pyproject.toml": `[project]
+name = "app"
+dependencies = ["a", "b", "c", "d"]
+[[tool.poetry.source]]
+name = "PyPI"
+[[tool.poetry.source]]
+name = "p1"
+url = "https://p1.example"
+[[tool.poetry.source]]
+name = "p2"
+url = "https://p2.example"
+priority = "supplemental"
+[[tool.poetry.source]]
+name = "p3"
+url = "https://p3.example"
+priority = "explicit"
+[tool.uv]
+index-url = "https://u1.example"
+extra-index-url = ["https://u2.example"]
+find-links = ["https://u3.example"]
+[[tool.uv.index]]
+url = "https://u4.example"
+default = true
+[[tool.uv.index]]
+url = "https://u5.example"
+explicit = true
+[[tool.uv.index]]
+url = "https://u6.example"
+[tool.uv.sources]
+b = { git = "https://github.com/x/b" }
+c = [{ index = "u5", marker = "sys_platform == 'linux'" }, { url = "https://x.example/c.whl", marker = "sys_platform != 'linux'" }]
+d = { index = "u5" }
+`}
+	repos := func(g *model.Graph) string {
+		var out []string
+		for _, r := range g.Repositories {
+			out = append(out, r.Kind+" "+strings.TrimSuffix(strings.TrimPrefix(r.URL, "https://"), ".example")+" "+r.DeclaredIn)
+		}
+		return strings.Join(out, ", ")
+	}
+	g := loadOnline(t, files, false)
+	const poetry = "index-url p1 pyproject.toml, extra-index-url p2 pyproject.toml, explicit p3 pyproject.toml"
+	if got := repos(g); got != poetry+", index-url u4 pyproject.toml, explicit u5 pyproject.toml, extra-index-url u6 pyproject.toml, "+
+		"index-url u1 pyproject.toml, extra-index-url u2 pyproject.toml, find-links u3 pyproject.toml" {
+		t.Errorf("sources %s", got)
+	}
+	if got, inc := purls(g), strings.Join(g.Incomplete, "\n"); got != "a@1/1 d@1/1" || len(g.Incomplete) != 2 || !strings.Contains(inc, "b (tool.uv.sources)") || !strings.Contains(inc, "c (tool.uv.sources)") {
+		t.Errorf("components %s, incomplete %q", got, g.Incomplete)
+	}
+	files["uv.toml"] = "[[index]]\nurl = \"https://u7.example\"\n"
+	if got := repos(loadOnline(t, files, false)); got != poetry+", extra-index-url u7 uv.toml" {
+		t.Errorf("sources with uv.toml: %s", got)
+	}
+}

@@ -21,7 +21,11 @@ func writeProject(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -527,5 +531,54 @@ func TestPythonKeysInAnotherCase(t *testing.T) {
 		if err != nil || len(g.Incomplete) != 1 || !strings.HasPrefix(g.Incomplete[0], "pyproject.toml: toml: ") {
 			t.Errorf("%s with a broken pyproject.toml: graph %+v, error %v", file, g, err)
 		}
+	}
+}
+
+// uv.lock records the address of every file: one that is neither on the server
+// of the index nor on PyPI is kept for the check of the sources.
+func TestUVFileAddresses(t *testing.T) {
+	pkg := func(name, index string, urls ...string) string {
+		s := fmt.Sprintf("[[package]]\nname = %q\nversion = \"1\"\nsource = { registry = %q }\nsdist = { url = %q, hash = \"sha256:00\" }\nwheels = [\n", name, index, urls[0])
+		for _, u := range urls[1:] {
+			s += fmt.Sprintf("  { url = %q, hash = \"sha256:01\" },\n", u)
+		}
+		return s + "]\n"
+	}
+	g := loadDir(t, writeProject(t, map[string]string{"uv.lock": pkg("a", "https://pypi.org/simple", "https://files.pythonhosted.org/a.tar.gz", "https://files.pythonhosted.org/a.whl") +
+		pkg("b", "https://pypi.org/simple", "https://files.pythonhosted.org/b.tar.gz", "https://evil.example/b.whl", "http://files.pythonhosted.org/b.whl") +
+		pkg("c", "https://index.example/simple", "https://index.example/files/c.tar.gz", "https://files.pythonhosted.org/c.whl", "https://cdn.example/c.whl")}))
+	for name, want := range map[string]string{"a": "", "b": "https://evil.example/b.whl http://files.pythonhosted.org/b.whl", "c": "https://cdn.example/c.whl"} {
+		c := g.Nodes["pkg:pypi/"+name+"@1"]
+		if got := strings.Join(c.Downloads, " "); got != want || len(c.Integrity) < 2 {
+			t.Errorf("%s: files from elsewhere %q, want %q; hashes %v", name, got, want, c.Integrity)
+		}
+	}
+}
+
+// Pipfile.lock: an entry is installed from the source it names, otherwise from
+// the first one; an entry with a file, a folder or a repository is not from an
+// index, whatever version it has. Credentials do not get into the report.
+func TestPipfileSources(t *testing.T) {
+	g := loadDir(t, writeProject(t, map[string]string{"Pipfile.lock": `{"_meta":{"sources":[
+{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true},{"name":"corp","url":"https://user:${PASS}@corp.example/simple"}]},
+"default":{"a":{"version":"==1"},"b":{"version":"==1","index":"pypi"},"c":{"version":"==1","index":"corp"},"d":{"version":"==1","index":"gone"},
+"e":{"version":"==1","file":"https://me:secret@evil.example/e.whl"},"f":{"git":"https://github.com/x/f","ref":"1"},"g":{"path":"./g"}},"develop":{}}`}))
+	var got []string
+	for _, c := range g.Components() {
+		got = append(got, c.Name+"="+c.Resolved)
+	}
+	sort.Strings(got)
+	if s := strings.Join(got, " "); s != "a= b= c=https://corp.example/simple d=gone" {
+		t.Errorf("sources %s", s)
+	}
+	inc := strings.Join(g.Incomplete, "\n")
+	for _, w := range []string{"e (default) is not from a package index (https://evil.example/e.whl)", "f (default) is not", "g (default) is not"} {
+		if !strings.Contains(inc, w) || len(g.Incomplete) != 3 {
+			t.Errorf("incomplete %q, want %q", g.Incomplete, w)
+		}
+	}
+	g = loadDir(t, writeProject(t, map[string]string{"Pipfile.lock": `{"_meta":{"sources":[{"name":"m","url":"https://mirror.example/simple"}]},"default":{"a":{"version":"==1"}}}`}))
+	if r := g.Nodes["pkg:pypi/a@1"].Resolved; r != "https://mirror.example/simple" {
+		t.Errorf("first source: %q", r)
 	}
 }

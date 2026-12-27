@@ -314,6 +314,7 @@ func runtimeRequirements(root string, pr *project) (*requirements, error) {
 		lines, skipped, err = readRequirements(root, filepath.Join(pr.dir, input), rq.seen, &rq.repos)
 	case common.Exists(pr.dir, input):
 		lines, skipped = pr.py.deps()
+		rq.repos = pr.repos()
 		err = pr.err
 	default:
 		err = fmt.Errorf("no supported Python project file")

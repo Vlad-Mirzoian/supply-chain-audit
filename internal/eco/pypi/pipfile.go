@@ -3,10 +3,12 @@
 package pypi
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,13 +20,42 @@ type pipfileEntry struct {
 	Version string   `json:"version"`
 	Hashes  []string `json:"hashes"`
 	Extras  []string `json:"extras"`
+	Index   string   `json:"index"` // name of the source, "" for the first one
+	// a package that does not come from an index
+	File string `json:"file"`
+	Path string `json:"path"`
+	Git  string `json:"git"`
+	Hg   string `json:"hg"`
+	SVN  string `json:"svn"`
+	Bzr  string `json:"bzr"`
+}
+
+type pipfileSource struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// userInfo matches the credentials in the address of a private index.
+var userInfo = regexp.MustCompile(`://[^/]*@`)
+
+// index returns the address of the index that an entry is installed from:
+// pipenv takes the first source for an entry that names none.
+func (e pipfileEntry) index(sources []pipfileSource) string {
+	for _, s := range sources {
+		if e.Index == "" || e.Index == s.Name {
+			return userInfo.ReplaceAllString(s.URL, "://")
+		}
+	}
+	return e.Index
 }
 
 // pipfileGraph is the graph of a Pipfile.lock while it is built.
 type pipfileGraph struct {
-	g      *model.Graph
-	ids    map[string]string          // normalised name -> component
-	active map[string]map[string]bool // extras requested for each entry
+	g       *model.Graph
+	sources []pipfileSource
+	ix      lockIndex
+	ids     map[string]string          // normalised name -> component
+	active  map[string]map[string]bool // extras requested for each entry
 }
 
 func loadPipfile(ctx context.Context, pr *project, root *model.Component, opt common.Options) (*model.Graph, error) {
@@ -33,6 +64,9 @@ func loadPipfile(ctx context.Context, pr *project, root *model.Component, opt co
 		return nil, err
 	}
 	var lf struct {
+		Meta struct {
+			Sources []pipfileSource `json:"sources"`
+		} `json:"_meta"`
 		Default map[string]pipfileEntry `json:"default"`
 		Develop map[string]pipfileEntry `json:"develop"`
 	}
@@ -45,7 +79,7 @@ func loadPipfile(ctx context.Context, pr *project, root *model.Component, opt co
 	if len(odd) > 0 {
 		g.Notes = append(g.Notes, common.KeyNote("Pipfile.lock", odd))
 	}
-	p := &pipfileGraph{g: g, ids: map[string]string{}, active: map[string]map[string]bool{}}
+	p := &pipfileGraph{g: g, sources: lf.Meta.Sources, ix: lockIndex{}, ids: map[string]string{}, active: map[string]map[string]bool{}}
 	p.addSection("default", lf.Default, "")
 	if opt.IncludeDev {
 		p.addSection("develop", lf.Develop, model.ScopeDev)
@@ -69,11 +103,7 @@ func loadPipfile(ctx context.Context, pr *project, root *model.Component, opt co
 			}
 		}
 	}
-	ix := lockIndex{}
-	for n, id := range p.ids {
-		ix.add(n, g.Nodes[id].Version, id, "")
-	}
-	linkDirect(g, ix, direct, dev, nil, opt.IncludeDev)
+	linkDirect(g, p.ix, direct, dev, nil, opt.IncludeDev)
 	return g, nil
 }
 
@@ -86,18 +116,21 @@ func (p *pipfileGraph) addSection(section string, entries map[string]pipfileEntr
 		if _, ok := p.ids[Normalise(n)]; ok && scope == model.ScopeDev {
 			continue
 		}
-		if e.Version == "" {
-			// entries without a version come from git, a path or a URL (pipenv
-			// installs every entry of the section)
-			p.g.Incomplete = append(p.g.Incomplete, fmt.Sprintf("Pipfile.lock: %s (%s) has no index version and was not analysed", n, section))
+		if from := cmp.Or(e.File, e.Path, e.Git, e.Hg, e.SVN, e.Bzr); e.Version == "" || from != "" {
+			// pipenv installs every entry of the section
+			why := "has no index version"
+			if from != "" {
+				why = "is not from a package index (" + userInfo.ReplaceAllString(from, "://") + ")"
+			}
+			p.g.Incomplete = append(p.g.Incomplete, fmt.Sprintf("Pipfile.lock: %s (%s) %s and was not analysed", n, section, why))
 			continue
 		}
-		c := comp(n, strings.TrimPrefix(e.Version, "=="))
-		c.Integrity, c.Source = e.Hashes, "Pipfile.lock"
+		c := lockNode(p.g, p.ix, nil, "Pipfile.lock", n, strings.TrimPrefix(e.Version, "=="), "", e.index(p.sources))
+		c.Integrity = e.Hashes
 		if scope != "" {
 			c.Scope = scope
 		}
-		p.ids[Normalise(n)] = p.g.AddNode(c).PURL
+		p.ids[Normalise(n)] = c.PURL
 	}
 }
 

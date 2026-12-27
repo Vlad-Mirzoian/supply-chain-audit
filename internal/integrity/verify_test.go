@@ -271,6 +271,55 @@ func TestPyPIHashOutcomes(t *testing.T) {
 	}
 }
 
+// A Python lockfile may take a package from PyPI, a mirror of the policy, the
+// organisation's index and PyTorch. Any other index or file address is a
+// violation, also a file address next to an accepted index.
+func TestPyPILockfileSource(t *testing.T) {
+	const evil = "https://evil.example/demo-1.0-py3-none-any.whl"
+	v := &Verifier{Net: netx.New(t.TempDir(), true), Registries: []string{"https://mirror.example/pypi"}, Internal: "https://nexus.acme.internal/simple/"}
+	for _, c := range []struct {
+		index    string
+		files    []string
+		from, id string
+	}{
+		{"", nil, "", ""},
+		{"https://pypi.org/simple", nil, "", ""},
+		{"https://pypi.org/simple", []string{evil}, evil, "SSCA-LOCKFILE-SOURCE"},
+		{"https://pypi.org/simple", []string{"https://mirror.example/pypi/files/demo.whl"}, "", ""},
+		{"https://mirror.example/pypi/simple/", nil, "https://mirror.example/pypi/simple/", ""},
+		{"http://mirror.example/pypi/simple/", nil, "http://mirror.example/pypi/simple/", "SSCA-LOCKFILE-SOURCE"},
+		{"https://nexus.acme.internal/simple", nil, "https://nexus.acme.internal/simple", ""},
+		{"https://download.pytorch.org/whl/cpu", []string{"https://download-r2.pytorch.org/whl/cpu/demo.whl"}, "https://download.pytorch.org/whl/cpu", ""},
+		{"https://download.pytorch.org/whl", nil, "https://download.pytorch.org/whl", ""},
+		{"https://download.pytorch.org/whl/cpu", []string{"https://download-r2.pytorch.org/whl/cpu/demo.whl", evil}, evil, "SSCA-LOCKFILE-SOURCE"},
+		{"http://download.pytorch.org/whl/cpu", nil, "http://download.pytorch.org/whl/cpu", "SSCA-LOCKFILE-SOURCE"},
+		{"https://download.pytorch.org.evil.example/whl/cpu", nil, "https://download.pytorch.org.evil.example/whl/cpu", "SSCA-LOCKFILE-SOURCE"},
+		{"https://evil.example/simple", nil, "https://evil.example/simple", "SSCA-LOCKFILE-SOURCE"},
+		{"../wheels", nil, "../wheels", "SSCA-LOCKFILE-SOURCE"},
+	} {
+		x := model.NewComponent(model.PyPI, "", "demo", "1.0")
+		x.Resolved, x.Downloads = c.index, c.files
+		if from, _ := v.pypiSource(x); from != c.from {
+			t.Errorf("%s %v: source %q, want %q", c.index, c.files, from, c.from)
+		}
+		fs, _, h := v.checkOne(context.Background(), x)
+		id := ""
+		if len(fs) > 0 {
+			id = fs[0].ID
+			if fs[0].Kind != model.KindIntegrity || !strings.Contains(fs[0].Detail, c.from) {
+				t.Errorf("%s %v: finding %+v", c.index, c.files, fs[0])
+			}
+		}
+		want := HashOtherSource
+		if c.from == "" {
+			want = HashUnavailable // PyPI is asked, and the client is offline
+		}
+		if id != c.id || len(fs) > 1 || h.Status != want {
+			t.Errorf("%s %v: finding %q, status %s, want %q, %s", c.index, c.files, id, h.Status, c.id, want)
+		}
+	}
+}
+
 // A repository declared by a POM is a source of every dependency (Maven
 // searches it before Central): outside Central it is reported unless the
 // policy names it as a mirror or as the organisation's registry; plain HTTP
@@ -317,6 +366,11 @@ func TestPythonPackageSources(t *testing.T) {
 		{URL: "https://mirrors.example.org/pypi/simple", DeclaredIn: "dev.txt", Kind: "extra-index-url"},
 		{URL: "https://pkgs.acme.internal/simple", DeclaredIn: "dev.txt", Kind: "extra-index-url"},
 		{URL: "./wheels", DeclaredIn: "dev.txt", Kind: "find-links"},
+		{URL: "https://mirrors.example.org/pypi/x", DeclaredIn: "pyproject.toml", Kind: "explicit"},
+		{URL: "https://pkgs.acme.internal/simple", DeclaredIn: "pyproject.toml", Kind: "explicit"},
+		{URL: "https://download.pytorch.org/whl/cpu", DeclaredIn: "pyproject.toml", Kind: "explicit"},
+		{URL: "https://download.pytorch.org/whl/cpu", DeclaredIn: "pyproject.toml", Kind: "extra-index-url"},
+		{URL: "https://evil.example/simple", DeclaredIn: "uv.toml", Kind: "explicit"},
 	}
 	var got []string
 	for _, f := range v.Repositories("pkg:pypi/app@1", repos) {
@@ -325,7 +379,8 @@ func TestPythonPackageSources(t *testing.T) {
 		}
 		got = append(got, f.Severity+" "+f.Evidence["option"].(string)+" "+f.Evidence["url"].(string))
 	}
-	want := "high --index-url https://evil.example/simple|critical --index-url http://pypi.org/simple|high --extra-index-url https://pkgs.acme.internal/simple|high --find-links ./wheels"
+	want := "high --index-url https://evil.example/simple|critical --index-url http://pypi.org/simple|high --extra-index-url https://pkgs.acme.internal/simple|high --find-links ./wheels|" +
+		"high extra-index-url https://download.pytorch.org/whl/cpu|high explicit https://evil.example/simple"
 	if strings.Join(got, "|") != want {
 		t.Errorf("findings %q, want %q", strings.Join(got, "|"), want)
 	}

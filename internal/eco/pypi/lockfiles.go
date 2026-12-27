@@ -71,7 +71,26 @@ func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, n
 // IsPyPIIndex reports whether an index URL from a lockfile is PyPI itself.
 func IsPyPIIndex(u string) bool {
 	u = strings.TrimSuffix(strings.TrimSpace(u), "/")
-	return u == "" || u == "https://pypi.org/simple" || u == "https://pypi.org/pypi" || u == strings.TrimSuffix(Index, "/")+"/simple"
+	switch u {
+	case "", "https://pypi.org/simple", "https://pypi.org/pypi", "https://pypi.python.org/simple", strings.TrimSuffix(Index, "/") + "/simple":
+		return true
+	}
+	return false
+}
+
+// foreignFile reports whether a lockfile downloads a file of a package from a
+// server that is neither that of its index nor PyPI. The installer follows the
+// address and does not ask the index again.
+func foreignFile(index, file string) bool {
+	u, err := url.Parse(file)
+	if err != nil {
+		return true
+	}
+	if file == "" || u.Scheme == "https" && (u.Host == "files.pythonhosted.org" || u.Host == "pypi.org") {
+		return false
+	}
+	ix, err := url.Parse(index)
+	return err != nil || ix.Host == "" || u.Scheme != ix.Scheme || u.Host != ix.Host
 }
 
 // spliceExternal removes the packages of non-index sources that are part of

@@ -26,12 +26,8 @@ type uvPackage struct {
 	Dependencies         []uvDep            `toml:"dependencies"`
 	OptionalDependencies map[string][]uvDep `toml:"optional-dependencies"`
 	DevDependencies      map[string][]uvDep `toml:"dev-dependencies"`
-	Sdist                *struct {
-		Hash string `toml:"hash"`
-	} `toml:"sdist"`
-	Wheels []struct {
-		Hash string `toml:"hash"`
-	} `toml:"wheels"`
+	Sdist                *uvFile            `toml:"sdist"`
+	Wheels               []uvFile           `toml:"wheels"`
 	// the requirements of a project as uv read them from pyproject.toml when
 	// it wrote the lockfile; uv compares them to decide whether the lockfile
 	// is up to date
@@ -39,6 +35,11 @@ type uvPackage struct {
 		RequiresDist []uvDep            `toml:"requires-dist"`
 		RequiresDev  map[string][]uvDep `toml:"requires-dev"`
 	} `toml:"metadata"`
+}
+
+type uvFile struct {
+	URL  string `toml:"url"`
+	Hash string `toml:"hash"`
 }
 
 // uvSource describes a non-index source of uv.lock ("git https://...",
@@ -125,11 +126,15 @@ func (u *uvGraph) addProject(p uvPackage) {
 func (u *uvGraph) addPackage(i int, p uvPackage) {
 	index, _ := p.Source["registry"].(string)
 	c := lockNode(u.g, u.ix, u.external, "uv.lock", p.Name, p.Version, uvSource(p.Source), index)
+	files := p.Wheels
 	if p.Sdist != nil {
-		c.Integrity = append(c.Integrity, p.Sdist.Hash)
+		files = append([]uvFile{*p.Sdist}, files...)
 	}
-	for _, w := range p.Wheels {
-		c.Integrity = append(c.Integrity, w.Hash)
+	for _, f := range files {
+		c.Integrity = append(c.Integrity, f.Hash)
+		if foreignFile(index, f.URL) {
+			c.Downloads = append(c.Downloads, f.URL)
+		}
 	}
 	u.ids[i], u.byID[c.PURL] = c.PURL, i
 }

@@ -190,7 +190,7 @@ func field(t reflect.Type, tag, key string) (reflect.Type, bool) {
 	m, ok := fieldCache.Load(fieldKey{t, tag})
 	if !ok {
 		fields := map[string]reflect.Type{}
-		for f := range t.Fields() {
+		for _, f := range reflect.VisibleFields(t) {
 			if name, _, _ := strings.Cut(f.Tag.Get(tag), ","); name != "" && name != "-" {
 				fields[name] = f.Type
 			}
