@@ -1,11 +1,15 @@
 package pypi
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
 )
 
 // `-r` can name any file. Before, a file outside of the repository was read,
@@ -77,5 +81,20 @@ func TestSetupFilesOutside(t *testing.T) {
 	rq, err := runtimeRequirements(openProject(dir, dir))
 	if err != nil || len(rq.skipped) != 2 || !strings.HasPrefix(rq.skipped[0], "setup.cfg: outside of the repository") {
 		t.Errorf("%v, %q", err, rq.skipped)
+	}
+	// next to a file that the graph comes from
+	fakeIndex(t, map[string]map[string][]string{"a": {"1": nil}})
+	folder := t.TempDir()
+	if err := os.Mkdir(filepath.Join(folder, "setup.cfg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{dir, folder} {
+		if err := os.WriteFile(filepath.Join(d, "requirements.txt"), []byte("a==1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		g, err := Plugin{}.Load(context.Background(), d, common.Options{Net: netx.New(t.TempDir(), false)})
+		if err != nil || len(g.Unread) != 1 || g.Unread[0].File != "setup.cfg" || !strings.Contains(g.Unread[0].Reason, "are not known") {
+			t.Errorf("next to requirements.txt: %v, %+v", err, g.Unread)
+		}
 	}
 }

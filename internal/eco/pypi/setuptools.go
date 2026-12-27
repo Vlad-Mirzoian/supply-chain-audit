@@ -168,17 +168,17 @@ func stringEnd(s string) int {
 type setupFiles struct {
 	reqs, files []string // of setup.cfg
 	cfg, py     bool     // whether they declare dependencies
-	errs        []string // files that cannot be read
+	unread      []model.Unread
 }
 
 func (p *project) setupFiles() (s setupFiles) {
 	cfg, err := p.read("setup.cfg")
 	if err != nil {
-		s.errs = append(s.errs, "setup.cfg: "+reason(err))
+		s.unread = append(s.unread, model.Unread{File: "setup.cfg", Reason: reason(err)})
 	}
 	py, err := p.read("setup.py")
 	if err != nil {
-		s.errs = append(s.errs, "setup.py: "+reason(err))
+		s.unread = append(s.unread, model.Unread{File: "setup.py", Reason: reason(err)})
 	}
 	s.reqs, s.files, s.cfg = setupCfg(cfg)
 	s.py = setupPy(py)
@@ -217,9 +217,10 @@ func (rq *requirements) declared(p *project) bool {
 			rq.addRequires("setup.cfg", setup.reqs)
 		}
 	}
-	for _, s := range setup.errs {
+	for _, u := range setup.unread {
 		found = true
-		rq.skipped = append(rq.skipped, s+"; dependencies that it declares are not known")
+		rq.inputs = append(rq.inputs, u.File)
+		rq.skipped = append(rq.skipped, u.File+": "+u.Reason+"; dependencies that it declares are not known")
 	}
 	for _, f := range files {
 		found = true

@@ -35,7 +35,7 @@ func (Plugin) Detect(dir string) []string {
 	// an older project that has only the files of setuptools
 	s := openProject("", dir).setupFiles()
 	for f, ok := range map[string]bool{"setup.cfg": s.cfg, "setup.py": s.py} {
-		if ok || slices.ContainsFunc(s.errs, func(e string) bool { return strings.HasPrefix(e, f+": ") }) {
+		if ok || slices.ContainsFunc(s.unread, func(u model.Unread) bool { return u.File == f }) {
 			out = append(out, f)
 		}
 	}

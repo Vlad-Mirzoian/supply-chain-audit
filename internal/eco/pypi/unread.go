@@ -61,9 +61,9 @@ func (p *project) unread(g *model.Graph, includeDev bool) []model.Unread {
 		}
 	}
 	if own := (&requirements{constraints: map[string][]string{}, seen: map[string]bool{}}); !p.used && p.err == nil && own.declared(p) {
-		if !p.py.static() && p.setupFiles().py {
+		if s := p.setupFiles(); !p.py.static() && s.py && len(s.unread) == 0 {
 			g.Notes = append(g.Notes, "setup.py declares dependencies in code, which was not compared with "+strings.Join(g.Inputs, ", "))
-		} else {
+		} else if len(own.inputs) > 0 {
 			check(own.inputs[0], own)
 		}
 	}
