@@ -29,7 +29,7 @@ func (p *project) unread(g *model.Graph, includeDev bool) []model.Unread {
 	check := func(file string, rq *requirements) {
 		if missing, n := rq.missing(versions, Normalise(self)); len(missing) > 0 {
 			out = append(out, model.Unread{File: file, Reason: fmt.Sprintf("the scan used %s; %d of the %d requirements in this file are not met by its packages: %s",
-				strings.Join(g.Inputs, ", "), len(missing), n, listSome(missing))})
+				strings.Join(g.Inputs, ", "), len(missing), n, common.List(missing))})
 		}
 	}
 	files := p.requirementFiles(includeDev)
@@ -141,12 +141,4 @@ func (p *project) pipfile() *requirements {
 		}
 	}
 	return rq
-}
-
-// listSome joins the first five names and says how many follow.
-func listSome(names []string) string {
-	if n := len(names) - 5; n > 0 {
-		names = append(names[:5:5], fmt.Sprintf("… %d more", n))
-	}
-	return strings.Join(names, ", ")
 }

@@ -672,7 +672,8 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 		e.RepoDecls[i].SnapshotsOnly = interpolate(e.releases[i], e.Props) == "false"
 	}
 	for _, v := range e.buildVersions {
-		e.snapshots = e.snapshots || isSnapshot(interpolate(v, e.Props))
+		v = interpolate(v, e.Props)
+		e.snapshots = e.snapshots || Floating(v) || strings.Contains(v, "${")
 	}
 	for i := range e.Managed {
 		interpDep(&e.Managed[i], e.Props)
@@ -685,12 +686,13 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	var own, imported []pomDep
 	for _, m := range e.Managed {
 		if m.Scope == "import" && (m.Type == "pom") {
+			e.snapshots = e.snapshots || Floating(m.Version) && !r.isLocal(m)
 			be, err := r.model(ctx, m.GroupID, m.ArtifactID, m.Version, e.project)
 			if err != nil {
 				e.problem("BOM "+m.GroupID+":"+m.ArtifactID, err)
 				continue
 			}
-			e.snapshots = e.snapshots || be.snapshots || isSnapshot(m.Version) && !r.isLocal(m)
+			e.snapshots = e.snapshots || be.snapshots
 			// what is missing in the BOM is missing here as well
 			for _, p := range be.Problems {
 				e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)

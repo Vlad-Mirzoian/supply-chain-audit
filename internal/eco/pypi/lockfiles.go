@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
@@ -215,7 +216,10 @@ func reportUnlocked(g *model.Graph, lockfile, manifest string, declared []string
 // dependencies of the project's extras (scope extra: installed only on
 // request, so not part of the production view) are linked as well;
 // without it they and everything only they need are left out.
-func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]bool, includeDev bool) {
+//
+// An entry of the lockfile that none of them leads to makes the analysis
+// incomplete. more has further dependencies of a package that can be installed.
+func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]bool, includeDev bool, more map[string][]string) {
 	if len(direct) == 0 && len(dev) == 0 {
 		// no manifest: every package that nothing depends on is direct
 		required := requiredByOthers(g)
@@ -224,6 +228,15 @@ func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]boo
 				direct[n] = true
 			}
 		}
+	}
+	left := leftOver(g, ix, more, direct, dev, extras)
+	if len(left) > 0 {
+		names := make([]string, len(left))
+		for i, id := range left {
+			names[i] = g.Nodes[id].Name + " " + g.Nodes[id].Version
+		}
+		slices.Sort(names)
+		g.Incomplete = append(g.Incomplete, common.LeftOver(g.Inputs[0], names))
 	}
 	link := func(names map[string]bool, scope model.Scope, stronger ...map[string]bool) {
 		for n := range names {
@@ -243,7 +256,40 @@ func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]boo
 	// scope: runtime if reachable from a runtime direct dependency
 	g.PropagateScopes()
 	g.ComputeDepths()
-	dropUnreachable(g)
+	dropUnreachable(g, left)
+}
+
+// leftOver returns the entries of the lockfile that no dependency of the project
+// leads to.
+func leftOver(g *model.Graph, ix lockIndex, more map[string][]string, names ...map[string]bool) []string {
+	reached := map[string]bool{}
+	var q []string
+	visit := func(ids []string) {
+		for _, id := range ids {
+			if !reached[id] {
+				reached[id] = true
+				q = append(q, id)
+			}
+		}
+	}
+	for _, m := range names {
+		for n := range m {
+			visit(ix.find(n, "", ""))
+		}
+	}
+	for ; len(q) > 0; q = q[1:] {
+		visit(more[q[0]])
+		for _, e := range g.Out[q[0]] {
+			visit([]string{e.To})
+		}
+	}
+	var left []string
+	for id := range g.Nodes {
+		if id != g.Root && !reached[id] {
+			left = append(left, id)
+		}
+	}
+	return left
 }
 
 // requiredByOthers returns the packages that another package depends on.
@@ -258,8 +304,8 @@ func requiredByOthers(g *model.Graph) map[string]bool {
 }
 
 // dropUnreachable removes the lockfile entries that the selected direct
-// dependencies do not need.
-func dropUnreachable(g *model.Graph) {
+// dependencies do not need. Those of left are named already.
+func dropUnreachable(g *model.Graph, left []string) {
 	var drop []string
 	for id, c := range g.Nodes {
 		if id != g.Root && c.Depth <= 0 {
@@ -270,8 +316,8 @@ func dropUnreachable(g *model.Graph) {
 		delete(g.Nodes, id)
 		delete(g.Out, id)
 	}
-	if len(drop) > 0 {
-		g.Notes = append(g.Notes, fmt.Sprintf("%d lockfile entries are not reachable from the selected dependency groups", len(drop)))
+	if n := len(drop) - len(left); n > 0 {
+		g.Notes = append(g.Notes, fmt.Sprintf("%d lockfile entries are not reachable from the selected dependency groups", n))
 	}
 }
 

@@ -91,7 +91,7 @@ func loadPoetry(p *project, root *model.Component, opt common.Options) (*model.G
 	direct, devDirect, extras := p.py.direct()
 	reportUnlocked(g, "poetry.lock", "pyproject.toml", p.declaredNames(direct, devDirect, extras, opt.IncludeDev),
 		func(n string) bool { return len(ix[n]) > 0 })
-	linkDirect(g, ix, direct, devDirect, extras, opt.IncludeDev)
+	linkDirect(g, ix, direct, devDirect, extras, opt.IncludeDev, nil)
 	spliceExternal(g, external, "poetry.lock")
 	return g, nil
 }

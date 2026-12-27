@@ -445,7 +445,8 @@ func TestPNPMKeys(t *testing.T) {
 		{"9.0", "alias", "@s/real@1.0.0", "@s/real@1.0.0", "@s/real", "1.0.0"},
 		{"9.0", "git", "https://host/x/tar.gz/abc", "git@https://host/x/tar.gz/abc", "git", "https://host/x/tar.gz/abc"},
 		{"9.0", "a", "link:../a", "", "", ""},
-		{"6.0", "a", "file:../a", "", "", ""},
+		{"6.0", "a", "file:../a", "file:../a", "file:../a", ""},
+		{"9.0", "a", "file:../a(@s/c@2.0.0)", "a@file:../a(@s/c@2.0.0)", "a", "file:../a"},
 		{nil, "a", "1.0.0", "/a/1.0.0", "a", "1.0.0"},
 	} {
 		v := (&pnpmLock{LockfileVersion: c.version}).keys()

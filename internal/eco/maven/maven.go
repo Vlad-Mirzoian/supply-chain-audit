@@ -267,26 +267,18 @@ func (p *loader) explainProfiles() {
 		}
 		return c.String() + " is not used"
 	}); len(chosen) > 0 {
-		p.merged.Notes = append(p.merged.Notes, "profiles decided for "+assumedBuild+": "+listSome(chosen))
+		p.merged.Notes = append(p.merged.Notes, "profiles decided for "+assumedBuild+": "+common.List(chosen))
 	}
 	if off := list(func(e *Effective) []choice { return e.inactive }, choice.String); len(off) > 0 {
-		p.merged.Notes = append(p.merged.Notes, "profiles that change the dependencies but are not used by a build without options, so they are not analysed: "+listSome(off))
+		p.merged.Notes = append(p.merged.Notes, "profiles that change the dependencies but are not used by a build without options, so they are not analysed: "+common.List(off))
 	}
-}
-
-// listSome joins the first five names and says how many follow.
-func listSome(names []string) string {
-	if n := len(names) - 5; n > 0 {
-		names = append(names[:5:5], fmt.Sprintf("… %d more", n))
-	}
-	return strings.Join(names, ", ")
 }
 
 // dropSnapshotRepositories removes the repositories that serve only SNAPSHOT
 // versions if the project is known to use none: Maven does not ask them for
 // anything else.
 func (p *loader) dropSnapshotRepositories() {
-	if len(p.merged.Incomplete) > 0 || slices.ContainsFunc(p.modules, func(m *module) bool { return m.eff.snapshots }) {
+	if len(p.merged.Incomplete) > 0 || slices.ContainsFunc(p.modules, func(m *module) bool { return m.eff.snapshots || len(m.eff.Problems) > 0 }) {
 		return
 	}
 	for id, c := range p.merged.Nodes {

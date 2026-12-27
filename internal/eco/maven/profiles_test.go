@@ -81,8 +81,9 @@ func TestMavenConfig(t *testing.T) {
 		"-Pa -Dx=1 -Dy -B\n":                {on: []string{"a"}, props: map[string]string{"x": "1", "y": "true"}},
 		"-P -a\n--define\nx=a b\n-Dz = 1\n": {off: []string{"a"}, props: map[string]string{"x": "a b", "z": " 1"}},
 		"-P a -Dx=1\n":                      {on: []string{"a"}, props: map[string]string{"x": "1"}},
-		"-s .mvn/settings.xml\n-gs=a.xml\n--settings\nb.xml\n-f c.xml\n-fae\n--fail-fast": {files: []string{".mvn/settings.xml", "a.xml", "b.xml", "c.xml"}},
-		"-pl\nx\n--projects=y\n-P": {},
+		"-s .mvn/settings.xml\n-gs=a.xml\n--sett\nb.xml\n-fc.xml\n-fae\n--fail-fast\n-sd.xml\n--file=e.xml": {files: []string{".mvn/settings.xml", "a.xml", "b.xml", "c.xml", "d.xml", "e.xml"}},
+		"--define=x --activate a\n": {on: []string{"a"}, props: map[string]string{"x": "true"}},
+		"-pl\nx\n--projects=y\n-P":  {},
 	} {
 		got := parseOptions(text, "true")
 		if !slices.Equal(got.on, want.on) || !slices.Equal(got.off, want.off) || len(got.props) != len(want.props) || !slices.Equal(got.files, want.files) {
@@ -118,7 +119,7 @@ func TestMavenConfig(t *testing.T) {
 	for _, c := range []struct {
 		settings string
 		want     int
-	}{{"<settings><servers/></settings>", 0}, {"<settings><mirrors><mirror><url>x</url></mirror></mirrors></settings>", 1}, {"", 1}} {
+	}{{"<settings><servers/></settings>", 0}, {"<settings><mirrors><mirror><url>x</url></mirror></mirrors></settings>", 1}, {"<settings><servers/><s:proxies xmlns:s='x'/></settings>", 1}, {"<project/>", 1}, {"<settings>", 1}, {"", 1}} {
 		if err := os.WriteFile(filepath.Join(root, ".mvn", "s.xml"), []byte(c.settings), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -274,6 +275,7 @@ func TestSnapshotRepositories(t *testing.T) {
 		{"<dependencies>" + xmlDep("a", "1") + "</dependencies>" + plugin("2-SNAPSHOT"), all},
 		{"<dependencies>" + xmlDep("a", "1") + "</dependencies>" + plugin("1</version><dependencies>"+xmlDep("x", "2-SNAPSHOT")+"</dependencies><version>1"), all},
 		{bom, all},
+		{"<dependencies>" + xmlDep("a", "1") + "</dependencies>" + plugin("[1,)"), all}, {"<dependencies>" + xmlDep("a", "1") + "</dependencies>" + plugin("${none}"), all},
 		{"<profiles>" + xmlProfile("p", "<property><name>env.CI</name></property>", "<dependencies>"+xmlDep("a", "1")+"</dependencies>") + "</profiles>", all},
 		{"<name>child</name>", "https://all.example/ https://plug.example/"},
 	} {

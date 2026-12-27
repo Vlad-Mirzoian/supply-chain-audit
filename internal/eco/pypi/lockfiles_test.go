@@ -603,3 +603,45 @@ func TestPipfileSources(t *testing.T) {
 		t.Errorf("first source: %q", r)
 	}
 }
+
+// An entry of a Python lockfile that nothing leads to is named, also without the
+// development dependencies; pipenv installs such an entry.
+func TestPythonLeftOver(t *testing.T) {
+	entry := func(name, more string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"1\"\nsource = { registry = \"https://pypi.org/simple\" }\n" + more
+	}
+	const app = "[[package]]\nname = \"app\"\nversion = \"1\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"a\", extra = [\"x\"] }]\n[package.dev-dependencies]\ndev = [{ name = \"d\", extra = [\"y\"] }]\n"
+	const py = "[project]\nname = \"app\"\ndependencies = [\"a[x]\"]\n[dependency-groups]\ndev = [\"d[y]\"]\n"
+	uv := app + entry("a", "[package.optional-dependencies]\nx = [{ name = \"ax\" }]\n") + entry("ax", "") + entry("d", "[package.optional-dependencies]\ny = [{ name = \"dy\" }]\n") + entry("dy", "")
+	pip := func(names ...string) string {
+		var s []string
+		for _, n := range names {
+			s = append(s, `"`+n+`": {"version": "==1", "index": "pypi"}`)
+		}
+		return "{" + strings.Join(s, ",") + "}"
+	}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		dev   bool
+		want  string
+		left  string
+	}{
+		{"uv", map[string]string{"pyproject.toml": py, "uv.lock": uv}, false, "a@1/1 ax@1/2", ""},
+		{"uv, more", map[string]string{"pyproject.toml": py, "uv.lock": uv + entry("z", "dependencies = [{ name = \"zz\" }]\n") + entry("zz", "")}, false, "a@1/1 ax@1/2", "uv.lock: 2 entries that no dependency leads to are not analysed: z 1, zz 1"},
+		{"uv, groups of a workspace without a package", map[string]string{"pyproject.toml": "[dependency-groups]\ndev = [\"d\"]\n", "uv.lock": "[manifest]\nmembers = []\n[manifest.dependency-groups]\ndev = [{ name = \"d\" }]\n" + entry("d", "")}, true, "d@1/1", ""},
+		{"poetry", map[string]string{"pyproject.toml": py, "poetry.lock": entry("a", "") + entry("d", "")}, false, "a@1/1", ""},
+		{"poetry, more", map[string]string{"pyproject.toml": py, "poetry.lock": entry("a", "") + entry("d", "") + entry("z", "")}, true, "a@1/1 d@1/1", "poetry.lock: 1 entry that no dependency leads to is not analysed: z 1"},
+		{"poetry, no list to compare with", map[string]string{"poetry.lock": entry("a", "") + entry("z", "")}, true, "a@1/1 z@1/1", ""},
+		{"pipenv", map[string]string{"Pipfile": "[packages]\na = \"*\"\n[dev-packages]\nd = \"*\"\n", "Pipfile.lock": `{"default": ` + pip("a", "z") + `, "develop": ` + pip("d") + `}`}, false, "a@1/1 z@1/1", ""},
+	} {
+		dir := writeProject(t, c.files)
+		g, err := Plugin{}.Load(context.Background(), dir, common.Options{IncludeDev: c.dev})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if inc := strings.Join(g.Incomplete, "\n"); purls(g) != c.want || !strings.HasPrefix(inc, c.left) || (inc == "") != (c.left == "") {
+			t.Errorf("%s: %q, want %q; incomplete %q, want %q", c.name, purls(g), c.want, inc, c.left)
+		}
+	}
+}

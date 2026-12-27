@@ -3,6 +3,7 @@
 package maven
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"maps"
@@ -118,8 +119,7 @@ func readOptions(root, dir string) (o options, skipped []string) {
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(d, file)
 		}
-		text, err := readInside(root, file)
-		if err == nil && text != "" && !settingsMatter.MatchString(text) {
+		if text, err := readInside(root, file); err == nil && harmless(text) {
 			continue
 		}
 		skipped = append(skipped, fmt.Sprintf(".mvn/maven.config uses %s for every build, which ssca does not follow: its profiles, mirrors or modules are not known", f))
@@ -127,9 +127,25 @@ func readOptions(root, dir string) (o options, skipped []string) {
 	return o, skipped
 }
 
-// settingsMatter matches the parts of settings.xml, and the beginning of a POM,
-// that change what a build installs.
-var settingsMatter = regexp.MustCompile(`<(mirror|profile|activeProfile|project)[\s>]`)
+// harmless reports whether a settings.xml has only elements that do not change
+// what a build installs.
+func harmless(text string) bool {
+	var settings struct {
+		XMLName  xml.Name
+		Elements []struct {
+			XMLName xml.Name
+		} `xml:",any"`
+	}
+	if xml.Unmarshal([]byte(text), &settings) != nil || settings.XMLName.Local != "settings" {
+		return false
+	}
+	for _, e := range settings.Elements {
+		if !slices.Contains([]string{"servers", "offline", "interactiveMode"}, e.XMLName.Local) {
+			return false
+		}
+	}
+	return true
+}
 
 // readInside reads a file of the repository, "" if there is none.
 func readInside(root, file string) (string, error) {
@@ -199,17 +215,34 @@ func parseOptions(text, plain string) options {
 	return o
 }
 
+// longOptions are the options of Maven that matter here, with their short name.
+var longOptions = []struct {
+	name  string
+	short byte
+}{{"--activate-profiles", 'P'}, {"--define", 'D'}, {"--settings", 's'}, {"--global-settings", 's'}, {"--project-settings", 's'}, {"--file", 'f'}}
+
 // cutOption splits "-Pvalue", "-P value" and "--activate-profiles=value", and
-// the same for -D, -s (also -gs) and -f. Other options are 0.
+// the same for -D, -s (also -gs and -ps) and -f. Other options are 0. Maven
+// takes a long name that is cut short as well.
 func cutOption(arg string) (opt byte, value string) {
-	for _, o := range []struct {
-		short byte
-		name  string
-	}{{'P', "-P"}, {'D', "-D"}, {'P', "--activate-profiles"}, {'D', "--define"}, {'s', "-s"}, {'s', "--settings"}, {'s', "-gs"},
-		{'s', "--global-settings"}, {'s', "-ps"}, {'s', "--project-settings"}, {'f', "-f"}, {'f', "--file"}} {
-		rest, ok := strings.CutPrefix(arg, o.name)
-		if ok && (o.name == "-P" || o.name == "-D" || rest == "" || rest[0] == '=' || rest[0] == ' ') {
-			return o.short, strings.TrimSpace(strings.TrimPrefix(rest, "="))
+	if strings.HasPrefix(arg, "--") {
+		name, value := arg, ""
+		if i := strings.IndexAny(arg, "= "); i > 0 {
+			name, value = arg[:i], strings.TrimSpace(arg[i+1:])
+		}
+		for _, o := range longOptions {
+			if len(name) > 2 && strings.HasPrefix(o.name, name) {
+				return o.short, value
+			}
+		}
+		return 0, ""
+	}
+	for _, o := range []string{"-P", "-D", "-gs", "-ps", "-s", "-f"} {
+		if rest, ok := strings.CutPrefix(arg, o); ok {
+			if o == "-f" && slices.Contains([]string{"ae", "f", "n"}, rest) { // how to go on after an error
+				return 0, ""
+			}
+			return o[len(o)-1], strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), "="))
 		}
 	}
 	return 0, ""

@@ -32,6 +32,7 @@ type manifest struct {
 	members              []*manifest
 	dir                  string   // of a workspace member, relative to the project
 	notes                []string // for the graph
+	unread               []string // members whose dependencies are not known
 }
 
 func readManifest(dir string) (*manifest, error) {
@@ -53,30 +54,7 @@ func readManifest(dir string) (*manifest, error) {
 	if m.Version == "" {
 		m.Version = "0.0.0"
 	}
-	// workspace members (yarn and npm "workspaces" field)
-	var pats []string
-	if json.Unmarshal(m.Workspaces, &pats) != nil {
-		var obj struct {
-			Packages []string `json:"packages"`
-		}
-		if _, err := common.DecodeJSON(m.Workspaces, &obj); err == nil {
-			pats = obj.Packages
-		}
-	}
-	for _, pat := range pats {
-		dirs, _ := filepath.Glob(filepath.Join(dir, pat))
-		for _, d := range dirs {
-			if b, err := os.ReadFile(filepath.Join(d, "package.json")); err == nil {
-				var wm manifest
-				if _, err := common.DecodeJSON(b, &wm); err == nil {
-					if rel, err := filepath.Rel(dir, d); err == nil {
-						wm.dir = filepath.ToSlash(rel)
-					}
-					m.members = append(m.members, &wm)
-				}
-			}
-		}
-	}
+	m.readMembers(dir)
 	return &m, nil
 }
 

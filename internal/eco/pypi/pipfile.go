@@ -85,21 +85,20 @@ func loadPipfile(ctx context.Context, pr *project, root *model.Component, opt co
 	}
 	direct, dev := pipfileDirect(pr.dir)
 	checkPipfile(g, pr, direct, dev, lf.Default, lf.Develop, opt.IncludeDev)
-	if len(direct) == 0 && len(dev) == 0 {
-		// no Pipfile: the entries that nothing depends on are direct, those of
-		// the develop section development dependencies
-		required := requiredByOthers(g)
-		for n, id := range p.ids {
-			switch {
-			case required[id]:
-			case g.Nodes[id].Scope == model.ScopeDev:
-				dev[n] = true
-			default:
-				direct[n] = true
-			}
+	// pipenv installs every entry. Without a Pipfile, and for entries that it
+	// does not lead to, those that nothing depends on are direct
+	required := requiredByOthers(g)
+	left := leftOver(g, p.ix, nil, direct, dev)
+	for n, id := range p.ids {
+		switch {
+		case required[id] || !slices.Contains(left, id):
+		case g.Nodes[id].Scope == model.ScopeDev:
+			dev[n] = true
+		default:
+			direct[n] = true
 		}
 	}
-	linkDirect(g, p.ix, direct, dev, nil, opt.IncludeDev)
+	linkDirect(g, p.ix, direct, dev, nil, opt.IncludeDev, nil)
 	return g, nil
 }
 

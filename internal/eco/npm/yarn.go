@@ -16,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
@@ -59,6 +60,19 @@ type yarnEntry struct {
 	integrity string
 	deps      map[string]string
 	optional  map[string]bool // deps that are optional dependencies
+	local     bool            // a folder (portal:) that is no package but has dependencies
+}
+
+// name returns the name of the package; an alias ("x@npm:real@^1") is the real
+// package.
+func (e *yarnEntry) name() string {
+	name := yarnName(e.specs[0])
+	if real, ok := strings.CutPrefix(e.specs[0], name+"@npm:"); ok {
+		if at := strings.LastIndex(real, "@"); at >= 0 {
+			name = real[:at]
+		}
+	}
+	return name
 }
 
 // yarnName returns the package name of a key: an alias
@@ -88,7 +102,9 @@ type yarnLock struct {
 	bySpec   map[string]*yarnEntry
 	byName   map[string][]*yarnEntry
 	ids      map[*yarnEntry]string
-	q        []*yarnEntry // entries whose dependencies are not read yet
+	q        []*yarnEntry        // entries whose dependencies are not read yet
+	done     map[*yarnEntry]bool // those that were read
+	folders  map[string]bool     // node and folder (portal:) whose dependencies it has
 }
 
 // parseYarnLock reads yarn v1 lockfiles and yarn berry (v2+) YAML lockfiles.
@@ -98,9 +114,11 @@ func parseYarnLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 		return nil, err
 	}
 	l := &yarnLock{g: model.NewGraph(rootComponent(m)), m: m, md: newMissing("yarn.lock"), members: map[string]bool{}, soft: map[string]bool{},
-		catalogs: yarnCatalogs(filepath.Dir(file)), bySpec: map[string]*yarnEntry{}, byName: map[string][]*yarnEntry{}, ids: map[*yarnEntry]string{}}
+		catalogs: yarnCatalogs(filepath.Dir(file)), bySpec: map[string]*yarnEntry{}, byName: map[string][]*yarnEntry{}, ids: map[*yarnEntry]string{},
+		done: map[*yarnEntry]bool{}, folders: map[string]bool{}}
 	var entries []*yarnEntry
-	if strings.Contains(string(b), "__metadata:") {
+	berry := strings.Contains(string(b), "__metadata:")
+	if berry {
 		entries, err = parseYarnBerry(b, l.soft)
 	} else {
 		entries, err = parseYarnV1(string(b))
@@ -124,7 +142,9 @@ func parseYarnLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 		}
 	}
 	l.walk()
+	l.addLeftOver(l.leftOver(entries), berry)
 	l.md.report(l.g)
+	l.g.Incomplete = append(l.g.Incomplete, m.unread...)
 	// yarn.lock records no scopes: a package is runtime if a runtime
 	// dependency of the project needs it, otherwise optional or dev
 	l.g.PropagateScopes()
@@ -163,13 +183,12 @@ func (l *yarnLock) addDirect(parent string, deps map[string]string, s model.Scop
 
 // walk adds the dependencies of the entries that were reached.
 func (l *yarnLock) walk() {
-	seen := map[*yarnEntry]bool{}
 	for ; len(l.q) > 0; l.q = l.q[1:] {
 		e := l.q[0]
-		if seen[e] {
+		if l.done[e] {
 			continue
 		}
-		seen[e] = true
+		l.done[e] = true
 		from := l.node(e)
 		c := l.g.Nodes[from]
 		parent := yarnParent{c.FullName(), e.version}
@@ -183,7 +202,14 @@ func (l *yarnLock) walk() {
 // queues the entry. A dependency without one is reported with the name by of
 // the package that declares it, unless it is optional or local.
 func (l *yarnLock) follow(from, by string, parent yarnParent, name, rng string, s model.Scope, optional bool) {
-	if e := l.find(parent, name, rng); e != nil {
+	if e := l.find(parent, name, rng); e != nil && e.local {
+		if k := from + " " + e.specs[0]; !l.folders[k] {
+			l.folders[k] = true
+			for _, n := range sortedKeys(e.deps) {
+				l.follow(from, name, yarnParent{name, e.version}, n, e.deps[n], s, optional || e.optional[n])
+			}
+		}
+	} else if e != nil {
 		l.g.AddEdge(model.Edge{From: from, To: l.node(e), Range: rng, Scope: s})
 		l.q = append(l.q, e)
 	} else if !optional && !l.local(name, rng) {
@@ -197,19 +223,73 @@ func (l *yarnLock) node(e *yarnEntry) string {
 	if id, ok := l.ids[e]; ok {
 		return id
 	}
-	name := yarnName(e.specs[0])
-	if real, ok := strings.CutPrefix(e.specs[0], name+"@npm:"); ok {
-		if at := strings.LastIndex(real, "@"); at >= 0 {
-			name = real[:at]
-		}
-	}
-	c := npmComponent(name, e.version)
+	c := npmComponent(e.name(), e.version)
 	c.Resolved, c.Source = e.resolved, "yarn.lock"
 	if h := cmp.Or(e.integrity, yarnSHA1(e.resolved)); h != "" {
 		c.Integrity = []string{h}
 	}
 	l.ids[e] = addNode(l.g, c).PURL
 	return l.ids[e]
+}
+
+// leftOver returns the entries that no dependency of the project or of a member
+// leads to, development dependencies included. An entry with a package that
+// another one has is not among them (yarn 4 keeps the original of a patch).
+func (l *yarnLock) leftOver(entries []*yarnEntry) []*yarnEntry {
+	reached, packages := map[*yarnEntry]bool{}, map[string]bool{}
+	var q []*yarnEntry
+	visit := func(parent yarnParent, deps map[string]string) {
+		for name, rng := range deps {
+			if e := l.find(parent, name, rng); e != nil && !reached[e] {
+				reached[e] = true
+				q = append(q, e)
+			}
+		}
+	}
+	for _, m := range append([]*manifest{l.m}, l.m.members...) {
+		for _, deps := range []map[string]string{m.Dependencies, m.OptionalDependencies, m.DevDependencies} {
+			visit(yarnParent{name: m.Name}, deps)
+		}
+	}
+	for ; len(q) > 0; q = q[1:] {
+		packages[q[0].name()+"@"+q[0].version] = true
+		visit(yarnParent{q[0].name(), q[0].version}, q[0].deps)
+	}
+	return slices.DeleteFunc(slices.Clone(entries), func(e *yarnEntry) bool {
+		return reached[e] || packages[e.name()+"@"+e.version]
+	})
+}
+
+// addLeftOver analyses the entries of leftOver if yarn installs them: yarn 4
+// adds dependencies to some packages itself and installs the whole lockfile.
+// yarn 1 leaves such entries out, unless ssca did not understand what needs them.
+func (l *yarnLock) addLeftOver(left []*yarnEntry, berry bool) {
+	if len(left) == 0 {
+		return
+	}
+	names, needed := make([]string, len(left)), map[*yarnEntry]bool{}
+	for i, e := range left {
+		names[i] = e.name() + "@" + e.version
+		for n, rng := range e.deps {
+			if to := l.find(yarnParent{e.name(), e.version}, n, rng); to != e {
+				needed[to] = true
+			}
+		}
+	}
+	if !berry {
+		l.g.Incomplete = append(l.g.Incomplete, common.LeftOver("yarn.lock", names))
+		return
+	}
+	l.g.Notes = append(l.g.Notes, fmt.Sprintf("yarn.lock: no dependency leads to %d of the entries; yarn installs them, so they are analysed as dependencies of the project: %s", len(left), common.List(names)))
+	for _, all := range []bool{false, true} { // first those that no other one needs
+		for _, e := range left {
+			if !l.done[e] && !e.local && (all || !needed[e]) {
+				l.g.AddEdge(model.Edge{From: l.g.Root, To: l.node(e), Scope: model.ScopeRuntime})
+				l.q = append(l.q, e)
+				l.walk()
+			}
+		}
+	}
 }
 
 // yarnParent is the package that declares a dependency.
@@ -508,13 +588,14 @@ func parseYarnBerry(b []byte, soft map[string]bool) ([]*yarnEntry, error) {
 		if k == "__metadata" {
 			continue
 		}
-		if v.LinkType == "soft" {
+		portal := strings.Contains(v.Resolution, "@portal:")
+		if v.LinkType == "soft" && !portal {
 			for _, s := range strings.Split(k, ",") {
 				soft[strings.TrimSpace(s)] = true
 			}
 			continue
 		}
-		e := &yarnEntry{version: v.Version, resolved: berrySource(v.Resolution), deps: map[string]string{}, optional: map[string]bool{}}
+		e := &yarnEntry{version: v.Version, resolved: berrySource(v.Resolution), deps: map[string]string{}, optional: map[string]bool{}, local: portal}
 		for _, s := range strings.Split(k, ",") {
 			e.specs = append(e.specs, strings.TrimSpace(s))
 		}

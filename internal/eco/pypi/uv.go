@@ -73,7 +73,11 @@ type uvGraph struct {
 
 func loadUV(p *project, root *model.Component, opt common.Options) (*model.Graph, error) {
 	var lf struct {
-		Package []uvPackage `toml:"package"`
+		Package  []uvPackage `toml:"package"`
+		Manifest struct {
+			Requirements []uvDep            `toml:"requirements"`
+			Groups       map[string][]uvDep `toml:"dependency-groups"`
+		} `toml:"manifest"`
 	}
 	odd, err := common.DecodeTOML(filepath.Join(p.dir, "uv.lock"), &lf)
 	if err != nil {
@@ -84,6 +88,11 @@ func loadUV(p *project, root *model.Component, opt common.Options) (*model.Graph
 	u.g.Inputs = []string{"uv.lock"}
 	if len(odd) > 0 {
 		u.g.Notes = append(u.g.Notes, common.KeyNote("uv.lock", odd))
+	}
+	if m := lf.Manifest; len(m.Requirements)+len(m.Groups) > 0 {
+		// a workspace whose root is no package: the lockfile has its groups here
+		u.pkgs = append(u.pkgs, uvPackage{Source: map[string]any{"virtual": "."}, Dependencies: m.Requirements, DevDependencies: m.Groups})
+		u.ids = append(u.ids, "")
 	}
 	for i, pkg := range u.pkgs {
 		if pkg.isProject() {
@@ -96,7 +105,13 @@ func loadUV(p *project, root *model.Component, opt common.Options) (*model.Graph
 	u.addExtras(opt.IncludeDev)
 	u.checkManifest(p, opt.IncludeDev)
 	direct, dev, extras := u.directNames()
-	linkDirect(u.g, u.ix, direct, dev, extras, opt.IncludeDev)
+	optional := map[string][]string{}
+	for i, pkg := range u.pkgs {
+		for _, d := range groups(pkg.OptionalDependencies) {
+			optional[u.ids[i]] = append(optional[u.ids[i]], u.targets(d)...)
+		}
+	}
+	linkDirect(u.g, u.ix, direct, dev, extras, opt.IncludeDev, optional)
 	spliceExternal(u.g, u.external, "uv.lock")
 	return u.g, nil
 }

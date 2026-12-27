@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
@@ -49,6 +50,8 @@ type pnpmLock struct {
 	pnpmImporter    `yaml:",inline"`
 	Packages        map[string]pnpmPkg `yaml:"packages"`
 	Snapshots       map[string]pnpmPkg `yaml:"snapshots"`
+
+	own map[string]bool // package keys of the first of two documents: pnpm itself
 }
 
 func depVersion(n yaml.Node) string {
@@ -107,12 +110,20 @@ func readPnpmLock(file string) (*pnpmLock, error) {
 	}
 	lf := &pnpmLock{Importers: map[string]pnpmImporter{}, Overrides: map[string]string{}, Packages: map[string]pnpmPkg{}, Snapshots: map[string]pnpmPkg{}}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
-	for {
+	for n := 0; ; n++ {
 		var doc pnpmLock
 		if err := dec.Decode(&doc); err == io.EOF {
 			break
 		} else if err != nil {
 			return nil, fmt.Errorf("pnpm-lock.yaml: %w", err)
+		}
+		if n == 1 {
+			lf.own = map[string]bool{}
+			for _, m := range []map[string]pnpmPkg{lf.Packages, lf.Snapshots} {
+				for k := range m {
+					lf.own[k] = true
+				}
+			}
 		}
 		if doc.LockfileVersion != nil {
 			lf.LockfileVersion = doc.LockfileVersion
@@ -142,12 +153,16 @@ func (lf *pnpmLock) keys() pnpmKeys {
 	return pnpmKeys{major}
 }
 
-// key returns the package key of a dependency reference, "" for a local
+// key returns the package key of a dependency reference, "" for a link to a
 // folder.
 func (v pnpmKeys) key(name, ver string) string {
 	switch {
-	case strings.HasPrefix(ver, "link:") || strings.HasPrefix(ver, "file:"):
+	case strings.HasPrefix(ver, "link:"):
 		return ""
+	case strings.HasPrefix(ver, "file:") && v.major >= 9:
+		return name + "@" + ver
+	case strings.HasPrefix(ver, "file:"):
+		return ver
 	case strings.HasPrefix(ver, "/"): // already a key (alias in version 5 and 6)
 		return ver
 	case v.major >= 9 && strings.LastIndex(stripPeers(ver), "@") > 0: // alias "real@1.0.0"
@@ -163,6 +178,12 @@ func (v pnpmKeys) key(name, ver string) string {
 // parse returns the name and version of a package key without its peers.
 func (v pnpmKeys) parse(k string) (name, ver string) {
 	k = stripPeers(strings.TrimPrefix(k, "/"))
+	if i := strings.Index(k, "@file:"); i > 0 && v.major >= 9 {
+		return k[:i], k[i+1:]
+	}
+	if strings.HasPrefix(k, "file:") { // the entry has the name and version
+		return k, ""
+	}
 	i := -1
 	if v.major >= 6 {
 		i = strings.LastIndex(k, "@")
@@ -185,6 +206,8 @@ type pnpmGraph struct {
 	md   *missingDeps
 	ids  map[string]string // package key -> purl
 	q    []string          // package keys whose dependencies are not read yet
+	// node and folder (file:) whose dependencies it has
+	folders map[string]bool
 }
 
 func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, error) {
@@ -192,7 +215,7 @@ func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 	if err != nil {
 		return nil, err
 	}
-	p := &pnpmGraph{g: model.NewGraph(rootComponent(m)), lf: lf, keys: lf.keys(), md: newMissing("pnpm-lock.yaml"), ids: map[string]string{}}
+	p := &pnpmGraph{g: model.NewGraph(rootComponent(m)), lf: lf, keys: lf.keys(), md: newMissing("pnpm-lock.yaml"), ids: map[string]string{}, folders: map[string]bool{}}
 	p.g.Inputs = []string{filepath.Base(file)}
 	p.checkImporter(m, includeDev)
 	for _, name := range sortedKeys(lf.Importers) {
@@ -207,6 +230,7 @@ func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 		}
 	}
 	p.walk()
+	p.nameLeftOver()
 	p.md.report(p.g)
 	p.g.PropagateScopes()
 	p.g.ComputeDepths()
@@ -256,13 +280,7 @@ func (p *pnpmGraph) checkImporter(m *manifest, includeDev bool) {
 // addDirect adds the dependencies of an importer.
 func (p *pnpmGraph) addDirect(deps map[string]yaml.Node, s model.Scope) {
 	for _, name := range sortedKeys(deps) {
-		id := p.follow(name, depVersion(deps[name]), "package.json", s == model.ScopeOptional)
-		if id == "" {
-			continue
-		}
-		n := p.g.Nodes[id]
-		n.Scope = minScope(n.Scope, s)
-		p.g.AddEdge(model.Edge{From: p.g.Root, To: id, Scope: s})
+		p.follow(p.g.Root, name, depVersion(deps[name]), "package.json", s, s == model.ScopeOptional)
 	}
 }
 
@@ -278,30 +296,90 @@ func (p *pnpmGraph) walk() {
 		from, s := p.node(k), p.snapshot(k)
 		for i, deps := range []map[string]string{s.Dependencies, s.OptionalDependencies} {
 			for _, name := range sortedKeys(deps) {
-				if to := p.follow(name, deps[name], strings.TrimPrefix(from, "pkg:npm/"), i == 1); to != "" {
-					p.g.AddEdge(model.Edge{From: from, To: to})
-				}
+				p.follow(from, name, deps[name], strings.TrimPrefix(from, "pkg:npm/"), "", i == 1)
 			}
 		}
 	}
 }
 
-// follow returns the node of a dependency of the package by and queues it. It
-// returns "" for a local folder and for a dependency without an entry, which
-// is reported unless it is optional.
-func (p *pnpmGraph) follow(name, ver, by string, optional bool) string {
+// follow adds the edge from a node to a dependency of the package by and queues
+// it. A dependency without an entry is reported unless it is optional. A folder
+// of the project (file:) is no package; what it needs belongs to the node.
+func (p *pnpmGraph) follow(from, name, ver, by string, s model.Scope, optional bool) {
 	k := p.keys.key(name, ver)
-	if k == "" {
-		return ""
-	}
-	if !p.known(k) {
+	switch {
+	case k == "":
+	case !p.known(k):
 		if !optional {
 			p.md.add(name, ver, by)
 		}
-		return ""
+	case p.pkg(k).Resolution.Directory != "":
+		if p.folders[from+" "+k] {
+			return
+		}
+		p.folders[from+" "+k] = true
+		for i, deps := range []map[string]string{p.snapshot(k).Dependencies, p.snapshot(k).OptionalDependencies} {
+			for _, n := range sortedKeys(deps) {
+				p.follow(from, n, deps[n], name, s, optional || i == 1)
+			}
+		}
+	default:
+		p.q = append(p.q, k)
+		id := p.node(k)
+		if s != "" {
+			n := p.g.Nodes[id]
+			n.Scope = minScope(n.Scope, s)
+		}
+		p.g.AddEdge(model.Edge{From: from, To: id, Scope: s})
 	}
-	p.q = append(p.q, k)
-	return p.node(k)
+}
+
+// nameLeftOver reports the packages of the lockfile that no dependency of the
+// project leads to, development dependencies included. pnpm does not install
+// them, unless ssca did not understand what needs them.
+func (p *pnpmGraph) nameLeftOver() {
+	reached := map[string]bool{}
+	var q []string
+	visit := func(name, ver string) {
+		if k := p.keys.key(name, ver); k != "" && !reached[k] && p.known(k) {
+			reached[k] = true
+			q = append(q, k)
+		}
+	}
+	for _, imp := range p.lf.Importers {
+		for _, deps := range []map[string]yaml.Node{imp.Dependencies, imp.DevDependencies, imp.OptionalDependencies} {
+			for n, ref := range deps {
+				visit(n, depVersion(ref))
+			}
+		}
+	}
+	for ; len(q) > 0; q = q[1:] {
+		reached[stripPeers(q[0])] = true
+		s := p.snapshot(q[0])
+		for _, deps := range []map[string]string{s.Dependencies, s.OptionalDependencies} {
+			for n, ver := range deps {
+				visit(n, ver)
+			}
+		}
+	}
+	left, own := map[string]bool{}, map[string]bool{}
+	for _, m := range []map[string]pnpmPkg{p.lf.Packages, p.lf.Snapshots} {
+		for k := range m {
+			switch id := stripPeers(strings.TrimPrefix(k, "/")); {
+			case reached[k] || reached[stripPeers(k)]:
+			case p.lf.own[k]:
+				own[id] = true
+			default:
+				left[id] = true
+			}
+		}
+	}
+	if len(left) > 0 {
+		p.g.Incomplete = append(p.g.Incomplete, common.LeftOver("pnpm-lock.yaml", sortedKeys(left)))
+	}
+	if len(own) > 0 {
+		p.g.Notes = append(p.g.Notes, fmt.Sprintf("pnpm-lock.yaml: %d packages of pnpm itself (packageManager, configDependencies) are not analysed: %s", len(own), common.List(sortedKeys(own))))
+	}
 }
 
 func (p *pnpmGraph) known(k string) bool {
@@ -309,6 +387,14 @@ func (p *pnpmGraph) known(k string) bool {
 	_, pkg := p.lf.Packages[k]
 	_, base := p.lf.Packages[stripPeers(k)]
 	return snapshot || pkg || base
+}
+
+// pkg returns the entry with the source of a package.
+func (p *pnpmGraph) pkg(k string) pnpmPkg {
+	if e, ok := p.lf.Packages[k]; ok {
+		return e
+	}
+	return p.lf.Packages[stripPeers(k)]
 }
 
 // snapshot returns the entry that lists the dependencies of a package: the
