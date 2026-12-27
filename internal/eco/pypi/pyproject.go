@@ -67,7 +67,7 @@ func (p *project) repos() []model.Repository {
 	add := func(kind string, urls ...string) {
 		for _, u := range urls {
 			if u != "" {
-				out = append(out, model.Repository{URL: u, DeclaredIn: file, Kind: kind})
+				out = append(out, model.Repository{URL: withoutUser(u), DeclaredIn: file, Kind: kind})
 			}
 		}
 	}

@@ -154,7 +154,7 @@ var pytorch = []string{"https://download.pytorch.org/whl/", "https://download-r2
 // address: a mirror named in the policy, the organisation's registry or
 // PyTorch, over HTTPS.
 func (v *Verifier) acceptedIndex(u string) bool {
-	return v.acceptedMirror(u) || slices.ContainsFunc(pytorch, func(p string) bool { return strings.HasPrefix(u+"/", p) })
+	return v.acceptedMirror(u) || strings.HasPrefix(u, "https://") && slices.ContainsFunc(pytorch, func(p string) bool { return underURL(u+"/", p) })
 }
 
 // pypiSource returns the address outside of PyPI from which a lockfile installs
@@ -432,6 +432,9 @@ func underURL(u, base string) bool {
 		return ""
 	}
 	b, x := strip(base), strip(u)
+	if slices.Contains(strings.Split(strings.ReplaceAll(x, "%2e", "."), "/"), "..") {
+		return false // https://mirror/npm/../other leaves the folder
+	}
 	return b != "" && x != "" && strings.HasPrefix(x, strings.TrimSuffix(b, "/")+"/")
 }
 

@@ -79,3 +79,61 @@ func TestSourceConstraints(t *testing.T) {
 		t.Errorf("unconstrained package filtered: %v", got)
 	}
 }
+
+// PEP 440: the spelling of a version does not matter, and a specifier set
+// contains pre-releases; selecting them is another question.
+func TestSatisfies(t *testing.T) {
+	for _, c := range []struct {
+		version, spec string
+		want          bool
+	}{
+		{"2.0rc1", "", true}, {"2.0rc1", "*", true}, {"2.0rc1", ">=1.17", true}, {"2.0rc1", "<2.0", false}, {"2.0rc1", ">=2.0", false},
+		{"1.0.0b2", ">=1.0.0.beta2", true}, {"1.0.0b1", ">=1.0.0.beta2", false}, {"1.0.0b2", "==1.0.0-beta.2", true}, {"1.0.0", ">=1.0.0.beta2", true},
+		{"1.0.0rc3", "==1.0.0.RC3", true}, {"1.4.2", "~=1.4.0.alpha1", true}, {"1.5", "~=1.4.0.alpha1", false}, {"1.0.post3", ">=1.0-2", true}, {"1.0.post1", ">=1.0-2", false},
+		{"1.2.3", " >= 1.2 , != 1.2.4 , ", true}, {"1.2.4", ">=1.2,!=1.2.4", false}, {"1.2.9", "==1.2.*", true}, {"1.3", "==1.2.*", false}, {"1.3", "v1.3", true},
+		{"1.0", "=>1", false}, {"1.0", ">=1.0.gamma", false}, {"nonsense", "", false}, {"nonsense", ">=1", false},
+	} {
+		if got := Satisfies(c.version, c.spec); got != c.want {
+			t.Errorf("Satisfies(%q, %q) = %v", c.version, c.spec, got)
+		}
+	}
+	for spec, want := range map[string]bool{"": true, "*": true, ">=1.0.0.beta2": true, "==1.*": true, "=>1": false, "=====1": false, "x": false} {
+		if validSpec(spec) != want {
+			t.Errorf("validSpec(%q) = %v", spec, !want)
+		}
+	}
+}
+
+// A pre-release is selected if a range names one or if nothing else is left,
+// as by pip; the ranges of all packages and the constraints count.
+func TestPrereleaseSelection(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{
+		"a":    {"1.0": nil, "2.0rc1": nil, "1.1.dev3": nil},
+		"only": {"1.0.0b1": nil, "1.0.0b2": nil},
+		"p":    {"1": {"a>=1.0"}},
+		"q":    {"1": {"a>=1.0b1"}},
+	})
+	for _, c := range []struct{ reqs, want string }{
+		{"a", "a@1.0/1"},
+		{"a>=1.0", "a@1.0/1"},
+		{"a>1.0", "a@2.0rc1/1"},
+		{"a>=1.0b1", "a@2.0rc1/1"},
+		{"a!=1.0b1", "a@1.0/1"},
+		{"a==2.0.rc1", "a@2.0rc1/1"},
+		{"a==01.0", "a@1.0/1"},
+		{"only", "only@1.0.0b2/1"},
+		{"only>=0.5", "only@1.0.0b2/1"},
+		{"only==1.0.0.beta1", "only@1.0.0b1/1"},
+		{"p", "a@1.0/2 p@1/1"},
+		{"q", "a@2.0rc1/2 q@1/1"},
+	} {
+		g := loadOnline(t, map[string]string{"requirements.txt": c.reqs + "\n"}, false)
+		if got := purls(g); got != c.want || len(g.Incomplete) > 0 {
+			t.Errorf("%s: %s, want %s; incomplete %q", c.reqs, got, c.want, g.Incomplete)
+		}
+	}
+	g := loadOnline(t, map[string]string{"requirements.txt": "a\n-c c.txt\n", "c.txt": "a>=1.0a1\n"}, false)
+	if got := purls(g); got != "a@2.0rc1/1" {
+		t.Errorf("constraint with a pre-release: %s", got)
+	}
+}

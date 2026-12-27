@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	pep440 "github.com/aquasecurity/go-pep440-version"
 
@@ -47,26 +48,77 @@ func Compare(a, b string) int {
 	return va.Compare(vb)
 }
 
-// Satisfies checks a version against a PEP 440 specifier set.
-func Satisfies(v, spec string) bool {
-	spec = strings.TrimSpace(spec)
-	if spec == "" || spec == "*" {
-		pv, err := pep440.Parse(v)
-		return err == nil && !pv.IsPreRelease()
+// clauseRe splits a clause of a specifier set (">= 1.0.0.beta2", "==1.*").
+var clauseRe = regexp.MustCompile(`^\s*(===|==|~=|!=|<=|>=|<|>|=)?\s*([^\s]+?)(\.\*)?\s*$`)
+
+// specSet is a parsed PEP 440 specifier set.
+type specSet struct {
+	set pep440.Specifiers
+	any bool // empty: every version is in it
+	pre bool // names a pre-release, which allows pre-releases
+}
+
+var specCache sync.Map // string -> *specSet, nil for a malformed one
+
+// parseSpec parses a specifier set; nil if it is malformed. The versions are
+// brought to the normal form first, because the library reads only the
+// beginning of others ("1.0.0.beta2" as 1.0.0b0).
+func parseSpec(spec string) *specSet {
+	if x, ok := specCache.Load(spec); ok {
+		return x.(*specSet)
 	}
-	ss, err := pep440.NewSpecifiers(spec)
-	if err != nil {
+	s := &specSet{any: strings.Trim(spec, " *") == ""}
+	if !s.any {
+		clauses := strings.Split(spec, ",")
+		for i, c := range clauses {
+			m := clauseRe.FindStringSubmatch(c)
+			if m == nil {
+				continue // a trailing comma, or what the library refuses
+			}
+			if v, err := pep440.Parse(m[2]); err == nil {
+				clauses[i] = m[1] + v.String() + m[3]
+				s.pre = s.pre || m[1] != "!=" && v.IsPreRelease()
+				if m[1] == "~=" && v.IsPreRelease() {
+					// ~=1.4.0a1 is >=1.4.0a1,==1.4.*, not ==1.4.0.*
+					if dot := strings.LastIndex(v.BaseVersion(), "."); dot > 0 {
+						clauses[i] = ">=" + v.String() + ",==" + v.BaseVersion()[:dot] + ".*"
+					}
+				}
+			}
+		}
+		var err error
+		if s.set, err = pep440.NewSpecifiers(strings.Join(clauses, ",")); err != nil {
+			s = nil
+		}
+	}
+	specCache.Store(spec, s)
+	return s
+}
+
+// Satisfies checks a version against a PEP 440 specifier set. A pre-release
+// satisfies it like any other version; whether it may be selected is decided by
+// source.Prefer.
+func Satisfies(v, spec string) bool {
+	s := parseSpec(spec)
+	if s == nil {
 		return false
 	}
 	pv, err := pep440.Parse(v)
-	if err != nil {
-		return false
-	}
-	return ss.Check(pv)
+	return err == nil && (s.any || s.set.Check(pv))
 }
 
 func comp(name, version string) *model.Component {
-	return model.NewComponent(model.PyPI, "", Normalise(name), version)
+	return model.NewComponent(model.PyPI, "", Normalise(name), normalVersion(version))
+}
+
+// normalVersion returns a version in the normal form of PEP 440 ("1.0.0.beta2"
+// is 1.0.0b2), which PyPI uses for its files; an old version that PEP 440 does
+// not know stays as it is.
+func normalVersion(v string) string {
+	if pv, err := pep440.Parse(v); err == nil {
+		return pv.String()
+	}
+	return v
 }
 
 // Requirement is a parsed PEP 508 requirement.
@@ -107,11 +159,7 @@ func ParseRequirement(s string) (Requirement, bool) {
 // malformed requirement ("foo ===== 1", "pkg[extra" without "]") must not be
 // read as some other requirement or dropped without a message.
 func validSpec(spec string) bool {
-	if spec == "" || spec == "*" {
-		return true
-	}
-	_, err := pep440.NewSpecifiers(spec)
-	return err == nil
+	return parseSpec(spec) != nil
 }
 
 func (p Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.Graph, error) {

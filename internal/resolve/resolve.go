@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -63,6 +64,12 @@ type Source interface {
 	// Managed returns a root-level override (Maven dependencyManagement).
 	Managed(name, variant string) (version string, scope model.Scope, ok bool)
 	Normalise(name string) string
+}
+
+// A preferrer is a Source in which the best version that satisfies the ranges
+// is not always the highest: Prefer returns the versions with the best one last.
+type preferrer interface {
+	Prefer(name string, versions, ranges []string) []string
 }
 
 type item struct {
@@ -306,6 +313,9 @@ func selectVersion(ctx context.Context, src Source, pf *prefetcher, name, rng st
 		return "", err
 	}
 	all := append([]string{rng}, constraints...)
+	if p, ok := src.(preferrer); ok {
+		vs = p.Prefer(name, vs, slices.Clone(all))
+	}
 	for i := len(vs) - 1; i >= 0; i-- {
 		ok := true
 		for _, r := range all {

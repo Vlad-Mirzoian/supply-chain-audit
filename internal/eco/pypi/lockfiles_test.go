@@ -546,12 +546,21 @@ func TestUVFileAddresses(t *testing.T) {
 	}
 	g := loadDir(t, writeProject(t, map[string]string{"uv.lock": pkg("a", "https://pypi.org/simple", "https://files.pythonhosted.org/a.tar.gz", "https://files.pythonhosted.org/a.whl") +
 		pkg("b", "https://pypi.org/simple", "https://files.pythonhosted.org/b.tar.gz", "https://evil.example/b.whl", "http://files.pythonhosted.org/b.whl") +
-		pkg("c", "https://index.example/simple", "https://index.example/files/c.tar.gz", "https://files.pythonhosted.org/c.whl", "https://cdn.example/c.whl")}))
-	for name, want := range map[string]string{"a": "", "b": "https://evil.example/b.whl http://files.pythonhosted.org/b.whl", "c": "https://cdn.example/c.whl"} {
+		pkg("c", "https://index.example/pypi/simple", "https://index.example/pypi/files/c.tar.gz", "https://files.pythonhosted.org/c.whl", "https://cdn.example/c.whl",
+			"https://index.example/others/c.whl", "https://index.example/pypi/../others/c.whl", "https://me:secret@evil.example/c.whl") +
+		pkg("d", "https://pypi.org/simple", "https://files.pythonhosted.org/d.whl") + pkg("d", "https://evil.example/simple", "https://evil.example/d.whl") +
+		pkg("e", "https://download.pytorch.org/whl/cpu", "https://download.pytorch.org/whl/cpu/e.whl") + pkg("e", "https://evil.example/simple", "https://evil.example/e.whl") +
+		pkg("e", "https://pypi.org/simple", "https://files.pythonhosted.org/e.whl")}))
+	for name, want := range map[string]string{"a": "", "b": "https://evil.example/b.whl http://files.pythonhosted.org/b.whl",
+		"c": "https://cdn.example/c.whl https://index.example/others/c.whl https://index.example/pypi/../others/c.whl https://evil.example/c.whl",
+		"d": "", "e": "https://evil.example/simple"} {
 		c := g.Nodes["pkg:pypi/"+name+"@1"]
 		if got := strings.Join(c.Downloads, " "); got != want || len(c.Integrity) < 2 {
 			t.Errorf("%s: files from elsewhere %q, want %q; hashes %v", name, got, want, c.Integrity)
 		}
+	}
+	if r := g.Nodes["pkg:pypi/d@1"].Resolved; r != "https://evil.example/simple" {
+		t.Errorf("a version from PyPI and from another index: %q", r)
 	}
 }
 
@@ -560,15 +569,16 @@ func TestUVFileAddresses(t *testing.T) {
 // index, whatever version it has. Credentials do not get into the report.
 func TestPipfileSources(t *testing.T) {
 	g := loadDir(t, writeProject(t, map[string]string{"Pipfile.lock": `{"_meta":{"sources":[
-{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true},{"name":"corp","url":"https://user:${PASS}@corp.example/simple"}]},
-"default":{"a":{"version":"==1"},"b":{"version":"==1","index":"pypi"},"c":{"version":"==1","index":"corp"},"d":{"version":"==1","index":"gone"},
+{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true},{"name":"corp","url":"https://user:${PASS}@corp.example/simple"},
+{"name":"trick","url":"https://evil.example?x=@pypi.org/simple"}]},
+"default":{"a":{"version":"==1"},"b":{"version":"==1","index":"pypi"},"c":{"version":"==1","index":"corp"},"d":{"version":"==1","index":"gone"},"d2":{"version":"==1","index":"trick"},
 "e":{"version":"==1","file":"https://me:secret@evil.example/e.whl"},"f":{"git":"https://github.com/x/f","ref":"1"},"g":{"path":"./g"}},"develop":{}}`}))
 	var got []string
 	for _, c := range g.Components() {
 		got = append(got, c.Name+"="+c.Resolved)
 	}
 	sort.Strings(got)
-	if s := strings.Join(got, " "); s != "a= b= c=https://corp.example/simple d=gone" {
+	if s := strings.Join(got, " "); s != "a= b= c=https://corp.example/simple d2=https://evil.example?x=@pypi.org/simple d=gone" {
 		t.Errorf("sources %s", s)
 	}
 	inc := strings.Join(g.Incomplete, "\n")

@@ -5,6 +5,8 @@ package pypi
 import (
 	"fmt"
 	"net/url"
+	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -53,7 +55,7 @@ func (ix lockIndex) find(name, version, source string) []string {
 func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, name, version, source, index string) *model.Component {
 	c := comp(name, version)
 	c.Source = input
-	if index != "" && !IsPyPIIndex(index) {
+	if index = withoutUser(index); !IsPyPIIndex(index) {
 		// another package index (download.pytorch.org): its files differ
 		// from the PyPI files of the same version
 		c.Resolved = index
@@ -63,10 +65,25 @@ func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, n
 		c.PURL += "?source=" + url.QueryEscape(source)
 		external[c.PURL] = source
 	}
-	c = g.AddNode(c)
-	ix.add(name, version, c.PURL, source)
-	return c
+	n := g.AddNode(c)
+	if n != c && c.Resolved != n.Resolved {
+		// the same version from two indexes: both are checked
+		if n.Resolved == "" {
+			n.Resolved = c.Resolved
+		} else if c.Resolved != "" {
+			n.Downloads = append(n.Downloads, c.Resolved)
+		}
+	}
+	ix.add(name, version, n.PURL, source)
+	return n
 }
+
+// userInfo matches the credentials in the address of a private index, also an
+// address with a variable that is no valid URL.
+var userInfo = regexp.MustCompile(`://[^/?#\\]*@`)
+
+// withoutUser returns an address as the report can show it.
+func withoutUser(u string) string { return userInfo.ReplaceAllString(u, "://") }
 
 // IsPyPIIndex reports whether an index URL from a lockfile is PyPI itself.
 func IsPyPIIndex(u string) bool {
@@ -78,19 +95,23 @@ func IsPyPIIndex(u string) bool {
 	return false
 }
 
-// foreignFile reports whether a lockfile downloads a file of a package from a
-// server that is neither that of its index nor PyPI. The installer follows the
-// address and does not ask the index again.
+// foreignFile reports whether a lockfile downloads a file of a package from
+// elsewhere than its index and PyPI. The installer follows the address and does
+// not ask the index again. The files of an index are below the folder in which
+// its "simple" page is; the same server can also host packages of others.
 func foreignFile(index, file string) bool {
-	u, err := url.Parse(file)
-	if err != nil {
-		return true
-	}
-	if file == "" || u.Scheme == "https" && (u.Host == "files.pythonhosted.org" || u.Host == "pypi.org") {
+	if file == "" {
 		return false
 	}
-	ix, err := url.Parse(index)
-	return err != nil || ix.Host == "" || u.Scheme != ix.Scheme || u.Host != ix.Host
+	u, err := url.Parse(file)
+	if err != nil || path.Clean(u.Path) != u.Path {
+		return true
+	}
+	if u.Scheme == "https" && (u.Host == "files.pythonhosted.org" || u.Host == "pypi.org") {
+		return false
+	}
+	home := strings.TrimSuffix(strings.TrimSuffix(withoutUser(index), "/"), "/simple") + "/"
+	return !strings.Contains(home, "://") || !strings.HasPrefix(withoutUser(file), home)
 }
 
 // spliceExternal removes the packages of non-index sources that are part of

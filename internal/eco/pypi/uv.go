@@ -133,7 +133,7 @@ func (u *uvGraph) addPackage(i int, p uvPackage) {
 	for _, f := range files {
 		c.Integrity = append(c.Integrity, f.Hash)
 		if foreignFile(index, f.URL) {
-			c.Downloads = append(c.Downloads, f.URL)
+			c.Downloads = append(c.Downloads, withoutUser(f.URL))
 		}
 	}
 	u.ids[i], u.byID[c.PURL] = c.PURL, i

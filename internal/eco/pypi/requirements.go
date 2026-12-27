@@ -144,7 +144,7 @@ func (r *reqReader) line(t string) {
 		r.skipped = append(r.skipped, t)
 	case strings.HasPrefix(t, "-"): // index and install options
 		if kind, u, ok := indexOption(t); ok && r.idx != nil {
-			*r.idx = append(*r.idx, model.Repository{URL: u, DeclaredIn: filepath.Base(r.file), Kind: kind})
+			*r.idx = append(*r.idx, model.Repository{URL: withoutUser(u), DeclaredIn: filepath.Base(r.file), Kind: kind})
 		}
 	default:
 		r.requirement(t)
@@ -242,7 +242,7 @@ func includeOf(t string) (file string, constraint bool, ok bool) {
 
 func pinned(spec string) (string, bool) {
 	if strings.HasPrefix(spec, "==") && !strings.ContainsAny(spec, ",*") {
-		return strings.TrimPrefix(strings.TrimPrefix(spec, "=="), "="), true
+		return normalVersion(strings.TrimPrefix(strings.TrimPrefix(spec, "=="), "=")), true
 	}
 	return "", false
 }

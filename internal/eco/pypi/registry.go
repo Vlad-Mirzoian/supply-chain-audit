@@ -103,8 +103,13 @@ func (p *SimpleProject) ReleaseTimes() map[string]time.Time {
 	return out
 }
 
-// VersionFromFilename extracts the version from a wheel or sdist name.
+// VersionFromFilename extracts the version from a wheel or sdist name, in its
+// normal form.
 func VersionFromFilename(project, fn string) string {
+	return normalVersion(fileVersion(project, fn))
+}
+
+func fileVersion(project, fn string) string {
 	base := fn
 	for _, ext := range []string{".tar.gz", ".zip", ".tar.bz2", ".whl", ".egg", ".exe", ".msi", ".rpm", ".dmg"} {
 		base = strings.TrimSuffix(base, ext)
@@ -161,12 +166,32 @@ func (s *source) Versions(ctx context.Context, name string) ([]string, error) {
 	}
 	var vs []string
 	for _, v := range p.Versions {
-		if _, err := pep440.Parse(v); err == nil && has[v] {
+		if _, err := pep440.Parse(v); err == nil && has[normalVersion(v)] {
 			vs = append(vs, v)
 		}
 	}
 	sort.Slice(vs, func(i, j int) bool { return Compare(vs[i], vs[j]) < 0 })
 	return s.constrain(name, vs), nil
+}
+
+// Prefer orders the versions for the selection, the best one last: by PEP 440 a
+// pre-release is selected only if a range names one or if no other version is
+// left.
+func (s *source) Prefer(name string, versions, ranges []string) []string {
+	for _, r := range append(ranges, s.constraints[name]...) {
+		if spec := parseSpec(r); spec != nil && spec.pre {
+			return versions
+		}
+	}
+	var pre, final []string
+	for _, v := range versions {
+		if pv, err := pep440.Parse(v); err == nil && pv.IsPreRelease() {
+			pre = append(pre, v)
+		} else {
+			final = append(final, v)
+		}
+	}
+	return append(pre, final...)
 }
 
 // constrain keeps the versions allowed by the constraints files.

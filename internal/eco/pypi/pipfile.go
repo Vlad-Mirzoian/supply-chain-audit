@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -35,15 +34,12 @@ type pipfileSource struct {
 	URL  string `json:"url"`
 }
 
-// userInfo matches the credentials in the address of a private index.
-var userInfo = regexp.MustCompile(`://[^/]*@`)
-
 // index returns the address of the index that an entry is installed from:
 // pipenv takes the first source for an entry that names none.
 func (e pipfileEntry) index(sources []pipfileSource) string {
 	for _, s := range sources {
 		if e.Index == "" || e.Index == s.Name {
-			return userInfo.ReplaceAllString(s.URL, "://")
+			return s.URL
 		}
 	}
 	return e.Index
@@ -120,7 +116,7 @@ func (p *pipfileGraph) addSection(section string, entries map[string]pipfileEntr
 			// pipenv installs every entry of the section
 			why := "has no index version"
 			if from != "" {
-				why = "is not from a package index (" + userInfo.ReplaceAllString(from, "://") + ")"
+				why = "is not from a package index (" + withoutUser(from) + ")"
 			}
 			p.g.Incomplete = append(p.g.Incomplete, fmt.Sprintf("Pipfile.lock: %s (%s) %s and was not analysed", n, section, why))
 			continue
