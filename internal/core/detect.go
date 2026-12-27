@@ -125,6 +125,7 @@ func Merge(g, other *model.Graph) {
 	g.Notes = append(g.Notes, other.Notes...)
 	g.Inputs = append(g.Inputs, other.Inputs...)
 	g.Repositories = append(g.Repositories, other.Repositories...)
+	g.Unread = append(g.Unread, other.Unread...)
 }
 
 // projectRoot is the root component of a project with several ecosystems.

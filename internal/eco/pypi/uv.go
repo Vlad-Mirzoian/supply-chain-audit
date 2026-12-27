@@ -125,17 +125,14 @@ func (u *uvGraph) addProject(p uvPackage) {
 
 func (u *uvGraph) addPackage(i int, p uvPackage) {
 	index, _ := p.Source["registry"].(string)
-	c := lockNode(u.g, u.ix, u.external, "uv.lock", p.Name, p.Version, uvSource(p.Source), index)
-	files := p.Wheels
+	var files []lockFile
 	if p.Sdist != nil {
-		files = append([]uvFile{*p.Sdist}, files...)
+		files = append(files, lockFile{p.Sdist.URL, p.Sdist.Hash})
 	}
-	for _, f := range files {
-		c.Integrity = append(c.Integrity, f.Hash)
-		if foreignFile(index, f.URL) {
-			c.Downloads = append(c.Downloads, withoutUser(f.URL))
-		}
+	for _, w := range p.Wheels {
+		files = append(files, lockFile{w.URL, w.Hash})
 	}
+	c := lockNode(u.g, u.ix, u.external, "uv.lock", p.Name, p.Version, uvSource(p.Source), index, files)
 	u.ids[i], u.byID[c.PURL] = c.PURL, i
 }
 

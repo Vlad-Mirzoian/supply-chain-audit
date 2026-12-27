@@ -7,22 +7,28 @@ import (
 	"cmp"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	pep440 "github.com/aquasecurity/go-pep440-version"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
 // pyproject is what ssca reads from pyproject.toml.
 type pyproject struct {
+	BuildSystem struct {
+		Backend string `toml:"build-backend"`
+	} `toml:"build-system"`
 	Project struct {
 		Name                 string              `toml:"name"`
 		Version              string              `toml:"version"`
 		Dependencies         []string            `toml:"dependencies"`
 		OptionalDependencies map[string][]string `toml:"optional-dependencies"`
+		Dynamic              []string            `toml:"dynamic"`
 	} `toml:"project"`
 	DependencyGroups map[string][]any `toml:"dependency-groups"`
 	Tool             struct {
@@ -44,7 +50,46 @@ type pyproject struct {
 			DevDependencies []string       `toml:"dev-dependencies"`
 			Sources         map[string]any `toml:"sources"`
 		} `toml:"uv"`
+		Setuptools struct {
+			Dynamic struct {
+				Dependencies any `toml:"dependencies"` // {file = "requirements.txt"} or a list of files
+			} `toml:"dynamic"`
+		} `toml:"setuptools"`
 	} `toml:"tool"`
+}
+
+// dynamic reports whether the build backend computes the dependencies.
+func (pp *pyproject) dynamic() bool { return slices.Contains(pp.Project.Dynamic, "dependencies") }
+
+// static reports whether pyproject.toml itself decides which dependencies the
+// project has, also if it lists none.
+func (pp *pyproject) static() bool {
+	if pp.Tool.Poetry.Name != "" || pp.Tool.Poetry.Dependencies != nil {
+		return true
+	}
+	return !pp.dynamic() && (pp.Project.Name != "" || pp.Project.Dependencies != nil)
+}
+
+// dynamicFiles returns the requirements files from which setuptools takes the
+// dependencies.
+func (pp *pyproject) dynamicFiles() []string {
+	m, _ := pp.Tool.Setuptools.Dynamic.Dependencies.(map[string]any)
+	if m == nil || !pp.dynamic() {
+		return nil
+	}
+	switch f := m["file"].(type) {
+	case string:
+		return []string{f}
+	case []any:
+		var out []string
+		for _, x := range f {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // uvIndexes are the package sources in the settings of uv.
@@ -82,9 +127,13 @@ func (p *project) repos() []model.Repository {
 		}
 	}
 	uv := p.py.Tool.UV.uvIndexes
-	if common.Exists(p.dir, "uv.toml") { // replaces the settings in pyproject.toml
+	if f := filepath.Join(p.dir, "uv.toml"); common.Exists(p.dir, "uv.toml") { // replaces the settings in pyproject.toml
 		uv, file = uvIndexes{}, "uv.toml"
-		if _, err := common.DecodeTOML(filepath.Join(p.dir, file), &uv); err != nil {
+		err := boundary.Check(p.root, f)
+		if err == nil {
+			_, err = common.DecodeTOML(f, &uv)
+		}
+		if err != nil {
 			p.err = cmp.Or(p.err, fmt.Errorf("uv.toml: %w", err))
 		}
 	}
@@ -134,14 +183,19 @@ func (pp *pyproject) uvElsewhere(name string) bool {
 
 // project is a Python project folder with what its pyproject.toml says.
 type project struct {
+	root  string // the folder whose files belong to the project (boundary.Root)
 	dir   string
 	py    pyproject // empty without a pyproject.toml or if err is set
 	err   error     // why pyproject.toml could not be read
 	notes []string
+	// what the graph was built from: requirements files with their includes, and
+	// whether the declaration of the project itself was used
+	seen map[string]bool
+	used bool
 }
 
-func openProject(dir string) *project {
-	p := &project{dir: dir}
+func openProject(root, dir string) *project {
+	p := &project{root: cmp.Or(root, boundary.Root(dir)), dir: dir, seen: map[string]bool{}}
 	if !common.Exists(dir, "pyproject.toml") {
 		return p
 	}

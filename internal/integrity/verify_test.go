@@ -297,6 +297,7 @@ func TestPyPILockfileSource(t *testing.T) {
 		{"https://evil.example/simple", nil, "https://evil.example/simple", "SSCA-LOCKFILE-SOURCE"},
 		{"../wheels", nil, "../wheels", "SSCA-LOCKFILE-SOURCE"},
 		{"https://mirror.example/pypi/../other/simple", nil, "https://mirror.example/pypi/../other/simple", "SSCA-LOCKFILE-SOURCE"},
+		{`https://mirror.example/pypi/..\other/simple`, nil, `https://mirror.example/pypi/..\other/simple`, "SSCA-LOCKFILE-SOURCE"},
 		{"https://download.pytorch.org/whl/%2E%2E/x", nil, "https://download.pytorch.org/whl/%2E%2E/x", "SSCA-LOCKFILE-SOURCE"},
 	} {
 		x := model.NewComponent(model.PyPI, "", "demo", "1.0")

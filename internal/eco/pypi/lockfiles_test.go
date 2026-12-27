@@ -190,7 +190,7 @@ func TestMalformedAndDirectReferences(t *testing.T) {
 	if len(skipped) != 2 {
 		t.Errorf("skipped %q, want the two malformed lines", skipped)
 	}
-	pr := openProject(writeProject(t, map[string]string{"pyproject.toml": `[project]
+	pr := openProject("", writeProject(t, map[string]string{"pyproject.toml": `[project]
 name = "app"
 dependencies = ["requests>=2", "mylib @ git+https://github.com/x/mylib", "bad ===== 1"]
 [tool.poetry.dependencies]
@@ -503,7 +503,7 @@ func TestUVLockError(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := model.NewComponent(model.PyPI, "", "app", "1")
-	if _, err := loadUV(openProject(dir), root, common.Options{}); err == nil || !strings.HasPrefix(err.Error(), "uv.lock: toml: ") {
+	if _, err := loadUV(openProject("", dir), root, common.Options{}); err == nil || !strings.HasPrefix(err.Error(), "uv.lock: toml: ") {
 		t.Errorf("damaged uv.lock: %v", err)
 	}
 }
@@ -537,8 +537,14 @@ func TestPythonKeysInAnotherCase(t *testing.T) {
 // uv.lock records the address of every file: one that is neither on the server
 // of the index nor on PyPI is kept for the check of the sources.
 func TestUVFileAddresses(t *testing.T) {
+	hashOf := func(name, index string) string {
+		if IsPyPIIndex(index) {
+			return name
+		}
+		return "00"
+	}
 	pkg := func(name, index string, urls ...string) string {
-		s := fmt.Sprintf("[[package]]\nname = %q\nversion = \"1\"\nsource = { registry = %q }\nsdist = { url = %q, hash = \"sha256:00\" }\nwheels = [\n", name, index, urls[0])
+		s := fmt.Sprintf("[[package]]\nname = %q\nversion = \"1\"\nsource = { registry = %q }\nsdist = { url = %q, hash = \"sha256:%s\" }\nwheels = [\n", name, index, urls[0], hashOf(name, index))
 		for _, u := range urls[1:] {
 			s += fmt.Sprintf("  { url = %q, hash = \"sha256:01\" },\n", u)
 		}
@@ -553,14 +559,19 @@ func TestUVFileAddresses(t *testing.T) {
 		pkg("e", "https://pypi.org/simple", "https://files.pythonhosted.org/e.whl")}))
 	for name, want := range map[string]string{"a": "", "b": "https://evil.example/b.whl http://files.pythonhosted.org/b.whl",
 		"c": "https://cdn.example/c.whl https://index.example/others/c.whl https://index.example/pypi/../others/c.whl https://evil.example/c.whl",
-		"d": "", "e": "https://evil.example/simple"} {
+		"d": "", "e": ""} {
 		c := g.Nodes["pkg:pypi/"+name+"@1"]
-		if got := strings.Join(c.Downloads, " "); got != want || len(c.Integrity) < 2 {
+		if got := strings.Join(c.Downloads, " "); got != want || len(c.Integrity) == 0 {
 			t.Errorf("%s: files from elsewhere %q, want %q; hashes %v", name, got, want, c.Integrity)
 		}
 	}
-	if r := g.Nodes["pkg:pypi/d@1"].Resolved; r != "https://evil.example/simple" {
-		t.Errorf("a version from PyPI and from another index: %q", r)
+	// one version from PyPI and from other indexes: every index is kept, and the
+	// hashes are those of the files of PyPI, whatever the order
+	for name, want := range map[string]string{"d": "https://pypi.org/simple https://evil.example/simple", "e": "https://download.pytorch.org/whl/cpu https://evil.example/simple https://pypi.org/simple"} {
+		c := g.Nodes["pkg:pypi/"+name+"@1"]
+		if got := strings.Join(c.Sources, " "); got != want || c.Resolved != "" || strings.Join(c.Integrity, " ") != "sha256:"+name {
+			t.Errorf("%s: sources %q, resolved %q, hashes %v", name, got, c.Resolved, c.Integrity)
+		}
 	}
 }
 

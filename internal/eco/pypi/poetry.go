@@ -103,13 +103,14 @@ func (p poetryPackage) addTo(g *model.Graph, ix lockIndex, external map[string]s
 	if p.Source.Type == "legacy" {
 		index = p.Source.URL
 	}
-	c := lockNode(g, ix, external, "poetry.lock", p.Name, p.Version, poetrySource(p.Source.Type, p.Source.URL, p.Source.Reference), index)
 	if len(p.Files) > 0 {
 		files = p.Files
 	}
+	var hashes []lockFile
 	for _, f := range files {
-		c.Integrity = append(c.Integrity, f.Hash)
+		hashes = append(hashes, lockFile{hash: f.Hash})
 	}
+	c := lockNode(g, ix, external, "poetry.lock", p.Name, p.Version, poetrySource(p.Source.Type, p.Source.URL, p.Source.Reference), index, hashes)
 	if p.Category == "dev" {
 		c.Scope = model.ScopeDev
 	}

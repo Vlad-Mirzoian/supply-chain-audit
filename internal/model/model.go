@@ -89,7 +89,8 @@ type Component struct {
 	// Downloads are the files of a Python package that the lockfile takes from
 	// another server than the index and PyPI.
 	Downloads []string `json:"-"`
-	// Sources are the repositories in which Maven looks for the artifact, in
+	// Sources are the indexes from which a Python lockfile installs the
+	// package, or the repositories in which Maven looks for the artifact, in
 	// its order, up to the one that the POM was read from (Maven has no
 	// lockfile that records a download URL). Empty when no POM was read.
 	Sources []string `json:"-"`
@@ -203,6 +204,15 @@ type Graph struct {
 	// declare (Maven <repositories> and <pluginRepositories>); the package
 	// manager downloads from them as well as from the public registry.
 	Repositories []Repository `json:"repositories,omitempty"`
+	// Unread are the project files with dependencies that are not in the graph,
+	// because it was built from another file.
+	Unread []Unread `json:"unread,omitempty"`
+}
+
+// Unread is a project file with dependencies that the graph does not have.
+type Unread struct {
+	File   string `json:"file"`
+	Reason string `json:"reason"`
 }
 
 // Repository is a package repository declared by a project file.

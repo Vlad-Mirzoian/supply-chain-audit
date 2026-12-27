@@ -28,6 +28,17 @@ func (Plugin) Detect(dir string) []string {
 			out = append(out, f)
 		}
 	}
+	if len(out) > 0 {
+		return out
+	}
+	// an older project that has only the files of setuptools
+	p := openProject("", dir)
+	if _, _, ok := p.setupCfg(); ok {
+		out = append(out, "setup.cfg")
+	}
+	if p.setupPy() {
+		out = append(out, "setup.py")
+	}
 	return out
 }
 
@@ -163,7 +174,7 @@ func validSpec(spec string) bool {
 }
 
 func (p Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.Graph, error) {
-	pr := openProject(dir)
+	pr := openProject(opt.Root, dir)
 	name, version := pr.identity()
 	root := model.NewComponent(model.PyPI, "", Normalise(name), version)
 	root.Source = "project"
@@ -172,6 +183,7 @@ func (p Plugin) Load(ctx context.Context, dir string, opt common.Options) (*mode
 		return nil, err
 	}
 	g.Notes = append(g.Notes, pr.notes...)
+	g.Unread = pr.unread(g, opt.IncludeDev)
 	if pr.err != nil {
 		g.Incomplete = append(g.Incomplete, fmt.Sprintf("%v; what it declares is not known", pr.err))
 	}

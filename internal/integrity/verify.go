@@ -158,18 +158,15 @@ func (v *Verifier) acceptedIndex(u string) bool {
 }
 
 // pypiSource returns the address outside of PyPI from which a lockfile installs
-// a package, and whether it is accepted ("" for a package of PyPI). For an
-// entry with an accepted index every file must come from an accepted address
-// too, because the installer downloads the recorded files.
+// a package, and whether it is accepted ("" for a package that PyPI has). Every
+// index and every file must come from an accepted address, because the installer
+// downloads the recorded files.
 func (v *Verifier) pypiSource(c *model.Component) (from string, accepted bool) {
 	if !pypi.IsPyPIIndex(c.Resolved) {
 		from = c.Resolved
-		if !v.acceptedIndex(from) {
-			return from, false
-		}
 	}
-	for _, u := range c.Downloads {
-		if !v.acceptedIndex(u) {
+	for _, u := range slices.Concat([]string{from}, c.Sources, c.Downloads) {
+		if !pypi.IsPyPIIndex(u) && !v.acceptedIndex(u) {
 			return u, false
 		}
 	}
@@ -430,6 +427,9 @@ func underURL(u, base string) bool {
 			}
 		}
 		return ""
+	}
+	if strings.ContainsFunc(u, func(r rune) bool { return r == '\\' || r < ' ' }) {
+		return false // some clients read "\" as "/" and leave out a tab
 	}
 	b, x := strip(base), strip(u)
 	if slices.Contains(strings.Split(strings.ReplaceAll(x, "%2e", "."), "/"), "..") {

@@ -4,7 +4,6 @@ package pypi
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,16 +26,18 @@ var reqFiles = []string{"requirements.txt", "requirements/base.txt", "requiremen
 // test environments; they are read next to the runtime requirements, and
 // their packages take the development or test scope unless runtime code
 // needs them too.
-var devReqFiles = []struct {
-	file  string
-	scope model.Scope
-}{
+var devReqFiles = []devReqFile{
 	{"requirements-dev.txt", model.ScopeDev}, {"requirements_dev.txt", model.ScopeDev}, {"dev-requirements.txt", model.ScopeDev},
 	{"requirements/dev.txt", model.ScopeDev}, {"requirements/development.txt", model.ScopeDev}, {"requirements/local.txt", model.ScopeDev},
 	{"requirements-docs.txt", model.ScopeDev}, {"requirements/docs.txt", model.ScopeDev}, {"docs/requirements.txt", model.ScopeDev},
 	{"requirements-test.txt", model.ScopeTest}, {"requirements_test.txt", model.ScopeTest}, {"test-requirements.txt", model.ScopeTest},
 	{"requirements-tests.txt", model.ScopeTest}, {"requirements/test.txt", model.ScopeTest}, {"requirements/tests.txt", model.ScopeTest},
 	{"requirements/testing.txt", model.ScopeTest},
+}
+
+type devReqFile struct {
+	file  string
+	scope model.Scope
 }
 
 type reqLine struct {
@@ -300,38 +301,36 @@ func (rq *requirements) direct() []resolve.Dep {
 }
 
 // runtimeRequirements reads the first runtime requirements file that the
-// project has, or the dependencies declared in pyproject.toml.
-func runtimeRequirements(root string, pr *project) (*requirements, error) {
-	rq := &requirements{constraints: map[string][]string{}, seen: map[string]bool{}}
-	var lines []reqLine
-	var skipped []string
-	var err error
-	i := slices.IndexFunc(reqFiles, func(f string) bool { return common.Exists(pr.dir, f) })
-	input := "pyproject.toml"
-	switch {
-	case i >= 0:
-		input = reqFiles[i]
-		lines, skipped, err = readRequirements(root, filepath.Join(pr.dir, input), rq.seen, &rq.repos)
-	case common.Exists(pr.dir, input):
-		lines, skipped = pr.py.deps()
-		rq.repos = pr.repos()
-		err = pr.err
-	default:
-		err = fmt.Errorf("no supported Python project file")
+// project has, or the dependencies that the project declares for itself.
+func runtimeRequirements(pr *project) (*requirements, error) {
+	rq := &requirements{constraints: map[string][]string{}, seen: pr.seen}
+	if i := slices.IndexFunc(reqFiles, func(f string) bool { return common.Exists(pr.dir, f) }); i >= 0 {
+		lines, skipped, err := readRequirements(pr.root, filepath.Join(pr.dir, reqFiles[i]), rq.seen, &rq.repos)
+		if err != nil {
+			return nil, err
+		}
+		rq.add(reqFiles[i], model.ScopeRuntime, lines)
+		for _, s := range skipped {
+			rq.skip(reqFiles[i], s)
+		}
+		return rq, nil
 	}
-	if err != nil {
-		return nil, err
+	if pr.err != nil {
+		return nil, pr.err
 	}
-	rq.add(input, model.ScopeRuntime, lines)
-	for _, s := range skipped {
-		rq.skip(input, s)
+	pr.used, rq.repos = true, pr.repos()
+	if !rq.declared(pr) && !common.Exists(pr.dir, "pyproject.toml") {
+		return nil, fmt.Errorf("no supported Python project file")
+	}
+	if len(rq.inputs) == 0 { // a pyproject.toml that only configures tools, or what is skipped
+		rq.inputs = slices.DeleteFunc([]string{"pyproject.toml", "setup.cfg", "setup.py"}, func(f string) bool { return !common.Exists(pr.dir, f) })[:1]
 	}
 	return rq, nil
 }
 
 // loadRequirements resolves the requirements of a project without a lockfile.
 func loadRequirements(ctx context.Context, pr *project, root *model.Component, opt common.Options) (*model.Graph, error) {
-	rq, err := runtimeRequirements(cmp.Or(opt.Root, boundary.Root(pr.dir)), pr)
+	rq, err := runtimeRequirements(pr)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +363,7 @@ func loadRequirements(ctx context.Context, pr *project, root *model.Component, o
 		}
 	}
 	if opt.IncludeDev {
-		if err := addDevRequirements(ctx, pr.dir, g, root, rq, opt); err != nil {
+		if err := addDevRequirements(ctx, pr, g, root, rq, opt); err != nil {
 			return nil, err
 		}
 	}
@@ -375,19 +374,21 @@ func loadRequirements(ctx context.Context, pr *project, root *model.Component, o
 // (devReqFiles). The constraints of the runtime files hold for them too;
 // runtime files that they include ("-r requirements.txt") are not read again,
 // and an editable install of the project itself ("-e .") is not a dependency.
-func devRequirements(root, dir string, runtime *requirements) (*requirements, error) {
+func devRequirements(pr *project, runtime *requirements) (*requirements, error) {
 	rq := &requirements{constraints: map[string][]string{}}
 	for n, c := range runtime.constraints {
 		rq.constraints[n] = slices.Clone(c)
 	}
 	for _, df := range devReqFiles {
-		if !common.Exists(dir, df.file) {
+		if !common.Exists(pr.dir, df.file) {
 			continue
 		}
-		lines, skipped, err := readRequirements(root, filepath.Join(dir, df.file), maps.Clone(runtime.seen), &rq.repos)
+		seen := maps.Clone(runtime.seen)
+		lines, skipped, err := readRequirements(pr.root, filepath.Join(pr.dir, df.file), seen, &rq.repos)
 		if err != nil {
 			return nil, err
 		}
+		defer maps.Copy(pr.seen, seen)
 		rq.add(df.file, df.scope, lines)
 		for _, s := range skipped {
 			if !selfReference(s) {
@@ -404,8 +405,8 @@ func devRequirements(root, dir string, runtime *requirements) (*requirements, er
 // graph is the same as without them (as in a production install of the runtime
 // requirements only) and a package shared with runtime code keeps its runtime
 // version and scope.
-func addDevRequirements(ctx context.Context, dir string, g *model.Graph, root *model.Component, rt *requirements, opt common.Options) error {
-	rq, err := devRequirements(cmp.Or(opt.Root, boundary.Root(dir)), dir, rt)
+func addDevRequirements(ctx context.Context, pr *project, g *model.Graph, root *model.Component, rt *requirements, opt common.Options) error {
+	rq, err := devRequirements(pr, rt)
 	if err != nil {
 		return err
 	}

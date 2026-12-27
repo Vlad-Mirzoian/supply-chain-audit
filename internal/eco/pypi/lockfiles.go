@@ -3,6 +3,7 @@
 package pypi
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"path"
@@ -48,35 +49,60 @@ func (ix lockIndex) find(name, version, source string) []string {
 	return out
 }
 
+// lockFile is a file of a package in a lockfile; only uv.lock has the address.
+type lockFile struct{ url, hash string }
+
 // lockNode adds a lockfile package to the graph. A package that does not
 // come from a package index (git, URL, local path) gets an identifier of its
 // own and is marked in external, so that it is never confused with the index
 // release of the same name and version.
-func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, name, version, source, index string) *model.Component {
+//
+// A lockfile can have the same version from several indexes, for different
+// platforms. All of them are recorded (Sources). If PyPI is one of them, the
+// component has the hashes of its files, because they are the ones that can be
+// compared.
+func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, name, version, source, index string, files []lockFile) *model.Component {
 	c := comp(name, version)
 	c.Source = input
-	if index = withoutUser(index); !IsPyPIIndex(index) {
-		// another package index (download.pytorch.org): its files differ
-		// from the PyPI files of the same version
-		c.Resolved = index
-		g.Notes = append(g.Notes, fmt.Sprintf("%s: %s %s is installed from %s; its hashes are not compared with PyPI", input, name, version, index))
-	}
 	if source != "" {
 		c.PURL += "?source=" + url.QueryEscape(source)
 		external[c.PURL] = source
 	}
-	n := g.AddNode(c)
-	if n != c && c.Resolved != n.Resolved {
-		// the same version from two indexes: both are checked
-		if n.Resolved == "" {
-			n.Resolved = c.Resolved
-		} else if c.Resolved != "" {
-			n.Downloads = append(n.Downloads, c.Resolved)
+	c = g.AddNode(c)
+	ix.add(name, version, c.PURL, source)
+	var hashes []string
+	for _, f := range files {
+		hashes = append(hashes, f.hash)
+		if source == "" && foreignFile(index, f.url) {
+			c.Downloads = append(c.Downloads, withoutUser(f.url))
 		}
 	}
-	ix.add(name, version, n.PURL, source)
-	return n
+	index = withoutUser(index)
+	fromPyPI := slices.Contains(c.Sources, pypiSimple)
+	switch {
+	case source != "":
+		c.Integrity = append(c.Integrity, hashes...)
+	case !IsPyPIIndex(index):
+		// another package index (download.pytorch.org): its files differ
+		// from the PyPI files of the same version
+		g.Notes = append(g.Notes, fmt.Sprintf("%s: %s %s is installed from %s; its hashes are not compared with PyPI", input, name, version, index))
+		c.Sources = append(c.Sources, index)
+		if !fromPyPI {
+			c.Resolved = cmp.Or(c.Resolved, index)
+			c.Integrity = append(c.Integrity, hashes...)
+		}
+	default:
+		if !fromPyPI {
+			c.Resolved, c.Integrity = "", nil
+			c.Sources = append(c.Sources, pypiSimple)
+		}
+		c.Integrity = append(c.Integrity, hashes...)
+	}
+	return c
 }
+
+// pypiSimple is the address of PyPI in Component.Sources.
+const pypiSimple = "https://pypi.org/simple"
 
 // userInfo matches the credentials in the address of a private index, also an
 // address with a variable that is no valid URL.
@@ -104,7 +130,7 @@ func foreignFile(index, file string) bool {
 		return false
 	}
 	u, err := url.Parse(file)
-	if err != nil || path.Clean(u.Path) != u.Path {
+	if err != nil || path.Clean(u.Path) != u.Path || strings.Contains(u.Path, `\`) {
 		return true
 	}
 	if u.Scheme == "https" && (u.Host == "files.pythonhosted.org" || u.Host == "pypi.org") {

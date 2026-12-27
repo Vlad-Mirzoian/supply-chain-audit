@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/npm"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/pypi"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/policy"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/report"
@@ -45,7 +46,7 @@ func scanAll(t *testing.T, dir, pol string) (*report.Overview, error) {
 	srv := mock(t)
 	t.Cleanup(srv.Close)
 	vuln.API, vuln.EPSSURL, vuln.KEVURL = srv.URL+"/osv", srv.URL+"/epss", srv.URL+"/kev"
-	risk.DepsDev, npm.Registry, npm.DownloadsAPI = srv.URL+"/depsdev", srv.URL+"/npm", srv.URL+"/dl/"
+	risk.DepsDev, npm.Registry, npm.DownloadsAPI, pypi.Index = srv.URL+"/depsdev", srv.URL+"/npm", srv.URL+"/dl/", srv.URL+"/pypi"
 	p, err := policy.Load("")
 	if pol != "" {
 		f := filepath.Join(t.TempDir(), "policy.yaml")

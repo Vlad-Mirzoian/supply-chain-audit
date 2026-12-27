@@ -29,7 +29,7 @@ func TestIncludeOutside(t *testing.T) {
 		}
 	}
 	dir := filepath.Join(top, "repo", "app")
-	rq, err := runtimeRequirements(filepath.Join(top, "repo"), openProject(dir))
+	rq, err := runtimeRequirements(openProject(filepath.Join(top, "repo"), dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestIncludeOutside(t *testing.T) {
 		t.Errorf("not analysed:\n%s\nwant:\n%s", strings.Join(rq.skipped, "\n"), strings.Join(want, "\n"))
 	}
 	// without a repository the folder of the project is the border
-	if rq, err = runtimeRequirements(dir, openProject(dir)); err != nil || !slices.Contains(rq.skipped, pre+"-r ../base.txt"+outside) {
+	if rq, err = runtimeRequirements(openProject(dir, dir)); err != nil || !slices.Contains(rq.skipped, pre+"-r ../base.txt"+outside) {
 		t.Errorf("no repository: %q, %v", rq.skipped, err)
 	}
 }

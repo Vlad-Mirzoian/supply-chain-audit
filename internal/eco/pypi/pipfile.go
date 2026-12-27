@@ -121,8 +121,11 @@ func (p *pipfileGraph) addSection(section string, entries map[string]pipfileEntr
 			p.g.Incomplete = append(p.g.Incomplete, fmt.Sprintf("Pipfile.lock: %s (%s) %s and was not analysed", n, section, why))
 			continue
 		}
-		c := lockNode(p.g, p.ix, nil, "Pipfile.lock", n, strings.TrimPrefix(e.Version, "=="), "", e.index(p.sources))
-		c.Integrity = e.Hashes
+		var hashes []lockFile
+		for _, h := range e.Hashes {
+			hashes = append(hashes, lockFile{hash: h})
+		}
+		c := lockNode(p.g, p.ix, nil, "Pipfile.lock", n, strings.TrimPrefix(e.Version, "=="), "", e.index(p.sources), hashes)
 		if scope != "" {
 			c.Scope = scope
 		}

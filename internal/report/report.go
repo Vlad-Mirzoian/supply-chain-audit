@@ -117,7 +117,7 @@ type Project struct {
 	Uncovered []Uncovered `json:"uncovered_lockfiles,omitempty"`
 }
 
-// Uncovered is a lockfile (or a folder that could not be read) whose packages
+// Uncovered is a lockfile, another file with dependencies or an unreadable folder whose packages
 // are not part of the scan.
 type Uncovered struct {
 	File string `json:"file"`
@@ -331,7 +331,7 @@ const (
 	headCRA        = "CRA Article 14 candidates (actively exploited)"
 )
 
-// uncoveredNote introduces the lockfiles that were not read.
+// uncoveredNote introduces the files that were not read.
 const uncoveredNote = "The packages of these files were not checked, so the verdict says nothing about them."
 
 // fixedNote says how far the table of fixed versions can be relied on: it
@@ -356,7 +356,7 @@ func (r *Report) uncovered() (open []Uncovered, ignored string) {
 		}
 	}
 	if n > 0 {
-		ignored = fmt.Sprintf("%d %s not covered and ignored by the policy (coverage_ignore: %s).", n, plural(n, "lockfile is", "lockfiles are"), strings.Join(by, ", "))
+		ignored = fmt.Sprintf("%d %s not covered and ignored by the policy (coverage_ignore: %s).", n, plural(n, "file is", "files are"), strings.Join(by, ", "))
 	}
 	return open, ignored
 }
@@ -487,7 +487,7 @@ var icons = map[string]string{"PASS": "✅", "FAIL": "❌", "INCOMPLETE": "⚠�
 func uncoveredMarkdown(open []Uncovered, ignored string) string {
 	var b strings.Builder
 	if len(open) > 0 {
-		fmt.Fprintf(&b, "\n### "+headUncovered+"\n\n"+uncoveredNote+"\n\n| Lockfile | Package manager | Why |\n|---|---|---|\n", len(open))
+		fmt.Fprintf(&b, "\n### "+headUncovered+"\n\n"+uncoveredNote+"\n\n| File | Package manager | Why |\n|---|---|---|\n", len(open))
 		for i, u := range open {
 			if i == 15 {
 				fmt.Fprintf(&b, "| … %d more | | |\n", len(open)-15)
@@ -686,7 +686,7 @@ var page = template.Must(template.New("r").Funcs(template.FuncMap{
 {{range .Bands}}<tr><td class="{{.}}">{{.}}</td><td>{{index $.Stats.ByBand .}}</td></tr>
 {{end}}</table>
 {{with .HashSummary}}<p>{{.}}</p>{{end}}
-{{with .NotCovered}}<h2>{{printf $.Head.Uncovered (len .)}}</h2><p>{{$.Head.UncoveredNote}}</p><table><tr><th>Lockfile</th><th>Package manager</th><th>Why</th></tr>
+{{with .NotCovered}}<h2>{{printf $.Head.Uncovered (len .)}}</h2><p>{{$.Head.UncoveredNote}}</p><table><tr><th>File</th><th>Package manager</th><th>Why</th></tr>
 {{range .}}<tr><td>{{.File}}</td><td>{{.Tool}}</td><td>{{.Reason}}</td></tr>
 {{end}}</table>{{end}}
 {{with .IgnoredNote}}<p>{{.}}</p>{{end}}
