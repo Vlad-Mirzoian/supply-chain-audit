@@ -724,6 +724,21 @@ func TestScanSignalsAndVEX(t *testing.T) {
 		t.Errorf("stages %v", r.Stages)
 	}
 
+	// a document that the project names does not count for a vulnerability of the
+	// KEV list, and the violation says so
+	o.VEX, o.ProjectVEX = nil, []string{vex}
+	if r, _, err = Scan(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if r.Counters["vex_suppressed"] != 0 || !strings.Contains(strings.Join(r.Notes, "\n"), "VEX not_affected from "+vex+" is not applied") {
+		t.Errorf("document of the project: counters %v, notes %q", r.Counters, r.Notes)
+	}
+	if !slices.ContainsFunc(r.Decision.Violations, func(v policy.Violation) bool {
+		return v.Rule == "exploited-in-runtime" && v.Baseline && strings.Contains(v.Message, "is not applied")
+	}) {
+		t.Errorf("violations %+v", r.Decision.Violations)
+	}
+
 	o.VEX = []string{write("bad.json", `{"statements":[{}]}`)}
 	if _, _, err := Scan(context.Background(), o); err == nil || !strings.HasPrefix(err.Error(), "VEX: ") {
 		t.Errorf("faulty VEX document: %v", err)

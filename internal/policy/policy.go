@@ -681,6 +681,9 @@ func (e *evaluation) findingEnv(f *model.Finding) (env map[string]any, has map[s
 func (e *evaluation) finding(f *model.Finding) {
 	env, has := e.findingEnv(f)
 	v := Violation{Component: f.Component, Finding: f.ID, Message: f.Title}
+	if f.Reason != "" && !f.Suppressed { // a VEX statement that is not applied
+		v.Message += "; " + f.Reason
+	}
 	if f.Component == "" {
 		v.File, v.Line = f.File, f.Line
 	}

@@ -37,7 +37,11 @@ func TestMemberDirs(t *testing.T) {
 		"":                              ".",
 	} {
 		var got []string
-		for _, d := range memberDirs(dir, strings.Split(patterns, "|")) {
+		dirs, unread := memberDirs(dir, dir, strings.Split(patterns, "|"))
+		if len(unread) > 0 {
+			t.Errorf("%s: %q", patterns, unread)
+		}
+		for _, d := range dirs {
 			rel, err := filepath.Rel(dir, d)
 			if err != nil {
 				t.Fatal(err)
@@ -50,8 +54,11 @@ func TestMemberDirs(t *testing.T) {
 			t.Errorf("%s: %q, want %q", patterns, s, want)
 		}
 	}
-	if n := len(braces(strings.Repeat("{a,b}", 40))); n > 3000 {
-		t.Errorf("%d patterns from braces", n)
+	many := strings.Repeat("{a,b}", 40)
+	for patterns, want := range map[string]string{many: "too many folders", "../*": "..: the workspace member cannot be read", strings.Repeat("**/", 50) + "a": ""} {
+		if _, unread := memberDirs(dir, dir, []string{patterns}); strings.Join(unread, "") != want && (want == "" || !strings.Contains(strings.Join(unread, ""), want)) {
+			t.Errorf("%.20s: %q", patterns, unread)
+		}
 	}
 }
 
@@ -138,6 +145,8 @@ func TestLeftOverEntries(t *testing.T) {
 			"\"a@patch:a@npm%3A^1#~builtin<x>\":\n  version: 1.0.0\n  resolution: \"a@patch:a@npm%3A1.0.0#~builtin<x>\"\n", "a@1.0.0 x@1.0.0 y@1.0.0 z@1.0.0 zz@1.0.0", "", "no dependency leads to 4 of the entries"},
 		{"pnpm", "pnpm-lock.yaml", pnpmLock("", ""), "a@1.0.0 p@1.0.0", "", ""},
 		{"pnpm, more", "pnpm-lock.yaml", pnpmLock("  x@1.0.0: {resolution: {integrity: x}}\n", "  x@1.0.0(p@1.0.0): {}\n"), "a@1.0.0 p@1.0.0", "pnpm-lock.yaml: 1 entry that no dependency leads to is not analysed: x@1.0.0", ""},
+		{"pnpm, a package from a folder", "pnpm-lock.yaml", strings.Replace(pnpmLock("", ""), "a@1.0.0: {resolution: {integrity: x}}", "a@1.0.0: {resolution: {type: directory, directory: x}}", 1), "a@1.0.0 p@1.0.0", "", ""},
+		{"yarn 4, a package called local", "yarn.lock", berry + strings.Replace(entry("a", ""), "@npm:1.0.0\"\n", "@npm:1.0.0::x=@portal:.\"\n  linkType: soft\n", 1) + entry("d", ""), "a@1.0.0", "", ""},
 		{"pnpm itself", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm: {specifier: 11.0.0, version: 11.0.0}\npackages:\n  pnpm@11.0.0: {resolution: {integrity: x}}\nsnapshots:\n  pnpm@11.0.0: {}\n---\n" + pnpmLock("", ""),
 			"a@1.0.0 p@1.0.0", "", "1 packages of pnpm itself (packageManager, configDependencies) are not analysed: pnpm@11.0.0"},
 	} {

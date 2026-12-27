@@ -67,14 +67,17 @@ func cmdScan(args []string) int {
 		return exitUsage
 	}
 	polInfo.Forced = *policyPath == policy.Builtin
-	vex = append(vex, pol.VEX...)
+	var projectVEX []string
+	if discovered {
+		projectVEX = pol.VEX
+	} else {
+		vex = append(vex, pol.VEX...)
+	}
 	// a faulty VEX document is a usage error like a faulty policy, and it is
 	// reported before any network access
-	if len(vex) > 0 {
-		if _, err := vuln.LoadVEX(vex); err != nil {
-			fmt.Fprintln(stderr, "error: VEX:", err)
-			return exitUsage
-		}
+	if _, err := vuln.LoadVEX(vex, projectVEX); err != nil {
+		fmt.Fprintln(stderr, "error: VEX:", err)
+		return exitUsage
 	}
 	if pol.Provenance != nil {
 		// the policy decides, also against the command line: a pull request
@@ -92,7 +95,7 @@ func cmdScan(args []string) int {
 	}
 	opts := core.Options{
 		Dir: dir, Ecosystem: g.eco, IncludeDev: g.dev, RuntimeOnly: g.runtime, ForceResolve: g.resolve, Net: g.client(),
-		CacheDir: g.cacheDir, Offline: g.offline, Policy: pol, VEX: vex,
+		CacheDir: g.cacheDir, Offline: g.offline, Policy: pol, VEX: vex, ProjectVEX: projectVEX,
 		Reachability: *reachFlag || pol.Reachability, Provenance: *prov, NoMetadata: *noMeta,
 		Now: now, Version: Version,
 	}

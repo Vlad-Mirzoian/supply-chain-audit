@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 )
 
 type activation struct {
@@ -87,6 +88,7 @@ type options struct {
 	props   map[string]string
 	jvm     map[string]string
 	files   []string // settings and POMs that the options name (-s, -gs, -f)
+	unknown []string // arguments that are no option of Maven, or lack the value
 }
 
 // readOptions reads the options of a build in dir: those in the nearest folder
@@ -114,6 +116,9 @@ func readOptions(root, dir string) (o options, skipped []string) {
 	jvm := read(".mvn/jvm.config")
 	o = parseOptions(read(".mvn/maven.config"), "true")
 	o.jvm = parseOptions(jvm, "").props
+	if len(o.unknown) > 0 {
+		skipped = append(skipped, fmt.Sprintf(".mvn/maven.config: ssca does not know %s; the profiles and properties that it sets are not known", common.List(o.unknown)))
+	}
 	for _, f := range o.files {
 		file := f
 		if !filepath.IsAbs(file) {
@@ -165,34 +170,26 @@ func readInside(root, file string) (string, error) {
 // parseOptions reads a file with options; plain is the value of a property
 // without one (-Dx).
 func parseOptions(text, plain string) options {
-	// Maven 3.9 takes every line for one argument, earlier releases split the
-	// lines at white space
-	var args []string
-	for _, line := range strings.Split(text, "\n") {
-		if line = strings.TrimSpace(line); line == "" || line[0] == '#' {
-			continue
-		}
-		whole, value := line[0] != '-', false // the line, the next field is a value
-		for i, f := range strings.Fields(line) {
-			if i > 0 && (whole || value || f[0] != '-') {
-				args[len(args)-1] += " " + f
-				value = false
-				continue
-			}
-			args = append(args, f)
-			opt, v := cutOption(f)
-			value = opt != 0 && v == ""
-		}
-	}
+	args := splitOptions(text)
 	o := options{props: map[string]string{}}
 	for i := 0; i < len(args); i++ {
-		opt, v := cutOption(args[i])
-		if opt != 0 && v == "" && i+1 < len(args) {
-			i++
-			v = args[i]
+		opt, v, ok := cutOption(args[i])
+		if ok && opt.value != noValue && v == "" && i+1 < len(args) {
+			if _, _, next := cutOption(args[i+1]); !next {
+				i++
+				v = args[i]
+			}
 		}
-		switch opt {
-		case 'P':
+		if n := len(v) - 1; n > 0 && v[0] == '"' && strings.IndexByte(v[1:], '"') == n-1 {
+			v = v[1:n]
+		}
+		if !ok || opt.value == needsValue && v == "" {
+			arg, _, _ := strings.Cut(args[i], "=") // a value can be a password
+			o.unknown = append(o.unknown, strconv.Quote(arg))
+			continue
+		}
+		switch opt.long {
+		case "activate-profiles":
 			for _, id := range strings.Split(v, ",") {
 				switch id = strings.TrimSpace(id); {
 				case id == "":
@@ -202,50 +199,105 @@ func parseOptions(text, plain string) options {
 					o.on = append(o.on, strings.TrimPrefix(id, "+"))
 				}
 			}
-		case 'D':
+		case "define":
 			name, val, ok := strings.Cut(v, "=")
 			if !ok {
 				val = plain
 			}
 			o.props[strings.TrimSpace(name)] = val
-		case 's', 'f':
+		case "settings", "global-settings", "project-settings", "file":
 			o.files = append(o.files, v)
 		}
 	}
 	return o
 }
 
-// longOptions are the options of Maven that matter here, with their short name.
-var longOptions = []struct {
-	name  string
-	short byte
-}{{"--activate-profiles", 'P'}, {"--define", 'D'}, {"--settings", 's'}, {"--global-settings", 's'}, {"--project-settings", 's'}, {"--file", 'f'}}
+// splitOptions returns the arguments of a file with options. Maven 3.9 takes
+// every line for one argument, earlier releases split the lines at white space.
+func splitOptions(text string) []string {
+	var args []string
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line == "" || line[0] == '#' {
+			continue
+		}
+		if n := len(line) - 1; n > 0 && line[0] == line[n] && (line[0] == '"' || line[0] == '\'') {
+			line = line[1:n]
+		}
+		whole, value := !strings.HasPrefix(line, "-"), false // the line, the next field is a value
+		for i, f := range strings.Fields(line) {
+			if i > 0 && (whole || value || f[0] != '-') {
+				args[len(args)-1] += " " + f
+				value = false
+				continue
+			}
+			args = append(args, f)
+			opt, v, _ := cutOption(f)
+			value = opt.value != noValue && v == ""
+		}
+	}
+	return args
+}
 
-// cutOption splits "-Pvalue", "-P value" and "--activate-profiles=value", and
-// the same for -D, -s (also -gs and -ps) and -f. Other options are 0. Maven
-// takes a long name that is cut short as well.
-func cutOption(arg string) (opt byte, value string) {
-	if strings.HasPrefix(arg, "--") {
-		name, value := arg, ""
-		if i := strings.IndexAny(arg, "= "); i > 0 {
-			name, value = arg[:i], strings.TrimSpace(arg[i+1:])
+type needs int
+
+const (
+	noValue needs = iota
+	mayHaveValue
+	needsValue
+)
+
+type option struct {
+	short, long string
+	value       needs
+}
+
+// mavenOptions are the options of Maven 3.9 and 4.
+var mavenOptions = func() (all []option) {
+	for value, names := range map[needs]string{
+		noValue: "h/help o/offline v/version q/quiet X/debug X/verbose e/errors N/non-recursive U/update-snapshots B/batch-mode nsu/no-snapshot-updates C/strict-checksums c/lax-checksums " +
+			"ff/fail-fast fae/fail-at-end fn/fail-never am/also-make amd/also-make-dependents V/show-version ntp/no-transfer-progress itr/ignore-transitive-repositories " +
+			"npr/no-plugin-registry cpu/check-plugin-updates up/update-plugins npu/no-plugin-updates llr/legacy-local-repository /raw-streams /non-interactive /force-interactive",
+		mayHaveValue: "emp/encrypt-master-password ep/encrypt-password /color canf/cache-artifact-not-found sadp/strict-artifact-descriptor-policy",
+		needsValue: "f/file D/define P/activate-profiles s/settings gs/global-settings ps/project-settings t/toolchains gt/global-toolchains " +
+			"rf/resume-from pl/projects l/log-file T/threads b/builder fos/fail-on-severity",
+	} {
+		for _, n := range strings.Fields(names) {
+			short, long, _ := strings.Cut(n, "/")
+			all = append(all, option{short, long, value})
 		}
-		for _, o := range longOptions {
-			if len(name) > 2 && strings.HasPrefix(o.name, name) {
-				return o.short, value
-			}
-		}
-		return 0, ""
 	}
-	for _, o := range []string{"-P", "-D", "-gs", "-ps", "-s", "-f"} {
-		if rest, ok := strings.CutPrefix(arg, o); ok {
-			if o == "-f" && slices.Contains([]string{"ae", "f", "n"}, rest) { // how to go on after an error
-				return 0, ""
-			}
-			return o[len(o)-1], strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), "="))
+	return all
+}()
+
+// cutOption splits "-Pvalue", "-P value", "-P=value" and
+// "--activate-profiles=value". Maven 4 takes a long name that is cut short as
+// well. It returns false for what is no option.
+func cutOption(arg string) (option, string, bool) {
+	name, value, _ := strings.Cut(arg, "=")
+	name, rest, _ := strings.Cut(name, " ")
+	if rest != "" { // "-P value", or a value with "="
+		_, value, _ = strings.Cut(arg, " ")
+	}
+	long, isLong := strings.CutPrefix(name, "--")
+	short, isShort := strings.CutPrefix(name, "-")
+	for _, o := range mavenOptions {
+		if isShort && !isLong && (short == o.short || short == o.long) && short != "" || isLong && long == o.long {
+			return o, strings.TrimSpace(value), value == "" || o.value != noValue
 		}
 	}
-	return 0, ""
+	var found []option
+	for _, o := range mavenOptions {
+		switch {
+		case isLong && len(long) > 1 && strings.HasPrefix(o.long, long):
+			found = append(found, o)
+		case isShort && !isLong && len(short) > 1 && short[:1] == o.short && o.value != noValue:
+			return o, strings.TrimSpace(arg[2:]), true
+		}
+	}
+	if len(found) != 1 {
+		return option{}, "", false
+	}
+	return found[0], strings.TrimSpace(value), value == "" || found[0].value != noValue
 }
 
 // environment is what the profiles of a POM and of its parents depend on.

@@ -588,14 +588,17 @@ func parseYarnBerry(b []byte, soft map[string]bool) ([]*yarnEntry, error) {
 		if k == "__metadata" {
 			continue
 		}
-		portal := strings.Contains(v.Resolution, "@portal:")
-		if v.LinkType == "soft" && !portal {
+		// only a folder of the project is no package, whatever linkType says
+		source := berrySource(v.Resolution)
+		folder := v.LinkType == "soft" && localSpec(source)
+		portal := folder && strings.HasPrefix(source, "portal:")
+		if folder && !portal {
 			for _, s := range strings.Split(k, ",") {
 				soft[strings.TrimSpace(s)] = true
 			}
 			continue
 		}
-		e := &yarnEntry{version: v.Version, resolved: berrySource(v.Resolution), deps: map[string]string{}, optional: map[string]bool{}, local: portal}
+		e := &yarnEntry{version: v.Version, resolved: source, deps: map[string]string{}, optional: map[string]bool{}, local: portal}
 		for _, s := range strings.Split(k, ",") {
 			e.specs = append(e.specs, strings.TrimSpace(s))
 		}

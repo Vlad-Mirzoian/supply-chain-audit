@@ -34,6 +34,7 @@ type pnpmPkg struct {
 		Repo      string `yaml:"repo"`      // type: git
 		Commit    string `yaml:"commit"`    // type: git
 		Directory string `yaml:"directory"` // type: directory
+		Type      string `yaml:"type"`
 	} `yaml:"resolution"`
 	Name                 string            `yaml:"name"`
 	Version              string            `yaml:"version"`
@@ -41,6 +42,14 @@ type pnpmPkg struct {
 	Optional             bool              `yaml:"optional"`
 	Dependencies         map[string]string `yaml:"dependencies"`
 	OptionalDependencies map[string]string `yaml:"optionalDependencies"`
+}
+
+// folder reports whether the entry with the key k is a folder of the project,
+// which is no package. Another entry with a folder is a package from there.
+func (e pnpmPkg) folder(k string) bool {
+	r := e.Resolution
+	return r.Type == "directory" && r.Directory != "" && r.Tarball+r.Repo+r.Integrity == "" &&
+		(strings.HasPrefix(k, "file:") || strings.Contains(k, "@file:"))
 }
 
 type pnpmLock struct {
@@ -313,7 +322,7 @@ func (p *pnpmGraph) follow(from, name, ver, by string, s model.Scope, optional b
 		if !optional {
 			p.md.add(name, ver, by)
 		}
-	case p.pkg(k).Resolution.Directory != "":
+	case p.pkg(k).folder(k):
 		if p.folders[from+" "+k] {
 			return
 		}

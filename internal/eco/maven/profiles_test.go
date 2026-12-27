@@ -82,11 +82,15 @@ func TestMavenConfig(t *testing.T) {
 		"-P -a\n--define\nx=a b\n-Dz = 1\n": {off: []string{"a"}, props: map[string]string{"x": "a b", "z": " 1"}},
 		"-P a -Dx=1\n":                      {on: []string{"a"}, props: map[string]string{"x": "1"}},
 		"-s .mvn/settings.xml\n-gs=a.xml\n--sett\nb.xml\n-fc.xml\n-fae\n--fail-fast\n-sd.xml\n--file=e.xml": {files: []string{".mvn/settings.xml", "a.xml", "b.xml", "c.xml", "d.xml", "e.xml"}},
-		"--define=x --activate a\n": {on: []string{"a"}, props: map[string]string{"x": "true"}},
-		"-pl\nx\n--projects=y\n-P":  {},
+		"--define=x --activate a\n":                        {on: []string{"a"}, props: map[string]string{"x": "true"}},
+		"-pl\nx\n--projects=y\n":                           {},
+		"\"-Pa\"\n'-Dx=a b'\n-P\"b,c\"\n-define y=\"1\"\n": {on: []string{"a", "b", "c"}, props: map[string]string{"x": "a b", "y": "\"1\""}},
+		"--color\nalways\n-ntp\n-T1C\n--no-tr -itr\n-Pa":   {on: []string{"a"}},
+		"-P\n-c\n-Pa": {on: []string{"a"}, unknown: []string{`"-P"`}},
+		"-Pa\nb\n-BPc\n-B=x\n--pro=x\n-gsx\n\"-Px\n-y=secret\n--": {on: []string{"a"}, unknown: []string{`"b"`, `"-BPc"`, `"-B"`, `"--pro"`, `"-gsx"`, `"\"-Px"`, `"-y"`, `"--"`}},
 	} {
 		got := parseOptions(text, "true")
-		if !slices.Equal(got.on, want.on) || !slices.Equal(got.off, want.off) || len(got.props) != len(want.props) || !slices.Equal(got.files, want.files) {
+		if !slices.Equal(got.on, want.on) || !slices.Equal(got.off, want.off) || len(got.props) != len(want.props) || !slices.Equal(got.files, want.files) || !slices.Equal(got.unknown, want.unknown) {
 			t.Errorf("%q: %+v, want %+v", text, got, want)
 		}
 		for k, v := range want.props {
@@ -115,6 +119,12 @@ func TestMavenConfig(t *testing.T) {
 	}
 	if o, skipped := readOptions(root, dir); len(skipped) != 0 || !slices.Equal(o.on, []string{"ok"}) {
 		t.Errorf("of the folder above: %+v, %q", o, skipped)
+	}
+	if err := os.WriteFile(config, []byte("-Pok\nclean"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if o, skipped := readOptions(root, dir); len(skipped) != 1 || !strings.Contains(skipped[0], `does not know "clean"`) || !slices.Equal(o.on, []string{"ok"}) {
+		t.Errorf("no option: %+v, %q", o, skipped)
 	}
 	for _, c := range []struct {
 		settings string

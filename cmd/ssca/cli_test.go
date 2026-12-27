@@ -3,15 +3,21 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/npm"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/policy"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/report"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/vuln"
 )
 
 // Exit codes of the command line: help is not an error, usage
@@ -139,6 +145,55 @@ func TestScanFindsProjectPolicy(t *testing.T) {
 	}
 	if d := (report.PolicyInfo{Source: "built-in", Forced: true}).Describe(); !strings.Contains(d, "--policy builtin") {
 		t.Errorf("forced built-in policy: %q", d)
+	}
+}
+
+// A VEX document of the policy that the scan finds in the project cannot
+// accept a vulnerability that is used in attacks; the same policy named with
+// --policy, or the document with --vex, can.
+func TestProjectVEXAgainstKEV(t *testing.T) {
+	mux := http.NewServeMux()
+	answer := func(path string, v any) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(v) })
+	}
+	answer("/osv/querybatch", map[string]any{"results": []any{map[string]any{"vulns": []any{map[string]string{"id": "GHSA-1"}}}}})
+	answer("/osv/vulns/GHSA-1", map[string]any{"id": "GHSA-1", "aliases": []string{"CVE-2026-1"}, "affected": []any{map[string]any{
+		"package": map[string]string{"ecosystem": "npm", "name": "a"}, "versions": []string{"1.0.0"}}}})
+	answer("/epss", map[string]any{"data": []any{}})
+	answer("/kev", map[string]any{"vulnerabilities": []any{map[string]string{"cveID": "CVE-2026-1"}}})
+	srv := httptest.NewServer(mux)
+	old := []string{vuln.API, vuln.EPSSURL, vuln.KEVURL, npm.Registry}
+	vuln.API, vuln.EPSSURL, vuln.KEVURL, npm.Registry = srv.URL+"/osv", srv.URL+"/epss", srv.URL+"/kev", srv.URL
+	t.Cleanup(func() {
+		srv.Close()
+		vuln.API, vuln.EPSSURL, vuln.KEVURL, npm.Registry = old[0], old[1], old[2], old[3]
+	})
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"package.json":      `{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0"}}`,
+		"package-lock.json": `{"name":"app","lockfileVersion":3,"packages":{"":{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0"}},"node_modules/a":{"version":"1.0.0"}}}`,
+		".ssca/policy.yaml": "extends: builtin\nvex: [v.json]\n",
+		".ssca/v.json":      `{"statements":[{"vulnerability":{"name":"CVE-2026-1"},"products":[{"@id":"pkg:npm/a@1.0.0"}],"status":"not_affected","justification":"vulnerable_code_not_present"}]}`,
+	})
+	pol, vex := filepath.Join(dir, ".ssca", "policy.yaml"), filepath.Join(dir, ".ssca", "v.json")
+	for _, c := range []struct {
+		flags    []string
+		violated bool
+	}{{nil, true}, {[]string{"--policy", pol}, false}, {[]string{"--vex", vex}, false}, {[]string{"--policy", "builtin"}, true}} {
+		out := t.TempDir()
+		stdout(t, append(append([]string{"scan", "--quiet", "--no-metadata", "--provenance=false", "--cache", t.TempDir(), "--out", out}, c.flags...), dir)...)
+		b, err := os.ReadFile(filepath.Join(out, "report.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rep report.Report
+		if err := json.Unmarshal(b, &rep); err != nil {
+			t.Fatal(err)
+		}
+		got := slices.ContainsFunc(rep.Decision.Violations, func(v policy.Violation) bool { return v.Rule == "exploited-in-runtime" })
+		if got != c.violated {
+			t.Errorf("%q: violations %+v", c.flags, rep.Decision.Violations)
+		}
 	}
 }
 
