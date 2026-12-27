@@ -112,6 +112,8 @@ func TestPrereleaseSelection(t *testing.T) {
 		"only": {"1.0.0b1": nil, "1.0.0b2": nil},
 		"p":    {"1": {"a>=1.0"}},
 		"q":    {"1": {"a>=1.0b1"}},
+		"new":  {"1": {"b<2", "b>=0.1b1"}},
+		"b":    {"1": nil, "2": nil, "3rc1": nil},
 	})
 	for _, c := range []struct{ reqs, want string }{
 		{"a", "a@1.0/1"},
@@ -131,6 +133,12 @@ func TestPrereleaseSelection(t *testing.T) {
 		if got := purls(g); got != c.want || len(g.Incomplete) > 0 {
 			t.Errorf("%s: %s, want %s; incomplete %q", c.reqs, got, c.want, g.Incomplete)
 		}
+	}
+	// packages that contradict each other: the choice for one of them is a final
+	// release, also if the other names a pre-release
+	conflict := loadOnline(t, map[string]string{"requirements.txt": "b>=2\nnew\n"}, false)
+	if got := purls(conflict); got != "b@2/1 new@1/1" {
+		t.Errorf("contradicting packages: %s, incomplete %q", got, conflict.Incomplete)
 	}
 	g := loadOnline(t, map[string]string{"requirements.txt": "a\n-c c.txt\n", "c.txt": "a>=1.0a1\n"}, false)
 	if got := purls(g); got != "a@2.0rc1/1" {

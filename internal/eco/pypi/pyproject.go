@@ -279,11 +279,13 @@ func poetryLines(name string, v any) ([]reqLine, bool) {
 		if !ok || !validSpec(spec) {
 			return nil, false
 		}
-		if !poetryHolds(t) {
+		holds, extra := poetryHolds(t)
+		if !holds {
 			continue
 		}
 		l := reqLine{Requirement: Requirement{Name: Normalise(name), Spec: spec}}
 		l.optional, _ = t["optional"].(bool)
+		l.optional = l.optional || extra
 		extras, _ := t["extras"].([]any)
 		for _, x := range extras {
 			if s, ok := x.(string); ok {
@@ -296,21 +298,24 @@ func poetryLines(name string, v any) ([]reqLine, bool) {
 }
 
 // poetryHolds evaluates the conditions of a dependency table. A condition that
-// is not understood holds, so that no dependency is lost.
-func poetryHolds(t map[string]any) bool {
+// is not understood holds, so that no dependency is lost. For Poetry
+// python = "3.12" and "<=3.12" include every 3.12.x. A condition on an extra
+// makes the dependency optional.
+func poetryHolds(t map[string]any) (holds, optional bool) {
 	if python, _ := t["python"].(string); python != "" {
 		if !slices.ContainsFunc(strings.Split(python, "||"), func(s string) bool {
 			spec := poetrySpec(s)
-			return !validSpec(spec) || Satisfies(Env["python_full_version"], spec)
+			return !validSpec(spec) || Satisfies(Env["python_version"], spec) || Satisfies(Env["python_full_version"], spec)
 		}) {
-			return false
+			return false, false
 		}
 	}
 	if platform, _ := t["platform"].(string); platform != "" && !strings.ContainsAny(platform, "|!=<>, ") && platform != Env["sys_platform"] {
-		return false
+		return false, false
 	}
 	markers, _ := t["markers"].(string)
-	return EvalMarker(markers, nil)
+	holds, optional = EvalMarker(markers, nil), strings.Contains(markers, "extra")
+	return holds || optional, optional && !holds
 }
 
 // poetrySpec converts caret/tilde constraints to PEP 440.

@@ -312,29 +312,24 @@ func selectVersion(ctx context.Context, src Source, pf *prefetcher, name, rng st
 	if err != nil {
 		return "", err
 	}
-	all := append([]string{rng}, constraints...)
-	if p, ok := src.(preferrer); ok {
-		vs = p.Prefer(name, vs, slices.Clone(all))
-	}
-	for i := len(vs) - 1; i >= 0; i-- {
-		ok := true
-		for _, r := range all {
-			if !src.Satisfies(vs[i], r) {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return vs[i], nil
-		}
+	if v := best(src, name, vs, append([]string{rng}, constraints...)); v != "" {
+		return v, nil
 	}
 	// fall back to the current range alone (constraint set is unsatisfiable)
-	for i := len(vs) - 1; i >= 0; i-- {
-		if src.Satisfies(vs[i], rng) {
-			return vs[i], nil
+	return best(src, name, vs, []string{rng}), nil
+}
+
+// best returns the best version that satisfies all ranges, "" if there is none.
+func best(src Source, name string, vs, ranges []string) string {
+	if p, ok := src.(preferrer); ok {
+		vs = p.Prefer(name, vs, slices.Clone(ranges))
+	}
+	for _, v := range slices.Backward(vs) {
+		if !slices.ContainsFunc(ranges, func(r string) bool { return !src.Satisfies(v, r) }) {
+			return v
 		}
 	}
-	return "", nil
+	return ""
 }
 
 func excluded(excl []string, name string) bool {
