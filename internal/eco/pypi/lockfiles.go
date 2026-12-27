@@ -3,12 +3,16 @@
 package pypi
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
+	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
@@ -46,32 +50,114 @@ func (ix lockIndex) find(name, version, source string) []string {
 	return out
 }
 
+// lockFile is a file of a package in a lockfile; only uv.lock has the address.
+type lockFile struct{ url, hash string }
+
 // lockNode adds a lockfile package to the graph. A package that does not
 // come from a package index (git, URL, local path) gets an identifier of its
 // own and is marked in external, so that it is never confused with the index
 // release of the same name and version.
-func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, name, version, source, index string) *model.Component {
+//
+// A lockfile can have the same version from several indexes, for different
+// platforms. All of them are recorded (Sources). If PyPI is one of them, the
+// component has the hashes of its files, because they are the ones that can be
+// compared.
+func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, name, version, source, index string, files []lockFile) *model.Component {
 	c := comp(name, version)
 	c.Source = input
-	if index != "" && !IsPyPIIndex(index) {
-		// another package index (download.pytorch.org): its files differ
-		// from the PyPI files of the same version
-		c.Resolved = index
-		g.Notes = append(g.Notes, fmt.Sprintf("%s: %s %s is installed from %s; its hashes are not compared with PyPI", input, name, version, index))
-	}
 	if source != "" {
 		c.PURL += "?source=" + url.QueryEscape(source)
 		external[c.PURL] = source
 	}
 	c = g.AddNode(c)
 	ix.add(name, version, c.PURL, source)
+	var hashes []string
+	for _, f := range files {
+		hashes = append(hashes, f.hash)
+		if source == "" && foreignFile(index, f.url) {
+			c.Downloads = append(c.Downloads, withoutUser(f.url))
+		}
+	}
+	index = withoutUser(index)
+	fromPyPI := slices.Contains(c.Sources, pypiSimple)
+	switch {
+	case source != "":
+		c.Integrity = append(c.Integrity, hashes...)
+	case !IsPyPIIndex(index):
+		// another package index (download.pytorch.org): its files differ
+		// from the PyPI files of the same version (indexNotes)
+		c.Sources = append(c.Sources, index)
+		if !fromPyPI {
+			c.Resolved = cmp.Or(c.Resolved, index)
+			c.Integrity = append(c.Integrity, hashes...)
+		}
+	default:
+		if !fromPyPI {
+			c.Resolved, c.Integrity = "", nil
+			c.Sources = append(c.Sources, pypiSimple)
+		}
+		c.Integrity = append(c.Integrity, hashes...)
+	}
 	return c
 }
+
+// indexNotes names the packages of a lockfile that come from another index than
+// PyPI.
+func indexNotes(g *model.Graph) []string {
+	from := map[[2]string][]string{}
+	for _, c := range g.Components() {
+		for _, s := range c.Sources {
+			if s != pypiSimple {
+				k := [2]string{c.Source, s}
+				from[k] = append(from[k], c.Name+" "+c.Version)
+			}
+		}
+	}
+	var out []string
+	for k, names := range from {
+		out = append(out, fmt.Sprintf("%s: the hashes of packages from %s are not compared with PyPI: %s", k[0], k[1], common.List(names)))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// pypiSimple is the address of PyPI in Component.Sources.
+const pypiSimple = "https://pypi.org/simple"
+
+// userInfo matches the credentials in the address of a private index, also an
+// address with a variable that is no valid URL.
+var userInfo = regexp.MustCompile(`://[^/?#\\]*@`)
+
+// withoutUser returns an address as the report can show it.
+func withoutUser(u string) string { return userInfo.ReplaceAllString(u, "://") }
 
 // IsPyPIIndex reports whether an index URL from a lockfile is PyPI itself.
 func IsPyPIIndex(u string) bool {
 	u = strings.TrimSuffix(strings.TrimSpace(u), "/")
-	return u == "" || u == "https://pypi.org/simple" || u == "https://pypi.org/pypi" || u == strings.TrimSuffix(Index, "/")+"/simple"
+	switch u {
+	case "", "https://pypi.org/simple", "https://pypi.org/pypi", "https://pypi.python.org/simple", strings.TrimSuffix(Index, "/") + "/simple":
+		return true
+	}
+	return false
+}
+
+// foreignFile reports whether a lockfile downloads a file of a package from
+// elsewhere than its index and PyPI. The installer follows the address and does
+// not ask the index again. The files of an index are below the folder in which
+// its "simple" page is; the same server can also host packages of others.
+func foreignFile(index, file string) bool {
+	if file == "" {
+		return false
+	}
+	u, err := url.Parse(file)
+	if err != nil || path.Clean(u.Path) != u.Path || strings.Contains(u.Path, `\`) {
+		return true
+	}
+	if u.Scheme == "https" && (u.Host == "files.pythonhosted.org" || u.Host == "pypi.org") {
+		return false
+	}
+	home := strings.TrimSuffix(strings.TrimSuffix(withoutUser(index), "/"), "/simple") + "/"
+	return !strings.Contains(home, "://") || !strings.HasPrefix(withoutUser(file), home)
 }
 
 // spliceExternal removes the packages of non-index sources that are part of
@@ -149,7 +235,10 @@ func reportUnlocked(g *model.Graph, lockfile, manifest string, declared []string
 // dependencies of the project's extras (scope extra: installed only on
 // request, so not part of the production view) are linked as well;
 // without it they and everything only they need are left out.
-func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]bool, includeDev bool) {
+//
+// An entry of the lockfile that none of them leads to makes the analysis
+// incomplete. more has further dependencies of a package that can be installed.
+func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]bool, includeDev bool, more map[string][]string) {
 	if len(direct) == 0 && len(dev) == 0 {
 		// no manifest: every package that nothing depends on is direct
 		required := requiredByOthers(g)
@@ -158,6 +247,15 @@ func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]boo
 				direct[n] = true
 			}
 		}
+	}
+	left := leftOver(g, ix, more, direct, dev, extras)
+	if len(left) > 0 {
+		names := make([]string, len(left))
+		for i, id := range left {
+			names[i] = g.Nodes[id].Name + " " + g.Nodes[id].Version
+		}
+		slices.Sort(names)
+		g.Incomplete = append(g.Incomplete, common.LeftOver(g.Inputs[0], names))
 	}
 	link := func(names map[string]bool, scope model.Scope, stronger ...map[string]bool) {
 		for n := range names {
@@ -177,7 +275,40 @@ func linkDirect(g *model.Graph, ix lockIndex, direct, dev, extras map[string]boo
 	// scope: runtime if reachable from a runtime direct dependency
 	g.PropagateScopes()
 	g.ComputeDepths()
-	dropUnreachable(g)
+	dropUnreachable(g, left)
+}
+
+// leftOver returns the entries of the lockfile that no dependency of the project
+// leads to.
+func leftOver(g *model.Graph, ix lockIndex, more map[string][]string, names ...map[string]bool) []string {
+	reached := map[string]bool{}
+	var q []string
+	visit := func(ids []string) {
+		for _, id := range ids {
+			if !reached[id] {
+				reached[id] = true
+				q = append(q, id)
+			}
+		}
+	}
+	for _, m := range names {
+		for n := range m {
+			visit(ix.find(n, "", ""))
+		}
+	}
+	for ; len(q) > 0; q = q[1:] {
+		visit(more[q[0]])
+		for _, e := range g.Out[q[0]] {
+			visit([]string{e.To})
+		}
+	}
+	var left []string
+	for id := range g.Nodes {
+		if id != g.Root && !reached[id] {
+			left = append(left, id)
+		}
+	}
+	return left
 }
 
 // requiredByOthers returns the packages that another package depends on.
@@ -192,8 +323,8 @@ func requiredByOthers(g *model.Graph) map[string]bool {
 }
 
 // dropUnreachable removes the lockfile entries that the selected direct
-// dependencies do not need.
-func dropUnreachable(g *model.Graph) {
+// dependencies do not need. Those of left are named already.
+func dropUnreachable(g *model.Graph, left []string) {
 	var drop []string
 	for id, c := range g.Nodes {
 		if id != g.Root && c.Depth <= 0 {
@@ -204,8 +335,8 @@ func dropUnreachable(g *model.Graph) {
 		delete(g.Nodes, id)
 		delete(g.Out, id)
 	}
-	if len(drop) > 0 {
-		g.Notes = append(g.Notes, fmt.Sprintf("%d lockfile entries are not reachable from the selected dependency groups", len(drop)))
+	if n := len(drop) - len(left); n > 0 {
+		g.Notes = append(g.Notes, fmt.Sprintf("%d lockfile entries are not reachable from the selected dependency groups", n))
 	}
 }
 

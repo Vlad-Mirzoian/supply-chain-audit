@@ -179,14 +179,14 @@
  ],
  "incomplete": [
   "uv.lock is out of sync with pyproject.toml: 2 declared dependencies have no lockfile entry: gone, gonedev",
+  "uv.lock: 1 entry that no dependency leads to is not analysed: orphan 1.0.0 (writing the lockfile again removes entries that are not used any more)",
   "uv.lock: gitpkg 1.0.0 (git https://github.com/x/gitpkg?rev=abc#abc) is not from a package index and was not analysed"
  ],
  "inputs": [
   "uv.lock"
  ],
  "notes": [
-  "uv.lock: cext 1.0.0 is installed from https://download.example/whl; its hashes are not compared with PyPI",
-  "1 lockfile entries are not reachable from the selected dependency groups"
+  "uv.lock: the hashes of packages from https://download.example/whl are not compared with PyPI: cext 1.0.0"
  ],
  "repositories": null,
  "root": {

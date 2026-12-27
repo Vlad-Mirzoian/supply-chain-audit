@@ -4,12 +4,14 @@
 package maven
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -89,22 +91,27 @@ func (d pomDep) variant() string {
 	return ":" + ext + ":" + classifier
 }
 
-type profile struct {
-	ID         string `xml:"id"`
-	Activation struct {
-		ActiveByDefault string `xml:"activeByDefault"`
-		JDK             string `xml:"jdk"`
-		Property        *struct {
-			Name  string `xml:"name"`
-			Value string `xml:"value"`
-		} `xml:"property"`
-	} `xml:"activation"`
+type repository struct {
+	URL      string `xml:"url"`
+	Releases string `xml:"releases>enabled"`
+}
+
+// pomParts are the elements that a POM and its profiles have in common.
+type pomParts struct {
 	Properties           props    `xml:"properties"`
 	Dependencies         []pomDep `xml:"dependencies>dependency"`
 	DependencyManagement struct {
 		Dependencies []pomDep `xml:"dependencies>dependency"`
 	} `xml:"dependencyManagement"`
-	Modules []string `xml:"modules>module"`
+	Modules            []string     `xml:"modules>module"`
+	Repositories       []repository `xml:"repositories>repository"`
+	PluginRepositories []repository `xml:"pluginRepositories>pluginRepository"`
+	// versions of what the build itself uses
+	Plugins           []string `xml:"build>plugins>plugin>version"`
+	PluginDeps        []string `xml:"build>plugins>plugin>dependencies>dependency>version"`
+	ManagedPlugins    []string `xml:"build>pluginManagement>plugins>plugin>version"`
+	ManagedPluginDeps []string `xml:"build>pluginManagement>plugins>plugin>dependencies>dependency>version"`
+	Extensions        []string `xml:"build>extensions>extension>version"`
 }
 
 // POM is the subset of the Maven project model used by the suite.
@@ -116,29 +123,18 @@ type POM struct {
 		Version      string  `xml:"version"`
 		RelativePath *string `xml:"relativePath"`
 	} `xml:"parent"`
-	GroupID              string   `xml:"groupId"`
-	ArtifactID           string   `xml:"artifactId"`
-	Version              string   `xml:"version"`
-	Packaging            string   `xml:"packaging"`
-	Name                 string   `xml:"name"`
-	Organization         string   `xml:"organization>name"`
-	Developers           []string `xml:"developers>developer>name"`
-	Properties           props    `xml:"properties"`
-	Dependencies         []pomDep `xml:"dependencies>dependency"`
-	DependencyManagement struct {
-		Dependencies []pomDep `xml:"dependencies>dependency"`
-	} `xml:"dependencyManagement"`
-	Modules  []string  `xml:"modules>module"`
-	Profiles []profile `xml:"profiles>profile"`
-	Licenses []struct {
+	GroupID      string    `xml:"groupId"`
+	ArtifactID   string    `xml:"artifactId"`
+	Version      string    `xml:"version"`
+	Packaging    string    `xml:"packaging"`
+	Name         string    `xml:"name"`
+	Organization string    `xml:"organization>name"`
+	Developers   []string  `xml:"developers>developer>name"`
+	Profiles     []profile `xml:"profiles>profile"`
+	Licenses     []struct {
 		Name string `xml:"name"`
 	} `xml:"licenses>license"`
-	Repositories []struct {
-		URL string `xml:"url"`
-	} `xml:"repositories>repository"`
-	PluginRepositories []struct {
-		URL string `xml:"url"`
-	} `xml:"pluginRepositories>pluginRepository"`
+	pomParts
 	Distribution struct {
 		Relocation *struct {
 			GroupID    string `xml:"groupId"`
@@ -163,12 +159,18 @@ type Effective struct {
 	Managed                      []pomDep // dependencyManagement after BOM import
 	Deps                         []pomDep
 	Licenses                     []string
-	Modules                      []string
 	Repos                        []string
 	RepoDecls                    []model.Repository // Repos and the plugin repositories, with the POM that declares each
 	SCM                          string
 	Problems                     []string
-	missing                      []error // the parent POMs and BOMs behind Problems
+	missing                      []error  // the parent POMs and BOMs behind Problems
+	project                      bool     // of the project itself, not of a dependency
+	choices                      []choice // the profiles of the POM and its parents that the report has to name
+	open, assumed, inactive      []choice // those that change the dependencies, by kind
+	unset                        []choice
+	releases                     []string // of each of RepoDecls: "false" if it has none
+	buildVersions                []string // of the plugins with their dependencies and of the extensions
+	snapshots                    bool     // a parent POM or BOM of a repository, a plugin or an extension has a SNAPSHOT version
 }
 
 // problem records a parent POM or BOM that could not be read.
@@ -190,8 +192,11 @@ func parsePOM(b []byte) (*POM, error) {
 
 // Repo fetches and caches POMs and metadata from remote repositories.
 type Repo struct {
-	Net   *netx.Client
-	URLs  []string
+	Net     *netx.Client
+	URLs    []string
+	root    string  // the repository of the project
+	options options // of .mvn/maven.config
+
 	mu    sync.Mutex
 	poms  map[string]*pomResult
 	effs  map[string]effResult
@@ -400,7 +405,17 @@ func interpolate(s string, p map[string]string) string {
 
 // Effective computes the effective model of g:a:v (remote) or of a local POM.
 func (r *Repo) Effective(ctx context.Context, g, a, v string) (*Effective, error) {
+	return r.model(ctx, g, a, v, false)
+}
+
+// model computes the effective model of g:a:v. imported says that a POM of the
+// project imports it as a BOM; the properties of .mvn/maven.config then replace
+// those of the BOM.
+func (r *Repo) model(ctx context.Context, g, a, v string, imported bool) (*Effective, error) {
 	k := gav(g, a, v)
+	if imported = imported && len(r.options.props) > 0; imported {
+		k += " imported"
+	}
 	chain, _ := ctx.Value(chainKey{}).([]string)
 	if slices.Contains(chain, k) {
 		return nil, fmt.Errorf("the BOM imports or relocations form a cycle: %s", strings.Join(append(slices.Clone(chain), k), " -> "))
@@ -414,7 +429,7 @@ func (r *Repo) Effective(ctx context.Context, g, a, v string) (*Effective, error
 	// Two goroutines may build the same model; the POMs are fetched once. One
 	// that waited for the other could wait for ever when the POMs form a cycle.
 	ctx = context.WithValue(ctx, chainKey{}, append(slices.Clone(chain), k))
-	res.e, res.err = r.effective(ctx, g, a, v)
+	res.e, res.err = r.effective(ctx, g, a, v, imported)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if first, ok := r.effs[k]; ok {
@@ -428,7 +443,7 @@ func (r *Repo) Effective(ctx context.Context, g, a, v string) (*Effective, error
 // need the current one.
 type chainKey struct{}
 
-func (r *Repo) effective(ctx context.Context, g, a, v string) (*Effective, error) {
+func (r *Repo) effective(ctx context.Context, g, a, v string, imported bool) (*Effective, error) {
 	p, err := r.Fetch(ctx, g, a, v)
 	if err != nil {
 		return nil, err
@@ -436,16 +451,16 @@ func (r *Repo) effective(ctx context.Context, g, a, v string) (*Effective, error
 	if rl := p.Distribution.Relocation; rl != nil {
 		ng, na, nv := or(rl.GroupID, g), or(rl.ArtifactID, a), or(rl.Version, v)
 		if gav(ng, na, nv) != gav(g, a, v) {
-			return r.Effective(ctx, ng, na, nv)
+			return r.model(ctx, ng, na, nv, imported)
 		}
 	}
-	return r.build(ctx, p, 0)
+	return r.build(ctx, r.environment(p, imported), p)
 }
 
 // addLocal registers a module of the project, so that Fetch returns its local
 // POM. Its coordinates may come from the parent or from properties.
 func (r *Repo) addLocal(ctx context.Context, p *POM) error {
-	e, err := r.raw(ctx, p, 0)
+	e, err := r.raw(ctx, r.environment(p, false), p, 0)
 	if err != nil {
 		return err
 	}
@@ -454,6 +469,12 @@ func (r *Repo) addLocal(ctx context.Context, p *POM) error {
 	defer r.mu.Unlock()
 	r.local[k] = p
 	return nil
+}
+
+func (r *Repo) isLocal(d pomDep) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.local[gav(d.GroupID, d.ArtifactID, d.Version)] != nil
 }
 
 func or(a, b string) string {
@@ -465,7 +486,7 @@ func or(a, b string) string {
 
 // EffectiveLocal computes the effective model of a POM read from disk.
 func (r *Repo) EffectiveLocal(ctx context.Context, p *POM) (*Effective, error) {
-	return r.build(ctx, p, 0)
+	return r.build(ctx, r.environment(p, false), p)
 }
 
 func (r *Repo) parentOf(ctx context.Context, p *POM) (*POM, error) {
@@ -495,23 +516,24 @@ func (r *Repo) parentOf(ctx context.Context, p *POM) (*POM, error) {
 // uninterpolated values, then the merged model is interpolated once with the
 // final property set (a child property overrides the value used by inherited
 // dependencyManagement, as in Maven), and finally BOMs are imported.
-func (r *Repo) build(ctx context.Context, p *POM, depth int) (*Effective, error) {
-	e, err := r.raw(ctx, p, depth)
+func (r *Repo) build(ctx context.Context, env *environment, p *POM) (*Effective, error) {
+	e, err := r.raw(ctx, env, p, 0)
 	if err != nil {
 		return nil, err
 	}
 	return r.finalize(ctx, e), nil
 }
 
-func (r *Repo) raw(ctx context.Context, p *POM, depth int) (*Effective, error) {
+func (r *Repo) raw(ctx context.Context, env *environment, p *POM, depth int) (*Effective, error) {
 	if depth > 20 {
 		return nil, fmt.Errorf("parent chain too deep")
 	}
-	e := &Effective{Props: map[string]string{}}
+	e := &Effective{Props: map[string]string{}, project: env.project}
+	maps.Copy(e.Props, env.system)
 	if pp, err := r.parentOf(ctx, p); err != nil {
 		e.problem("parent", err)
 	} else if pp != nil {
-		pe, err := r.raw(ctx, pp, depth+1)
+		pe, err := r.raw(ctx, env, pp, depth+1)
 		if err != nil {
 			e.problem("parent", err)
 		} else {
@@ -527,6 +549,12 @@ func (r *Repo) raw(ctx context.Context, p *POM, depth int) (*Effective, error) {
 			e.GroupID, e.Version = pe.GroupID, pe.Version
 			e.Problems = append(e.Problems, pe.Problems...)
 			e.missing = append(e.missing, pe.missing...)
+			e.releases, e.buildVersions = pe.releases, pe.buildVersions
+			e.snapshots = pe.snapshots || pp.dir == "" && isSnapshot(p.Parent.Version)
+			for _, c := range pe.choices {
+				c.own = false
+				e.choices = append(e.choices, c)
+			}
 		}
 	}
 	if p.Parent != nil {
@@ -541,7 +569,6 @@ func (r *Repo) raw(ctx context.Context, p *POM, depth int) (*Effective, error) {
 	e.ArtifactID = p.ArtifactID
 	e.Version = or(p.Version, e.Version)
 	e.Packaging = or(p.Packaging, "jar")
-	e.Modules = p.Modules
 	if len(p.Licenses) > 0 {
 		e.Licenses = nil
 		for _, l := range p.Licenses {
@@ -552,27 +579,24 @@ func (r *Repo) raw(ctx context.Context, p *POM, depth int) (*Effective, error) {
 		e.SCM = p.SCM.URL
 	}
 	self := gav(e.GroupID, e.ArtifactID, e.Version)
-	for _, rp := range p.Repositories {
-		e.Repos = append(e.Repos, strings.TrimSpace(rp.URL))
-		e.RepoDecls = append(e.RepoDecls, model.Repository{URL: strings.TrimSpace(rp.URL), DeclaredIn: self})
+	active, choices := env.choose(p)
+	for _, c := range choices {
+		c.pom, c.own = self, true
+		e.choices = append(e.choices, c)
 	}
-	for _, rp := range p.PluginRepositories {
-		e.RepoDecls = append(e.RepoDecls, model.Repository{URL: strings.TrimSpace(rp.URL), Plugin: true, DeclaredIn: self})
+	parts := []*pomParts{&p.pomParts}
+	for i := range active {
+		parts = append(parts, &active[i].pomParts)
 	}
-	for k, v := range p.Properties {
-		e.Props[k] = v
+	var managed, deps []pomDep
+	for _, pt := range parts {
+		maps.Copy(e.Props, pt.Properties)
+		deps = append(deps, pt.Dependencies...)
+		managed = append(managed, pt.DependencyManagement.Dependencies...)
 	}
-	managed := append([]pomDep{}, p.DependencyManagement.Dependencies...)
-	deps := append([]pomDep{}, p.Dependencies...)
-	for _, pr := range p.Profiles {
-		if strings.TrimSpace(pr.Activation.ActiveByDefault) == "true" {
-			for k, v := range pr.Properties {
-				e.Props[k] = v
-			}
-			managed = append(managed, pr.DependencyManagement.Dependencies...)
-			deps = append(deps, pr.Dependencies...)
-			e.Modules = append(e.Modules, pr.Modules...)
-		}
+	maps.Copy(e.Props, env.props)
+	for _, pt := range parts {
+		e.addRepositories(pt, self)
 	}
 	for k, v := range map[string]string{
 		"project.groupId": e.GroupID, "pom.groupId": e.GroupID, "groupId": e.GroupID,
@@ -582,10 +606,30 @@ func (r *Repo) raw(ctx context.Context, p *POM, depth int) (*Effective, error) {
 		e.Props[k] = v
 	}
 	// child declarations override inherited ones with the same key; keys are
-	// interpolated with the properties known so far only for matching
-	e.Managed = mergeDeps(interpKeys(managed, e.Props), e.Managed)
+	// interpolated with the properties known so far only for matching. Of
+	// several managed versions in one POM the first one counts, but the last one
+	// as soon as Maven merges the list with that of a profile or a parent.
+	managed = interpKeys(managed, e.Props)
+	if len(e.Managed) > 0 || len(managed) > len(p.DependencyManagement.Dependencies) {
+		managed = lastWins(managed)
+	}
+	e.Managed = mergeDeps(managed, e.Managed)
 	e.Deps = mergeDeps(lastWins(interpKeys(deps, e.Props)), e.Deps)
 	return e, nil
+}
+
+// addRepositories adds the repositories of a POM or of one of its profiles.
+func (e *Effective) addRepositories(pt *pomParts, self string) {
+	for _, rp := range pt.Repositories {
+		e.Repos = append(e.Repos, strings.TrimSpace(rp.URL))
+		e.RepoDecls = append(e.RepoDecls, model.Repository{URL: strings.TrimSpace(rp.URL), DeclaredIn: self})
+		e.releases = append(e.releases, rp.Releases)
+	}
+	for _, rp := range pt.PluginRepositories {
+		e.RepoDecls = append(e.RepoDecls, model.Repository{URL: strings.TrimSpace(rp.URL), Plugin: true, DeclaredIn: self})
+		e.releases = append(e.releases, rp.Releases)
+	}
+	e.buildVersions = slices.Concat(e.buildVersions, pt.Plugins, pt.PluginDeps, pt.ManagedPlugins, pt.ManagedPluginDeps, pt.Extensions)
 }
 
 // lastWins keeps one of several declarations of a dependency in one POM (an
@@ -618,6 +662,8 @@ func interpKeys(ds []pomDep, p map[string]string) []pomDep {
 }
 
 func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
+	e.open, e.assumed, e.inactive = e.choicesOf(undecided), e.choicesOf(assumed), e.choicesOf(inactive)
+	e.unset = e.choicesOf(unset)
 	// the project's own coordinates may be properties ("CI-friendly"
 	// versions: <version>${revision}</version>)
 	e.GroupID = interpolate(e.GroupID, e.Props)
@@ -626,6 +672,11 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	for i := range e.RepoDecls {
 		e.RepoDecls[i].URL = interpolate(e.RepoDecls[i].URL, e.Props)
 		e.RepoDecls[i].DeclaredIn = interpolate(e.RepoDecls[i].DeclaredIn, e.Props)
+		e.RepoDecls[i].SnapshotsOnly = interpolate(e.releases[i], e.Props) == "false"
+	}
+	for _, v := range e.buildVersions {
+		v = interpolate(v, e.Props)
+		e.snapshots = e.snapshots || Floating(v) || strings.Contains(v, "${")
 	}
 	for i := range e.Managed {
 		interpDep(&e.Managed[i], e.Props)
@@ -633,28 +684,42 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	for i := range e.Deps {
 		interpDep(&e.Deps[i], e.Props)
 	}
-	// what the POM and its parents declare wins over every imported BOM,
-	// wherever the import stands; of several BOMs the earlier one wins
+	e.Managed = r.withBOMs(ctx, e)
+	e.manageDeps()
+	return e
+}
+
+// withBOMs returns the managed dependencies with those of the imported BOMs.
+// What the POM and its parents declare wins over every BOM, wherever the import
+// stands; of several BOMs the earlier one wins.
+func (r *Repo) withBOMs(ctx context.Context, e *Effective) []pomDep {
 	var own, imported []pomDep
 	for _, m := range e.Managed {
-		if m.Scope == "import" && (m.Type == "pom") {
-			be, err := r.Effective(ctx, m.GroupID, m.ArtifactID, m.Version)
-			if err != nil {
-				e.problem("BOM "+m.GroupID+":"+m.ArtifactID, err)
-				continue
-			}
-			// what is missing in the BOM is missing here as well
-			for _, p := range be.Problems {
-				e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)
-			}
-			e.missing = append(e.missing, be.missing...)
-			imported = append(imported, be.Managed...)
+		if m.Scope != "import" || m.Type != "pom" {
+			own = append(own, m)
 			continue
 		}
-		own = append(own, m)
+		e.snapshots = e.snapshots || Floating(m.Version) && !r.isLocal(m)
+		be, err := r.model(ctx, m.GroupID, m.ArtifactID, m.Version, e.project)
+		if err != nil {
+			e.problem("BOM "+m.GroupID+":"+m.ArtifactID, err)
+			continue
+		}
+		e.snapshots = e.snapshots || be.snapshots
+		// what is missing in the BOM is missing here as well
+		for _, p := range be.Problems {
+			e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)
+		}
+		e.open = append(e.open, be.open...)
+		e.unset = append(e.unset, be.unset...)
+		e.missing = append(e.missing, be.missing...)
+		imported = append(imported, be.Managed...)
 	}
-	e.Managed = mergeDeps(own, imported)
-	// apply dependencyManagement to direct dependencies
+	return mergeDeps(own, imported)
+}
+
+// manageDeps applies dependencyManagement to the direct dependencies.
+func (e *Effective) manageDeps() {
 	idx := map[string]pomDep{}
 	for _, m := range e.Managed {
 		if _, ok := idx[m.key()]; !ok {
@@ -663,19 +728,16 @@ func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	}
 	for i := range e.Deps {
 		d := &e.Deps[i]
-		if m, ok := idx[d.key()]; ok {
-			if d.Version == "" {
-				d.Version = m.Version
-			}
-			if d.Scope == "" {
-				d.Scope = m.Scope
-			}
-			if len(d.Exclusions) == 0 {
-				d.Exclusions = m.Exclusions
-			}
+		m, ok := idx[d.key()]
+		if !ok {
+			continue
+		}
+		d.Version = cmp.Or(d.Version, m.Version)
+		d.Scope = cmp.Or(d.Scope, m.Scope)
+		if len(d.Exclusions) == 0 {
+			d.Exclusions = m.Exclusions
 		}
 	}
-	return e
 }
 
 // mergeDeps returns child entries followed by inherited entries whose key is

@@ -94,14 +94,15 @@ func (v *Verifier) Repositories(root string, repos []model.Repository) []*model.
 var pypiIndexes = []string{"pypi.org/simple", "pypi.python.org/simple"}
 
 // pythonIndex checks a package source that a requirements file names with a
-// pip option. --index-url replaces PyPI: accepted for PyPI itself, a mirror
-// named in the policy and the organisation's registry. --extra-index-url and
-// --find-links add a source next to PyPI, and pip takes the highest version
-// of a name from all of them, so a name published on PyPI can replace an
-// internal package (dependency confusion): only PyPI itself and a mirror of
-// the policy (registries) are accepted. Plain HTTP is never accepted. ssca
-// resolves the requirements against PyPI, so what pip would download from
-// such a source is not what was analysed.
+// pip option, or the settings of uv and Poetry. --index-url replaces PyPI:
+// accepted for PyPI itself, a mirror named in the policy and the organisation's
+// registry. --extra-index-url and --find-links add a source next to PyPI, and
+// pip takes the highest version of a name from all of them, so a name published
+// on PyPI can replace an internal package (dependency confusion): only PyPI
+// itself and a mirror of the policy (registries) are accepted. An explicit
+// index serves only the packages assigned to it, so it is accepted like one in a
+// lockfile. Plain HTTP is never accepted. ssca resolves the requirements against
+// PyPI, so what would be downloaded from such a source is not what was analysed.
 func (v *Verifier) pythonIndex(root string, r model.Repository) *model.Finding {
 	u := strings.TrimSuffix(strings.TrimSpace(r.URL), "/")
 	lu := strings.ToLower(u)
@@ -111,10 +112,14 @@ func (v *Verifier) pythonIndex(root string, r model.Repository) *model.Finding {
 			mirror = true
 		}
 	}
+	option := "--" + r.Kind
+	if path.Ext(r.DeclaredIn) == ".toml" {
+		option = r.Kind
+	}
 	f := &model.Finding{
 		ID: "SSCA-REPOSITORY-SOURCE", Kind: model.KindIntegrity, Rule: "repository-source", Component: root,
 		Severity: model.SevHigh, Module: "M3",
-		Evidence: map[string]any{"url": r.URL, "declared_in": r.DeclaredIn, "option": "--" + r.Kind},
+		Evidence: map[string]any{"url": r.URL, "declared_in": r.DeclaredIn, "option": option},
 	}
 	switch {
 	case strings.HasPrefix(lu, "https://") && slices.Contains(pypiIndexes, strings.TrimPrefix(lu, "https://")):
@@ -122,19 +127,50 @@ func (v *Verifier) pythonIndex(root string, r model.Repository) *model.Finding {
 	case strings.HasPrefix(lu, "http://"):
 		f.Severity = model.SevCritical
 		f.Title = "Python package source without transport security"
-		f.Detail = fmt.Sprintf("%s names the package source %s over plain HTTP (--%s): anyone on the network path can replace the packages downloaded from it", r.DeclaredIn, r.URL, r.Kind)
-	case r.Kind == "index-url" && v.acceptedMirror(u):
+		f.Detail = fmt.Sprintf("%s names the package source %s over plain HTTP (%s): anyone on the network path can replace the packages downloaded from it", r.DeclaredIn, r.URL, option)
+	case r.Kind == "index-url" && v.acceptedMirror(u), r.Kind == "explicit" && v.acceptedIndex(u):
 		return nil
 	case r.Kind == "index-url":
 		f.Title = "Python package index outside PyPI"
-		f.Detail = fmt.Sprintf("%s replaces PyPI with %s (--index-url): pip downloads every package from there, while ssca analysed the packages of PyPI; add the mirror to the policy (registries), name the organisation's index (internal.registry) or add an exception if this source is intended", r.DeclaredIn, r.URL)
+		f.Detail = fmt.Sprintf("%s replaces PyPI with %s (%s): every package is downloaded from there, while ssca analysed the packages of PyPI; add the mirror to the policy (registries), name the organisation's index (internal.registry) or add an exception if this source is intended", r.DeclaredIn, r.URL, option)
 	case mirror:
 		return nil
+	case r.Kind == "explicit":
+		f.Title = "Python package index outside PyPI"
+		f.Detail = fmt.Sprintf("%s takes some packages from %s (%s), while ssca analysed the packages of PyPI under these names; add the mirror to the policy (registries), name the organisation's index (internal.registry) or add an exception if this source is intended", r.DeclaredIn, r.URL, option)
 	default:
 		f.Title = "Additional Python package source"
-		f.Detail = fmt.Sprintf("%s adds the package source %s (--%s): pip takes the highest version of a name from all sources, so a package published on PyPI under the same name can replace an internal one (dependency confusion), and packages from this source were not analysed; use --index-url with an index that proxies PyPI, or add an exception if this source is intended", r.DeclaredIn, r.URL, r.Kind)
+		f.Detail = fmt.Sprintf("%s adds the package source %s (%s): the installer can take a package from it or from PyPI, so a package published under the same name on one of them can replace that of the other (dependency confusion), and packages from this source were not analysed; use one index that proxies PyPI, or add an exception if this source is intended", r.DeclaredIn, r.URL, option)
 	}
 	return f
+}
+
+// pytorch are the servers of the PyTorch project. uv and Poetry projects take
+// torch from there by the instructions of PyTorch and uv, because PyPI has only
+// some of the builds.
+var pytorch = []string{"https://download.pytorch.org/whl/", "https://download-r2.pytorch.org/whl/"}
+
+// acceptedIndex reports whether a Python lockfile may take a package from an
+// address: a mirror named in the policy, the organisation's registry or
+// PyTorch, over HTTPS.
+func (v *Verifier) acceptedIndex(u string) bool {
+	return v.acceptedMirror(u) || strings.HasPrefix(u, "https://") && slices.ContainsFunc(pytorch, func(p string) bool { return underURL(u+"/", p) })
+}
+
+// pypiSource returns the address outside of PyPI from which a lockfile installs
+// a package, and whether it is accepted ("" for a package that PyPI has). Every
+// index and every file must come from an accepted address, because the installer
+// downloads the recorded files.
+func (v *Verifier) pypiSource(c *model.Component) (from string, accepted bool) {
+	if !pypi.IsPyPIIndex(c.Resolved) {
+		from = c.Resolved
+	}
+	for _, u := range slices.Concat([]string{from}, c.Sources, c.Downloads) {
+		if !pypi.IsPyPIIndex(u) && !v.acceptedIndex(u) {
+			return u, false
+		}
+	}
+	return from, true
 }
 
 // acceptedMirror reports whether an HTTPS repository is a mirror named in the
@@ -231,7 +267,7 @@ func (v *Verifier) checkOne(ctx context.Context, c *model.Component) ([]*model.F
 		var fs []*model.Finding
 		fs, res, h = v.pypiCheck(ctx, c)
 		out = append(out, fs...)
-		if res == nil && h.Status == HashUnavailable && v.Provenance && v.expects(c) {
+		if len(fs) == 0 && res == nil && h.Status == HashUnavailable && v.Provenance && v.expects(c) {
 			// the package index (which lists the attestations) could not be
 			// read, so it is unknown whether this release has provenance
 			res = &Result{Error: "package index: " + h.Error, Unavailable: true}
@@ -392,7 +428,13 @@ func underURL(u, base string) bool {
 		}
 		return ""
 	}
+	if strings.ContainsFunc(u, func(r rune) bool { return r == '\\' || r < ' ' }) {
+		return false // some clients read "\" as "/" and leave out a tab
+	}
 	b, x := strip(base), strip(u)
+	if slices.Contains(strings.Split(strings.ReplaceAll(x, "%2e", "."), "/"), "..") {
+		return false // https://mirror/npm/../other leaves the folder
+	}
 	return b != "" && x != "" && strings.HasPrefix(x, strings.TrimSuffix(b, "/")+"/")
 }
 
@@ -587,20 +629,29 @@ func sriDigest(c *model.Component) ([]byte, string) {
 // pypiCheck compares lockfile hashes with the hashes published by PyPI and
 // verifies PEP 740 attestations for the matching file.
 func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.Finding, *Result, HashResult) {
-	if c.Resolved != "" && !pypi.IsPyPIIndex(c.Resolved) {
-		// installed from another index (recorded as a graph note)
-		return nil, nil, HashResult{Status: HashOtherSource}
+	var foreign []*model.Finding
+	if from, accepted := v.pypiSource(c); !accepted {
+		foreign = append(foreign, &model.Finding{
+			ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
+			Severity: model.SevHigh, Module: "M3",
+			Title:  "Lockfile installs the package from outside PyPI",
+			Detail: fmt.Sprintf("%s is downloaded from %s, not from PyPI; add the index to the policy (registries) or an exception if this source is intended", c.FullName(), from),
+		})
+	}
+	if !pypi.IsPyPIIndex(c.Resolved) { // recorded as a graph note
+		return foreign, nil, HashResult{Status: HashOtherSource}
 	}
 	cl := &pypi.Client{Net: v.Net}
 	sp, err := cl.Simple(ctx, c.Name)
 	if errors.Is(err, netx.ErrNotFound) {
-		return nil, nil, HashResult{Status: HashNotFound}
+		return foreign, nil, HashResult{Status: HashNotFound}
 	}
 	if err != nil {
-		return nil, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
+		return foreign, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
 	}
 	out, h, file := pypiHashes(c, sp)
-	if !v.Provenance {
+	out = append(foreign, out...)
+	if !v.Provenance || len(foreign) > 0 { // an attestation of PyPI says nothing about a file from elsewhere
 		return out, nil, h
 	}
 	if file == nil {

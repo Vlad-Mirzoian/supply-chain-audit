@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,7 +34,13 @@ type Statement struct {
 	// vulnerability in a component decides its status.
 	Time time.Time
 	Seq  int
+	// InProject marks a document that the project itself names, in the policy
+	// that the scan found in it.
+	InProject bool
 }
+
+// suppresses reports whether the statement takes a finding out of the verdict.
+func (s Statement) suppresses() bool { return s.Status == "not_affected" || s.Status == "fixed" }
 
 // VEX status values (OpenVEX) and the justification labels of the two
 // formats. A not_affected statement must give a justification or an impact
@@ -72,15 +79,16 @@ func parseVEXTime(s, what string) (time.Time, error) {
 	return t, nil
 }
 
-// LoadVEX reads OpenVEX or CycloneDX VEX documents. A document is rejected
+// LoadVEX reads OpenVEX or CycloneDX VEX documents: those that the person names
+// and those that the project names. A document is rejected
 // (the caller treats this as a usage error) when a statement names no
 // product, since applying it to every component would suppress the
 // vulnerability everywhere; when a status is missing or unknown; when a
 // not_affected statement gives no reason or an unknown justification label;
 // and when a timestamp cannot be read.
-func LoadVEX(paths []string) ([]Statement, error) {
+func LoadVEX(paths, project []string) ([]Statement, error) {
 	var out []Statement
-	for _, p := range paths {
+	for i, p := range slices.Concat(paths, project) {
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return nil, err
@@ -97,10 +105,10 @@ func LoadVEX(paths []string) ([]Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, sts...)
-	}
-	for i := range out {
-		out[i].Seq = i
+		for _, st := range sts {
+			st.Seq, st.InProject = len(out), i >= len(paths)
+			out = append(out, st)
+		}
 	}
 	return out, nil
 }
@@ -344,24 +352,34 @@ func (s Statement) later(t Statement) bool {
 // statement revokes an earlier not_affected one. Findings whose latest status
 // is not_affected or fixed are suppressed; they stay in the report with their
 // justification. It returns the number of suppressed findings.
-func ApplyVEX(findings []*model.Finding, stmts []Statement) int {
-	n := 0
+//
+// A document that the project itself names cannot suppress a vulnerability of
+// the CISA KEV list, because a pull request could bring the dependency and the
+// statement together. notes names what was not applied for this reason.
+func ApplyVEX(findings []*model.Finding, stmts []Statement) (n int, notes []string) {
 	for _, f := range findings {
 		if f.Vuln == nil || f.Kind != model.KindVulnerability {
 			continue
 		}
 		ids := append([]string{f.Vuln.ID}, f.Vuln.Aliases...)
-		var best *Statement
+		var best, refused *Statement
 		for i := range stmts {
-			if stmts[i].matches(ids, f.Component) && (best == nil || stmts[i].later(*best)) {
-				best = &stmts[i]
+			to := &best
+			if f.Vuln.KEV && stmts[i].InProject && stmts[i].suppresses() {
+				to = &refused
+			}
+			if stmts[i].matches(ids, f.Component) && (*to == nil || stmts[i].later(**to)) {
+				*to = &stmts[i]
 			}
 		}
-		if best == nil {
-			continue
+		if best != nil {
+			f.Vuln.VEXStatus = best.Status
 		}
-		f.Vuln.VEXStatus = best.Status
-		if best.Status != "not_affected" && best.Status != "fixed" {
+		if best == nil || !best.suppresses() {
+			if refused != nil && (best == nil || refused.later(*best)) {
+				f.Reason = fmt.Sprintf("VEX %s from %s is not applied: the vulnerability is used in attacks (CISA KEV) and the project itself names the document", refused.Status, refused.Source)
+				notes = append(notes, fmt.Sprintf("%s in %s: %s; --vex, --policy or an exception with a date can accept it", f.ID, f.Component, f.Reason))
+			}
 			continue
 		}
 		f.Suppressed = true
@@ -369,5 +387,5 @@ func ApplyVEX(findings []*model.Finding, stmts []Statement) int {
 		f.Reason = "VEX " + best.Status + " (" + best.Justification + ") from " + best.Source
 		n++
 	}
-	return n
+	return n, notes
 }

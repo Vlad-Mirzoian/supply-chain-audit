@@ -1,11 +1,15 @@
 package pypi
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
 )
 
 // `-r` can name any file. Before, a file outside of the repository was read,
@@ -29,7 +33,7 @@ func TestIncludeOutside(t *testing.T) {
 		}
 	}
 	dir := filepath.Join(top, "repo", "app")
-	rq, err := runtimeRequirements(filepath.Join(top, "repo"), dir)
+	rq, err := runtimeRequirements(openProject(filepath.Join(top, "repo"), dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +58,43 @@ func TestIncludeOutside(t *testing.T) {
 		t.Errorf("not analysed:\n%s\nwant:\n%s", strings.Join(rq.skipped, "\n"), strings.Join(want, "\n"))
 	}
 	// without a repository the folder of the project is the border
-	if rq, err = runtimeRequirements(dir, dir); err != nil || !slices.Contains(rq.skipped, pre+"-r ../base.txt"+outside) {
+	if rq, err = runtimeRequirements(openProject(dir, dir)); err != nil || !slices.Contains(rq.skipped, pre+"-r ../base.txt"+outside) {
 		t.Errorf("no repository: %q, %v", rq.skipped, err)
+	}
+}
+
+// A setup.py or setup.cfg that is a link to a file outside of the repository is
+// not read, and the report says so.
+func TestSetupFilesOutside(t *testing.T) {
+	outside, dir := t.TempDir(), t.TempDir()
+	for _, f := range []string{"setup.py", "setup.cfg"} {
+		if err := os.WriteFile(filepath.Join(outside, f), []byte("setup(install_requires=['a'])"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, f), filepath.Join(dir, f)); err != nil {
+			t.Skip("no symbolic links:", err)
+		}
+	}
+	if got := (Plugin{}).Detect(dir); !slices.Equal(got, []string{"setup.cfg", "setup.py"}) {
+		t.Errorf("found %q", got)
+	}
+	rq, err := runtimeRequirements(openProject(dir, dir))
+	if err != nil || len(rq.skipped) != 2 || !strings.HasPrefix(rq.skipped[0], "setup.cfg: outside of the repository") {
+		t.Errorf("%v, %q", err, rq.skipped)
+	}
+	// next to a file that the graph comes from
+	fakeIndex(t, map[string]map[string][]string{"a": {"1": nil}})
+	folder := t.TempDir()
+	if err := os.Mkdir(filepath.Join(folder, "setup.cfg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{dir, folder} {
+		if err := os.WriteFile(filepath.Join(d, "requirements.txt"), []byte("a==1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		g, err := Plugin{}.Load(context.Background(), d, common.Options{Net: netx.New(t.TempDir(), false)})
+		if err != nil || len(g.Unread) != 1 || g.Unread[0].File != "setup.cfg" || !strings.Contains(g.Unread[0].Reason, "are not known") {
+			t.Errorf("next to requirements.txt: %v, %+v", err, g.Unread)
+		}
 	}
 }

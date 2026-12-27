@@ -170,6 +170,12 @@ func TestDependencyConfusion(t *testing.T) {
 		c.Resolved = url
 		return c
 	}
+	python := func(sources ...string) *model.Component {
+		c := model.NewComponent(model.PyPI, "", "billing", "1.0")
+		c.Sources = sources
+		return c
+	}
+	pin := Internal{Names: []string{"billing"}, Registry: nexus}
 	for _, tc := range []struct {
 		name, want string // want: part of the reason, or "" for no signal
 		c          *model.Component
@@ -187,6 +193,11 @@ func TestDependencyConfusion(t *testing.T) {
 		{"no registry in the policy", "", mvn("com.acme", central), Internal{Scopes: in.Scopes}},
 		{"npm, public registry", "resolved from registry.npmjs.org instead of nexus.acme.example", npmFrom("https://registry.npmjs.org/@acme/billing/-/billing-1.0.0.tgz"), in},
 		{"npm, a host that starts alike", "resolved from nexus.acme.example.evil.example", npmFrom("https://nexus.acme.example.evil.example/billing-1.0.0.tgz"), Internal{Scopes: in.Scopes, Registry: "https://nexus.acme.example"}},
+		{"Python, locked from PyPI", "locked from pypi.org instead of nexus.acme.example", python("https://pypi.org/simple"), pin},
+		{"Python, one of two indexes", "locked from pypi.org", python(nexus+"/simple", "https://pypi.org/simple"), pin},
+		{"Python, internal index", "", python(nexus + "/simple"), pin},
+		{"Python, no lockfile", "", python(), pin},
+		{"Python, not internal", "", python("https://pypi.org/simple"), in},
 		{"npm, internal registry", "", npmFrom(nexus + "/@acme/billing/-/billing-1.0.0.tgz"), in},
 	} {
 		sigs, _ := Signals(tc.c, nil, DefaultWeights(), tc.in, time.Now())

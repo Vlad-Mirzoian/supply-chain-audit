@@ -21,7 +21,11 @@ func writeProject(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,7 +190,7 @@ func TestMalformedAndDirectReferences(t *testing.T) {
 	if len(skipped) != 2 {
 		t.Errorf("skipped %q, want the two malformed lines", skipped)
 	}
-	pp := filepath.Join(writeProject(t, map[string]string{"pyproject.toml": `[project]
+	pr := openProject("", writeProject(t, map[string]string{"pyproject.toml": `[project]
 name = "app"
 dependencies = ["requests>=2", "mylib @ git+https://github.com/x/mylib", "bad ===== 1"]
 [tool.poetry.dependencies]
@@ -195,20 +199,69 @@ flask = "^3.0"
 local = {path = "../local"}
 pinned = {version = "1.2.3", extras = ["x"]}
 multi = [{version = "1", python = "<3.9"}, {version = "2", python = ">=3.9"}]
-`}), "pyproject.toml")
-	lines, skipped, err := pyprojectDeps(pp)
-	if err != nil {
-		t.Fatal(err)
-	}
+`}))
+	lines, skipped := pr.py.deps()
 	var got []string
 	for _, l := range lines {
 		got = append(got, l.Name+l.Spec)
 	}
-	if g := strings.Join(got, " "); g != "requests>=2 flask>=3.0,<4 pinned==1.2.3" {
+	if g := strings.Join(got, " "); g != "requests>=2 flask>=3.0,<4 multi==2 pinned==1.2.3" {
 		t.Errorf("requirements %s", g)
 	}
-	if len(skipped) != 4 {
-		t.Errorf("skipped %q, want mylib, bad, local and multi", skipped)
+	if len(skipped) != 3 {
+		t.Errorf("skipped %q, want mylib, bad and local", skipped)
+	}
+}
+
+// A dependency of Poetry can be a table with conditions, or several of them.
+// What does not hold on Linux with the assumed Python version is not installed;
+// an unknown condition counts as met.
+func TestPoetryTables(t *testing.T) {
+	for text, want := range map[string]string{
+		`"^1.2"`:                                                                "a>=1.2,<2",
+		`"1.2.*"`:                                                               "a==1.2.*",
+		`{version = "1", extras = ["X_y"]}`:                                     "a[x-y]==1",
+		`{version = "1", optional = true}`:                                      "a==1?",
+		`{version = "1", python = "^3.9"}`:                                      "a==1",
+		`{version = "1", python = "<3.12"}`:                                     "",
+		`{version = "1", python = "<3.8 || >=3.11"}`:                            "a==1",
+		`{version = "1", python = "3.12.*"}`:                                    "a==1",
+		`{version = "1", python = "3.12"}`:                                      "a==1",
+		`{version = "1", python = "<=3.12"}`:                                    "a==1",
+		`{version = "1", python = "~3.12"}`:                                     "a==1",
+		`{version = "1", python = ">3.12.3"}`:                                   "",
+		`{version = "1", markers = "extra == 'x'"}`:                             "a==1?",
+		`{version = "1", markers = "extra == 'x' or python_version > '3'"}`:     "a==1",
+		`{version = "1", python = "odd"}`:                                       "a==1",
+		`{version = "1", platform = "win32"}`:                                   "",
+		`{version = "1", platform = "linux"}`:                                   "a==1",
+		`{version = "1", platform = "!=linux"}`:                                 "a==1",
+		`{version = "1", markers = "sys_platform == 'win32'"}`:                  "",
+		`[{version = "1", python = "<3.9"}, {version = "2", python = ">=3.9"}]`: "a==2",
+		`[{version = "1", platform = "linux"}, {git = "https://x.example/a"}]`:  "skipped",
+		`{git = "https://x.example/a"}`:                                         "skipped",
+		`[]`:                                                                    "skipped",
+		`7`:                                                                     "skipped",
+	} {
+		pr := openProject("", writeProject(t, map[string]string{"pyproject.toml": "[tool.poetry.dependencies]\na = " + text + "\n"}))
+		lines, skipped := pr.py.deps()
+		var got []string
+		for _, l := range lines {
+			s := l.Name
+			if len(l.Extras) > 0 {
+				s += "[" + strings.Join(l.Extras, ",") + "]"
+			}
+			if s += l.Spec; l.optional {
+				s += "?"
+			}
+			got = append(got, s)
+		}
+		if len(skipped) > 0 {
+			got = append(got, "skipped")
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("%s: %q, want %q", text, g, want)
+		}
 	}
 }
 
@@ -502,7 +555,175 @@ func TestUVLockError(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := model.NewComponent(model.PyPI, "", "app", "1")
-	if _, err := loadUV(dir, root, common.Options{}); err == nil || !strings.HasPrefix(err.Error(), "uv.lock: toml: ") {
+	if _, err := loadUV(openProject("", dir), root, common.Options{}); err == nil || !strings.HasPrefix(err.Error(), "uv.lock: toml: ") {
 		t.Errorf("damaged uv.lock: %v", err)
+	}
+}
+
+// The keys of a lockfile count as they are written, as for uv, Poetry and
+// pipenv; a pyproject.toml that cannot be read makes the analysis incomplete.
+func TestPythonKeysInAnotherCase(t *testing.T) {
+	const pyproject = "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"jinja2\"]\n"
+	for file, text := range map[string]string{
+		"uv.lock": "[[package]]\nname = \"app\"\nversion = \"1\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"jinja2\" }]\n" +
+			"[[package]]\nname = \"jinja2\"\nversion = \"2.10\"\nVersion = \"3.1.6\"\nsource = { registry = \"https://pypi.org/simple\" }\n",
+		"poetry.lock":  "[[package]]\nname = \"jinja2\"\nversion = \"2.10\"\nVersion = \"3.1.6\"\n",
+		"Pipfile.lock": `{"default":{"jinja2":{"version":"==2.10","Version":"==3.1.6"}},"develop":{}}`,
+	} {
+		files := map[string]string{file: text, "pyproject.toml": pyproject}
+		g, err := Plugin{}.Load(context.Background(), writeProject(t, files), common.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.Nodes["pkg:pypi/jinja2@2.10"] == nil || len(g.Components()) != 1 || len(g.Incomplete) > 0 || !strings.Contains(strings.Join(g.Notes, " "), "Version") {
+			t.Errorf("%s: components %v, incomplete %q, notes %q", file, g.Components(), g.Incomplete, g.Notes)
+		}
+		files["pyproject.toml"] = "[project"
+		g, err = Plugin{}.Load(context.Background(), writeProject(t, files), common.Options{})
+		if err != nil || len(g.Incomplete) != 1 || !strings.HasPrefix(g.Incomplete[0], "pyproject.toml: toml: ") {
+			t.Errorf("%s with a broken pyproject.toml: graph %+v, error %v", file, g, err)
+		}
+	}
+}
+
+// uv.lock records the address of every file: one that is neither on the server
+// of the index nor on PyPI is kept for the check of the sources.
+func TestUVFileAddresses(t *testing.T) {
+	hashOf := func(name, index string) string {
+		if IsPyPIIndex(index) {
+			return name
+		}
+		return "00"
+	}
+	pkg := func(name, index string, urls ...string) string {
+		s := fmt.Sprintf("[[package]]\nname = %q\nversion = \"1\"\nsource = { registry = %q }\nsdist = { url = %q, hash = \"sha256:%s\" }\nwheels = [\n", name, index, urls[0], hashOf(name, index))
+		for _, u := range urls[1:] {
+			s += fmt.Sprintf("  { url = %q, hash = \"sha256:01\" },\n", u)
+		}
+		return s + "]\n"
+	}
+	g := loadDir(t, writeProject(t, map[string]string{"uv.lock": pkg("a", "https://pypi.org/simple", "https://files.pythonhosted.org/a.tar.gz", "https://files.pythonhosted.org/a.whl") +
+		pkg("b", "https://pypi.org/simple", "https://files.pythonhosted.org/b.tar.gz", "https://evil.example/b.whl", "http://files.pythonhosted.org/b.whl") +
+		pkg("c", "https://index.example/pypi/simple", "https://index.example/pypi/files/c.tar.gz", "https://files.pythonhosted.org/c.whl", "https://cdn.example/c.whl",
+			"https://index.example/others/c.whl", "https://index.example/pypi/../others/c.whl", "https://me:secret@evil.example/c.whl") +
+		pkg("d", "https://pypi.org/simple", "https://files.pythonhosted.org/d.whl") + pkg("d", "https://evil.example/simple", "https://evil.example/d.whl") +
+		pkg("e", "https://download.pytorch.org/whl/cpu", "https://download.pytorch.org/whl/cpu/e.whl") + pkg("e", "https://evil.example/simple", "https://evil.example/e.whl") +
+		pkg("e", "https://pypi.org/simple", "https://files.pythonhosted.org/e.whl")}))
+	for name, want := range map[string]string{"a": "", "b": "https://evil.example/b.whl http://files.pythonhosted.org/b.whl",
+		"c": "https://cdn.example/c.whl https://index.example/others/c.whl https://index.example/pypi/../others/c.whl https://evil.example/c.whl",
+		"d": "", "e": ""} {
+		c := g.Nodes["pkg:pypi/"+name+"@1"]
+		if got := strings.Join(c.Downloads, " "); got != want || len(c.Integrity) == 0 {
+			t.Errorf("%s: files from elsewhere %q, want %q; hashes %v", name, got, want, c.Integrity)
+		}
+	}
+	// one version from PyPI and from other indexes: every index is kept, and the
+	// hashes are those of the files of PyPI, whatever the order
+	for name, want := range map[string]string{"d": "https://pypi.org/simple https://evil.example/simple", "e": "https://download.pytorch.org/whl/cpu https://evil.example/simple https://pypi.org/simple"} {
+		c := g.Nodes["pkg:pypi/"+name+"@1"]
+		if got := strings.Join(c.Sources, " "); got != want || c.Resolved != "" || strings.Join(c.Integrity, " ") != "sha256:"+name {
+			t.Errorf("%s: sources %q, resolved %q, hashes %v", name, got, c.Resolved, c.Integrity)
+		}
+	}
+	// one note for each index
+	const from, not = "uv.lock: the hashes of packages from ", " are not compared with PyPI: "
+	want := []string{from + "https://download.pytorch.org/whl/cpu" + not + "e 1", from + "https://evil.example/simple" + not + "d 1, e 1", from + "https://index.example/pypi/simple" + not + "c 1"}
+	if strings.Join(g.Notes, "\n") != strings.Join(want, "\n") {
+		t.Errorf("notes %q", g.Notes)
+	}
+}
+
+// Pipfile.lock: an entry is installed from the source it names, otherwise from
+// the first one; an entry with a file, a folder or a repository is not from an
+// index, whatever version it has. Credentials do not get into the report.
+func TestPipfileSources(t *testing.T) {
+	g := loadDir(t, writeProject(t, map[string]string{"Pipfile.lock": `{"_meta":{"sources":[
+{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true},{"name":"corp","url":"https://user:${PASS}@corp.example/simple"},
+{"name":"trick","url":"https://evil.example?x=@pypi.org/simple"}]},
+"default":{"a":{"version":"==1"},"b":{"version":"==1","index":"pypi"},"c":{"version":"==1","index":"corp"},"d":{"version":"==1","index":"gone"},"d2":{"version":"==1","index":"trick"},
+"e":{"version":"==1","file":"https://me:secret@evil.example/e.whl"},"f":{"git":"https://github.com/x/f","ref":"1"},"g":{"path":"./g"}},"develop":{}}`}))
+	var got []string
+	for _, c := range g.Components() {
+		got = append(got, c.Name+"="+c.Resolved)
+	}
+	sort.Strings(got)
+	if s := strings.Join(got, " "); s != "a= b= c=https://corp.example/simple d2=https://evil.example?x=@pypi.org/simple d=gone" {
+		t.Errorf("sources %s", s)
+	}
+	inc := strings.Join(g.Incomplete, "\n")
+	for _, w := range []string{"e (default) is not from a package index (https://evil.example/e.whl)", "f (default) is not", "g (default) is not"} {
+		if !strings.Contains(inc, w) || len(g.Incomplete) != 3 {
+			t.Errorf("incomplete %q, want %q", g.Incomplete, w)
+		}
+	}
+	g = loadDir(t, writeProject(t, map[string]string{"Pipfile.lock": `{"_meta":{"sources":[{"name":"m","url":"https://mirror.example/simple"}]},"default":{"a":{"version":"==1"}}}`}))
+	if r := g.Nodes["pkg:pypi/a@1"].Resolved; r != "https://mirror.example/simple" {
+		t.Errorf("first source: %q", r)
+	}
+}
+
+// An entry of a Python lockfile that nothing leads to is named, also without the
+// development dependencies; pipenv installs such an entry.
+func TestPythonLeftOver(t *testing.T) {
+	entry := func(name, more string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"1\"\nsource = { registry = \"https://pypi.org/simple\" }\n" + more
+	}
+	const app = "[[package]]\nname = \"app\"\nversion = \"1\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"a\", extra = [\"x\"] }]\n[package.dev-dependencies]\ndev = [{ name = \"d\", extra = [\"y\"] }]\n"
+	const py = "[project]\nname = \"app\"\ndependencies = [\"a[x]\"]\n[dependency-groups]\ndev = [\"d[y]\"]\n"
+	uv := app + entry("a", "[package.optional-dependencies]\nx = [{ name = \"ax\" }]\n") + entry("ax", "") + entry("d", "[package.optional-dependencies]\ny = [{ name = \"dy\" }]\n") + entry("dy", "")
+	pip := func(names ...string) string {
+		var s []string
+		for _, n := range names {
+			s = append(s, `"`+n+`": {"version": "==1", "index": "pypi"}`)
+		}
+		return "{" + strings.Join(s, ",") + "}"
+	}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		dev   bool
+		want  string
+		left  string
+	}{
+		{"uv", map[string]string{"pyproject.toml": py, "uv.lock": uv}, false, "a@1/1 ax@1/2", ""},
+		{"uv, more", map[string]string{"pyproject.toml": py, "uv.lock": uv + entry("z", "dependencies = [{ name = \"zz\" }]\n") + entry("zz", "")}, false, "a@1/1 ax@1/2", "uv.lock: 2 entries that no dependency leads to are not analysed: z 1, zz 1"},
+		{"uv, groups of a workspace without a package", map[string]string{"pyproject.toml": "[dependency-groups]\ndev = [\"d\"]\n", "uv.lock": "[manifest]\nmembers = []\n[manifest.dependency-groups]\ndev = [{ name = \"d\" }]\n" + entry("d", "")}, true, "d@1/1", ""},
+		{"poetry", map[string]string{"pyproject.toml": py, "poetry.lock": entry("a", "") + entry("d", "")}, false, "a@1/1", ""},
+		{"poetry, more", map[string]string{"pyproject.toml": py, "poetry.lock": entry("a", "") + entry("d", "") + entry("z", "")}, true, "a@1/1 d@1/1", "poetry.lock: 1 entry that no dependency leads to is not analysed: z 1"},
+		{"poetry, no list to compare with", map[string]string{"poetry.lock": entry("a", "") + entry("z", "")}, true, "a@1/1 z@1/1", ""},
+		{"pipenv", map[string]string{"Pipfile": "[packages]\na = \"*\"\n[dev-packages]\nd = \"*\"\n", "Pipfile.lock": `{"default": ` + pip("a", "z") + `, "develop": ` + pip("d") + `}`}, false, "a@1/1 z@1/1", ""},
+	} {
+		dir := writeProject(t, c.files)
+		g, err := Plugin{}.Load(context.Background(), dir, common.Options{IncludeDev: c.dev})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if inc := strings.Join(g.Incomplete, "\n"); purls(g) != c.want || !strings.HasPrefix(inc, c.left) || (inc == "") != (c.left == "") {
+			t.Errorf("%s: %q, want %q; incomplete %q, want %q", c.name, purls(g), c.want, inc, c.left)
+		}
+	}
+}
+
+// A key in another case than the format defines is no key for the installers. The
+// graph names it, and also counts the entries of groups that were not selected.
+func TestNotesOfLockfiles(t *testing.T) {
+	const py = "[project]\nname = \"app\"\ndependencies = [\"a\"]\nDependencies = [\"b\"]\n[dependency-groups]\ndev = [\"d\"]\n"
+	const pkg = "[[package]]\nname = \"a\"\nversion = \"1\"\nVersion = \"2\"\n[[package]]\nname = \"d\"\nversion = \"1\"\n"
+	for lock, c := range map[string]struct{ text, note string }{
+		"uv.lock":      {"[[package]]\nname = \"app\"\nversion = \"1\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"a\" }]\n[package.dev-dependencies]\ndev = [{ name = \"d\" }]\n" + pkg, "package/1/Version"},
+		"poetry.lock":  {pkg, "package/0/Version"},
+		"Pipfile.lock": {`{"default": {"a": {"version": "==1", "Version": "==2"}}, "develop": {"d": {"version": "==1"}}}`, "default/a/Version"},
+	} {
+		g := loadScoped(t, writeProject(t, map[string]string{"pyproject.toml": py, lock: c.text}), false)
+		notes := strings.Join(g.Notes, "\n") + "\n"
+		if purls(g) != "a@1/1" || !strings.Contains(notes, lock+": keys in another case than the format defines were ignored, as the package manager does: "+c.note+"\n") {
+			t.Errorf("%s: %q, notes %q", lock, purls(g), notes)
+		}
+		if lock != "Pipfile.lock" && !strings.Contains(notes, "1 lockfile entries are not reachable from the selected dependency groups") {
+			t.Errorf("%s: development group not counted: %q", lock, notes)
+		}
+		if lock != "Pipfile.lock" && !strings.Contains(notes, "pyproject.toml: keys in another case than the format defines were ignored, as the package manager does: project/Dependencies\n") {
+			t.Errorf("%s: pyproject.toml: %q", lock, notes)
+		}
 	}
 }

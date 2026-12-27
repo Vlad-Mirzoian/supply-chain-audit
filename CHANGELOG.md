@@ -6,6 +6,44 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-27
+
+This version reads projects more exactly. Rule for all formats: an entry of a lockfile is analysed or named. A project that passed before can now be
+`INCOMPLETE` or `FAIL`, because `ssca` sees packages that it did not see before.
+
+### Security
+
+In all of these cases a project could pass although a part of its packages was not checked.
+
+- Lockfiles and manifests: field names are compared exactly, as npm, uv, Poetry and Pipenv do it. Before, `"Version"` next to `"version"` could
+  show `ssca` another version than the one that is installed. Quoted keys of yarn 1 lockfiles are read.
+- PyPI: an index or a file address outside of PyPI in uv.lock, poetry.lock or Pipfile.lock is a violation (`SSCA-LOCKFILE-SOURCE`), as for npm.
+  Accepted are the mirrors of the policy (`registries`), `internal.registry` and `https://download.pytorch.org/whl`. Without a lockfile the
+  package sources of uv and Poetry in `pyproject.toml` are checked.
+- PyPI: dependencies that `pyproject.toml` leaves to setuptools are read (requirements files, `setup.cfg`); a `setup.py` that declares
+  dependencies makes the result incomplete.
+- Maven: profiles are activated as Maven does it (property, JDK, operating system, file), also by the options in `.mvn/maven.config`. A
+  condition that cannot be decided makes the result incomplete.
+- Lockfile entries that no dependency leads to are analysed (yarn 4, Pipenv) or make the result incomplete (yarn 1, pnpm, uv, Poetry). Workspace
+  patterns with `**`, `{a,b}` and `!`, folders with `portal:` and `file:`, and packages from git in lockfiles of pnpm 5 and 6 are read.
+- A VEX document that the policy of the scanned project names cannot suppress a vulnerability of the CISA KEV list. An exception with a date,
+  `--vex` and `--policy` can.
+
+### Changed
+
+- A Python requirements file that the scan does not use is listed under "Not covered by this scan" if it needs packages that the graph does not
+  have, and makes the result incomplete, as a lockfile does. `coverage_ignore` or `uncovered_lockfiles: warn` in the policy accepts it.
+- PyPI without a lockfile: a pre-release is chosen only if the requirement names one or if there is no other version, as pip does it.
+- A Maven repository for snapshots only is no finding if the build uses no SNAPSHOT version.
+
+### Fixed
+
+- PyPI: a package that has only pre-releases was "not found", and versions such as `1.0.0.beta2` were not understood.
+- PyPI: a requirement with a condition such as `sys.platform == "linux"` (the name before PEP 508) or `python_version == "3.*"` was left out. The
+  conditions now have the results of pip; one that is not valid or not known counts as met.
+- PyPI: dependencies of Poetry with several constraints (`python = "<3.9"`) and with extras are read.
+- An empty entry in the `rules` of a policy crashed the program; it is an error of the policy now (exit code 3).
+
 ## [1.5.3] - 2026-12-25
 
 ### Changed
@@ -231,7 +269,8 @@ A project that passed with 1.3.1 can end with `INCOMPLETE` (exit code 2) in this
 First public version: dependency graph, SBOMs, vulnerabilities, integrity and provenance, package risk, CI audit, policy and reports for
 npm, PyPI and Maven.
 
-[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.3...main
+[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.6.0...main
+[1.6.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.3...v1.6.0
 [1.5.3]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.0...v1.5.1

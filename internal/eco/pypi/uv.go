@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
@@ -28,12 +26,8 @@ type uvPackage struct {
 	Dependencies         []uvDep            `toml:"dependencies"`
 	OptionalDependencies map[string][]uvDep `toml:"optional-dependencies"`
 	DevDependencies      map[string][]uvDep `toml:"dev-dependencies"`
-	Sdist                *struct {
-		Hash string `toml:"hash"`
-	} `toml:"sdist"`
-	Wheels []struct {
-		Hash string `toml:"hash"`
-	} `toml:"wheels"`
+	Sdist                *uvFile            `toml:"sdist"`
+	Wheels               []uvFile           `toml:"wheels"`
 	// the requirements of a project as uv read them from pyproject.toml when
 	// it wrote the lockfile; uv compares them to decide whether the lockfile
 	// is up to date
@@ -41,6 +35,11 @@ type uvPackage struct {
 		RequiresDist []uvDep            `toml:"requires-dist"`
 		RequiresDev  map[string][]uvDep `toml:"requires-dev"`
 	} `toml:"metadata"`
+}
+
+type uvFile struct {
+	URL  string `toml:"url"`
+	Hash string `toml:"hash"`
 }
 
 // uvSource describes a non-index source of uv.lock ("git https://...",
@@ -72,28 +71,47 @@ type uvGraph struct {
 	recorded map[string]bool   // requirements of the project recorded by uv, nil without a record
 }
 
-func loadUV(dir string, root *model.Component, opt common.Options) (*model.Graph, error) {
+func loadUV(p *project, root *model.Component, opt common.Options) (*model.Graph, error) {
 	var lf struct {
-		Package []uvPackage `toml:"package"`
+		Package  []uvPackage `toml:"package"`
+		Manifest struct {
+			Requirements []uvDep            `toml:"requirements"`
+			Groups       map[string][]uvDep `toml:"dependency-groups"`
+		} `toml:"manifest"`
 	}
-	if _, err := toml.DecodeFile(filepath.Join(dir, "uv.lock"), &lf); err != nil {
+	odd, err := common.DecodeTOML(filepath.Join(p.dir, "uv.lock"), &lf)
+	if err != nil {
 		return nil, fmt.Errorf("uv.lock: %w", err)
 	}
 	u := &uvGraph{g: model.NewGraph(root), pkgs: lf.Package, ids: make([]string, len(lf.Package)), byID: map[string]int{},
 		ix: lockIndex{}, external: map[string]string{}, members: map[string]bool{}}
 	u.g.Inputs = []string{"uv.lock"}
-	for i, p := range u.pkgs {
-		if p.isProject() {
-			u.addProject(p)
+	if len(odd) > 0 {
+		u.g.Notes = append(u.g.Notes, common.KeyNote("uv.lock", odd))
+	}
+	if m := lf.Manifest; len(m.Requirements)+len(m.Groups) > 0 {
+		// a workspace whose root is no package: the lockfile has its groups here
+		u.pkgs = append(u.pkgs, uvPackage{Source: map[string]any{"virtual": "."}, Dependencies: m.Requirements, DevDependencies: m.Groups})
+		u.ids = append(u.ids, "")
+	}
+	for i, pkg := range u.pkgs {
+		if pkg.isProject() {
+			u.addProject(pkg)
 		} else {
-			u.addPackage(i, p)
+			u.addPackage(i, pkg)
 		}
 	}
 	u.addEdges()
 	u.addExtras(opt.IncludeDev)
-	u.checkManifest(dir, opt.IncludeDev)
+	u.checkManifest(p, opt.IncludeDev)
 	direct, dev, extras := u.directNames()
-	linkDirect(u.g, u.ix, direct, dev, extras, opt.IncludeDev)
+	optional := map[string][]string{}
+	for i, pkg := range u.pkgs {
+		for _, d := range groups(pkg.OptionalDependencies) {
+			optional[u.ids[i]] = append(optional[u.ids[i]], u.targets(d)...)
+		}
+	}
+	linkDirect(u.g, u.ix, direct, dev, extras, opt.IncludeDev, optional)
 	spliceExternal(u.g, u.external, "uv.lock")
 	return u.g, nil
 }
@@ -122,13 +140,14 @@ func (u *uvGraph) addProject(p uvPackage) {
 
 func (u *uvGraph) addPackage(i int, p uvPackage) {
 	index, _ := p.Source["registry"].(string)
-	c := lockNode(u.g, u.ix, u.external, "uv.lock", p.Name, p.Version, uvSource(p.Source), index)
+	var files []lockFile
 	if p.Sdist != nil {
-		c.Integrity = append(c.Integrity, p.Sdist.Hash)
+		files = append(files, lockFile{p.Sdist.URL, p.Sdist.Hash})
 	}
 	for _, w := range p.Wheels {
-		c.Integrity = append(c.Integrity, w.Hash)
+		files = append(files, lockFile{w.URL, w.Hash})
 	}
+	c := lockNode(u.g, u.ix, u.external, "uv.lock", p.Name, p.Version, uvSource(p.Source), index, files)
 	u.ids[i], u.byID[c.PURL] = c.PURL, i
 }
 
@@ -224,9 +243,9 @@ func (u *uvGraph) expand(requester string, d uvDep, seen map[string]bool) {
 // checkManifest compares pyproject.toml with the lockfile: with the
 // requirements that uv recorded for the project, or else with the locked
 // packages.
-func (u *uvGraph) checkManifest(dir string, includeDev bool) {
-	direct, dev, extras := pyprojectDirect(dir)
-	reportUnlocked(u.g, "uv.lock", "pyproject.toml", declaredNames(dir, direct, dev, extras, includeDev), func(n string) bool {
+func (u *uvGraph) checkManifest(p *project, includeDev bool) {
+	direct, dev, extras := p.py.direct()
+	reportUnlocked(u.g, "uv.lock", "pyproject.toml", p.declaredNames(direct, dev, extras, includeDev), func(n string) bool {
 		if u.recorded != nil {
 			return u.recorded[n] || u.members[n]
 		}

@@ -42,6 +42,7 @@ type Options struct {
 	Offline      bool
 	Policy       *policy.Policy
 	VEX          []string
+	ProjectVEX   []string // named by the policy that was found in the project
 	Reachability bool
 	Provenance   bool
 	NoMetadata   bool // skip M4 registry metadata (faster, fewer signals)
@@ -155,6 +156,7 @@ type scan struct {
 	incomplete []string                  // reasons, in the order of the steps
 	dismissed  []string                  // typosquat matches dismissed for established packages
 	reachNotes []string
+	vexNotes   []string
 }
 
 // nested reports whether the scan is about a project in a folder of the
@@ -432,14 +434,14 @@ func (s *scan) analyseReachability(ctx context.Context) {
 }
 
 func (s *scan) applyVEX() error {
-	if len(s.VEX) == 0 {
+	if len(s.VEX)+len(s.ProjectVEX) == 0 {
 		return nil
 	}
-	stmts, err := vuln.LoadVEX(s.VEX)
+	stmts, err := vuln.LoadVEX(s.VEX, s.ProjectVEX)
 	if err != nil {
 		return err
 	}
-	s.r.Counters["vex_suppressed"] = vuln.ApplyVEX(s.findings, stmts)
+	s.r.Counters["vex_suppressed"], s.vexNotes = vuln.ApplyVEX(s.findings, stmts)
 	return nil
 }
 
@@ -484,7 +486,7 @@ func (s *scan) decide() {
 	// after the VEX statements and in the order of the scores
 	s.r.FixedVersions = s.fixedVersions(scores)
 	s.r.TopDirect = risk.TopDirect(s.g, scores)
-	s.r.Notes = append(append([]string{}, s.g.Notes...), s.reachNotes...)
+	s.r.Notes = slices.Concat(s.g.Notes, s.reachNotes, s.vexNotes)
 	for _, d := range s.dismissed {
 		s.r.Notes = append(s.r.Notes, "typosquat dismissed: "+d)
 	}

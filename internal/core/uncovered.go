@@ -122,31 +122,41 @@ func inFolder(files []string, folder string) []string {
 	return out
 }
 
-// checkCoverage records the lockfiles that the scan does not read. Unless the
-// policy accepts them, they make the analysis incomplete: a verdict about a
+// checkCoverage records the lockfiles, and the other files with dependencies,
+// that the scan does not read. Unless the policy accepts them, they make the analysis incomplete: a verdict about a
 // part of the project must not look like one about the whole.
 func (s *scan) checkCoverage() {
 	if s.nested() {
 		return // the scan of the repository itself lists them
 	}
-	inputs := s.g.Inputs
+	inputs, unread := s.g.Inputs, s.g.Unread
 	if s.project != nil {
-		inputs = s.project.files
+		inputs, unread = s.project.files, s.project.unread
 	}
 	un := Uncovered(s.Dir, inputs, s.Ecosystem, s.ForceResolve, s.project != nil)
+	if len(unread) > 0 {
+		for _, u := range unread {
+			un = append(un, report.Uncovered{File: u.File, Reason: u.Reason})
+		}
+		slices.SortStableFunc(un, func(a, b report.Uncovered) int { return strings.Compare(a.File, b.File) })
+	}
+	kind := "lockfile"
 	var open []string
 	for i := range un {
 		if un[i].Ignored = s.Policy.Ignored(un[i].File); un[i].Ignored == "" {
 			open = append(open, un[i].File)
+			if slices.ContainsFunc(unread, func(u model.Unread) bool { return u.File == un[i].File }) {
+				kind = "dependency file"
+			}
 		}
 	}
 	s.r.Project.Uncovered = un
 	if len(open) == 0 || s.Policy.Thresholds.UncoveredLockfiles != "fail" {
 		return
 	}
-	what := "lockfiles of the project are"
-	if len(open) == 1 {
-		what = "lockfile of the project is"
+	what := kind + " of the project is"
+	if len(open) > 1 {
+		what = kind + "s of the project are"
 	}
 	s.incomplete = append(s.incomplete, fmt.Sprintf("%d %s not covered by this scan: %s (coverage_ignore or thresholds.uncovered_lockfiles: warn of the policy accepts this)",
 		len(open), what, listSome(open)))

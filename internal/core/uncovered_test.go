@@ -155,8 +155,8 @@ func TestCoveragePolicy(t *testing.T) {
 	}{
 		{"no gap", "", nil, "PASS", "", "", section},
 		{"one ignored", "coverage_ignore: [examples]\n", gaps, "INCOMPLETE", "1 lockfile of the project is not covered by this scan: api/uv.lock (",
-			"1 lockfile is not covered and ignored by the policy (coverage_ignore: examples).", "yarn.lock"},
-		{"all ignored", "coverage_ignore: [examples, api]\n", gaps, "PASS", "", "2 lockfiles are not covered and ignored by the policy (coverage_ignore: api, examples).", section},
+			"1 file is not covered and ignored by the policy (coverage_ignore: examples).", "yarn.lock"},
+		{"all ignored", "coverage_ignore: [examples, api]\n", gaps, "PASS", "", "2 files are not covered and ignored by the policy (coverage_ignore: api, examples).", section},
 		{"warn", "thresholds:\n  uncovered_lockfiles: warn\n", gaps, "PASS", "", section + " (2)", "ignored by the policy"},
 		{"many", "", many, "INCOMPLETE", "s04/go.sum, and 15 more (", "| … 5 more |", "s15/go.sum"},
 	} {
@@ -182,6 +182,36 @@ func TestCoveragePolicy(t *testing.T) {
 		}
 		if md := s.r.Markdown(); !strings.Contains(md, c.summary) || strings.Contains(md, c.notThis) {
 			t.Errorf("%s: summary\n%s", c.name, md)
+		}
+	}
+}
+
+// A requirements file that the graph does not come from is listed like a
+// lockfile, and the policy accepts it in the same way.
+func TestCoverageOfRequirements(t *testing.T) {
+	const lock = "[[package]]\nname = \"a\"\nversion = \"1\"\n"
+	dir := tree(t, map[string]string{"package.json": `{"name":"app"}`, "package-lock.json": "{}", "poetry.lock": lock, "requirements.txt": "a==1\n",
+		"api/poetry.lock": lock, "api/requirements.txt": "a==2\n", "api/yarn.lock": ""})
+	for pol, want := range map[string]struct{ verdict, reason string }{
+		"": {"INCOMPLETE", "2 dependency files of the project are not covered by this scan: api/requirements.txt, api/yarn.lock ("},
+		"extends: builtin\ncoverage_ignore: [api/yarn.lock]\n":                       {"INCOMPLETE", "1 dependency file of the project is not covered by this scan: api/requirements.txt ("},
+		"extends: builtin\ncoverage_ignore: ['**/requirements.txt']\n":               {"INCOMPLETE", "1 lockfile of the project is not covered by this scan: api/yarn.lock ("},
+		"extends: builtin\nthresholds: {uncovered_lockfiles: warn}\n":                {"PASS", ""},
+		"extends: builtin\ncoverage_ignore: [api/yarn.lock, api/requirements.txt]\n": {"PASS", ""},
+	} {
+		ov, err := scanAll(t, dir, pol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := ov.Projects[0].Report
+		coverage := ""
+		for _, s := range root.Incomplete {
+			if strings.Contains(s, "not covered") {
+				coverage += s
+			}
+		}
+		if got := files(root.Project.Uncovered); got != "api/requirements.txt api/yarn.lock" || !strings.HasPrefix(coverage, want.reason) || (coverage == "") != (want.reason == "") {
+			t.Errorf("%q: uncovered %q, incomplete %q", pol, got, root.Incomplete)
 		}
 	}
 }

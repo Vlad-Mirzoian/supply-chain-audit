@@ -86,7 +86,11 @@ type Component struct {
 	// or "sha256:..." (PyPI). Empty for Maven, which has no lockfile.
 	Integrity []string `json:"integrity,omitempty"`
 	Resolved  string   `json:"resolved,omitempty"` // download URL recorded in the lockfile
-	// Sources are the repositories in which Maven looks for the artifact, in
+	// Downloads are the files of a Python package that the lockfile takes from
+	// another server than the index and PyPI.
+	Downloads []string `json:"-"`
+	// Sources are the indexes from which a Python lockfile installs the
+	// package, or the repositories in which Maven looks for the artifact, in
 	// its order, up to the one that the POM was read from (Maven has no
 	// lockfile that records a download URL). Empty when no POM was read.
 	Sources []string `json:"-"`
@@ -200,6 +204,15 @@ type Graph struct {
 	// declare (Maven <repositories> and <pluginRepositories>); the package
 	// manager downloads from them as well as from the public registry.
 	Repositories []Repository `json:"repositories,omitempty"`
+	// Unread are the project files with dependencies that are not in the graph,
+	// because it was built from another file.
+	Unread []Unread `json:"unread,omitempty"`
+}
+
+// Unread is a project file with dependencies that the graph does not have.
+type Unread struct {
+	File   string `json:"file"`
+	Reason string `json:"reason"`
 }
 
 // Repository is a package repository declared by a project file.
@@ -208,8 +221,12 @@ type Repository struct {
 	Plugin     bool   `json:"plugin,omitempty"` // build plugins only (Maven <pluginRepositories>)
 	DeclaredIn string `json:"declared_in"`      // the POM (g:a:v) or requirements file that declares it
 	// Kind is set for a Python package source: "index-url", "extra-index-url"
-	// or "find-links" (the pip option of a requirements file)
+	// or "find-links" (the pip option of a requirements file, or what the
+	// settings of uv and Poetry in pyproject.toml come to), or "explicit", an
+	// index that serves only the packages assigned to it
 	Kind string `json:"kind,omitempty"`
+	// SnapshotsOnly marks a Maven repository with releases switched off
+	SnapshotsOnly bool `json:"snapshots_only,omitempty"`
 }
 
 // NewGraph creates an empty graph with the given root node.

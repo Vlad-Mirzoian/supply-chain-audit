@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -157,6 +158,20 @@ func TestViaAnnotations(t *testing.T) {
 	}
 }
 
+// A requirement with an address counts only where its marker holds. A ";" without
+// a space before it is a part of the address.
+func TestDirectRequirementsForOtherSystems(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{"a": {"1.0": nil}})
+	const x, y = `x @ git+https://h.example/x ; sys_platform == 'android'`, `y @ https://h.example/y.whl;sys_platform=='android'`
+	for file, text := range map[string]string{
+		"requirements.txt": "a==1.0\n" + x + "\n" + y + "\n",
+		"pyproject.toml":   "[project]\nname = \"app\"\ndependencies = [\"a==1.0\", \"" + x + "\", \"" + y + "\", \"z; sys_platform == 'android'\"]\n[tool.uv.sources]\nz = {git = \"https://h.example/z\"}\n",
+	} {
+		g := loadOnline(t, map[string]string{file: text}, true)
+		checkGraph(t, g, "a==1.0 runtime "+file+" | app>a", file+": requirement not analysed: "+y)
+	}
+}
+
 // Development files that add nothing but a skipped line.
 func TestDevRequirementsWithoutPackages(t *testing.T) {
 	fakeIndex(t, map[string]map[string][]string{"a": {"1.0": nil}})
@@ -216,5 +231,182 @@ version = "1.0"
 		"pyproject.toml": "[project]\nname = \"app\"\ndependencies = [\"a\"]\n[project.optional-dependencies]\nx = [\"a\", \"c\"]\n[dependency-groups]\ndev = [\"a\", \"c\"]\n"}), true)
 	if got := scopes(g); got != "a:runtime/1 b:runtime/2 c:extra/1" {
 		t.Errorf("with a manifest: %s", got)
+	}
+}
+
+// Without a lockfile the package sources in the settings of uv and Poetry are
+// checked like the pip options of a requirements file, and a dependency that
+// [tool.uv.sources] takes from elsewhere is not analysed as its PyPI namesake.
+func TestSettingsWithoutLockfile(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{"a": {"1": nil}, "b": {"1": nil}, "c": {"1": nil}, "d": {"1": nil}})
+	files := map[string]string{"pyproject.toml": `[project]
+name = "app"
+dependencies = ["a", "b", "c", "d"]
+[[tool.poetry.source]]
+name = "PyPI"
+[[tool.poetry.source]]
+name = "p1"
+url = "https://p1.example"
+[[tool.poetry.source]]
+name = "p2"
+url = "https://p2.example"
+priority = "supplemental"
+[[tool.poetry.source]]
+name = "p3"
+url = "https://p3.example"
+priority = "explicit"
+[tool.uv]
+index-url = "https://u1.example"
+extra-index-url = ["https://u2.example"]
+find-links = ["https://u3.example"]
+[[tool.uv.index]]
+url = "https://u4.example"
+default = true
+[[tool.uv.index]]
+url = "https://u5.example"
+explicit = true
+[[tool.uv.index]]
+url = "https://u6.example"
+[tool.uv.sources]
+b = { git = "https://github.com/x/b" }
+c = [{ index = "u5", marker = "sys_platform == 'linux'" }, { url = "https://x.example/c.whl", marker = "sys_platform != 'linux'" }]
+d = { index = "u5" }
+`}
+	repos := func(g *model.Graph) string {
+		var out []string
+		for _, r := range g.Repositories {
+			out = append(out, r.Kind+" "+strings.TrimSuffix(strings.TrimPrefix(r.URL, "https://"), ".example")+" "+r.DeclaredIn)
+		}
+		return strings.Join(out, ", ")
+	}
+	g := loadOnline(t, files, false)
+	const poetry = "index-url p1 pyproject.toml, extra-index-url p2 pyproject.toml, explicit p3 pyproject.toml"
+	if got := repos(g); got != poetry+", index-url u4 pyproject.toml, explicit u5 pyproject.toml, extra-index-url u6 pyproject.toml, "+
+		"index-url u1 pyproject.toml, extra-index-url u2 pyproject.toml, find-links u3 pyproject.toml" {
+		t.Errorf("sources %s", got)
+	}
+	if got, inc := purls(g), strings.Join(g.Incomplete, "\n"); got != "a@1/1 d@1/1" || len(g.Incomplete) != 2 || !strings.Contains(inc, "b (tool.uv.sources)") || !strings.Contains(inc, "c (tool.uv.sources)") {
+		t.Errorf("components %s, incomplete %q", got, g.Incomplete)
+	}
+	files["uv.toml"] = "[[index]]\nurl = \"https://u7.example\"\n"
+	if got := repos(loadOnline(t, files, false)); got != poetry+", extra-index-url u7 uv.toml" {
+		t.Errorf("sources with uv.toml: %s", got)
+	}
+}
+
+// The dependencies of a project without a lockfile can be declared outside of
+// the [project] table: in the files that setuptools reads, in setup.cfg or in
+// setup.py. What ssca cannot read makes the analysis incomplete.
+func TestDeclaredForSetuptools(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{"a": {"1": nil}, "b": {"1": nil}, "c": {"1": nil}})
+	const dynamic = "[build-system]\nbuild-backend = \"setuptools.build_meta\"\n[project]\nname = \"app\"\ndynamic = [\"version\", \"dependencies\"]\n"
+	const cfg = "[metadata]\ninstall_requires = b\n[options]\npackages = find:\ninstall_requires =\n    # why a\n    a>=1  # and why 1\n    c; python_version < \"3\"\n\n    b @ https://x.example/b.whl\npython_requires = >=3\n"
+	for _, c := range []struct {
+		name            string
+		files           map[string]string
+		want, inputs    string
+		incomplete      string // part of the only reason, "" for none
+		notAProjectFile bool
+	}{
+		{"file of pyproject.toml", map[string]string{"pyproject.toml": dynamic + "[tool.setuptools.dynamic]\ndependencies = {file = \"deps.txt\"}\n", "deps.txt": "a\n-r more.txt\n", "more.txt": "b\n"},
+			"a@1/1 b@1/1", "pyproject.toml deps.txt", "", false},
+		{"several files", map[string]string{"pyproject.toml": dynamic + "[tool.setuptools]\ndynamic.dependencies.file = [\"x.txt\", \"y.txt\"]\n", "x.txt": "a\n", "y.txt": "b\n"},
+			"a@1/1 b@1/1", "pyproject.toml x.txt y.txt", "", false},
+		{"a file that is missing", map[string]string{"pyproject.toml": dynamic + "[tool.setuptools.dynamic]\ndependencies = {file = \"deps.txt\"}\n"},
+			"", "pyproject.toml", "deps.txt, which cannot be read", false},
+		{"dynamic, nothing known", map[string]string{"pyproject.toml": dynamic}, "", "pyproject.toml", "the build computes the dependencies", false},
+		{"dynamic, setup.cfg", map[string]string{"pyproject.toml": dynamic, "setup.cfg": "[options]\ninstall_requires = a; b\n"}, "a@1/1 b@1/1", "pyproject.toml setup.cfg", "", false},
+		{"dynamic, setup.py", map[string]string{"pyproject.toml": dynamic, "setup.py": "setup(\n  install_requires=read(),\n)\n"}, "", "pyproject.toml setup.py", "setup.py: the project declares its dependencies in code", false},
+		{"dynamic only for Poetry", map[string]string{"pyproject.toml": dynamic + "[tool.poetry.dependencies]\na = \"*\"\n"}, "a@1/1", "pyproject.toml", "", false},
+		{"dynamic version only", map[string]string{"pyproject.toml": "[project]\nname = \"app\"\ndynamic = [\"version\"]\n", "setup.py": "setup(install_requires=['a'])"}, "", "pyproject.toml", "", false},
+		{"no [project], setup.cfg", map[string]string{"pyproject.toml": "[tool.black]\nline-length = 100\n", "setup.cfg": cfg}, "a@1/1", "setup.cfg", "setup.cfg: requirement not analysed: b @", false},
+		{"no [project], another backend", map[string]string{"pyproject.toml": "[build-system]\nbuild-backend = \"flit_core.buildapi\"\n"}, "", "pyproject.toml", "declared for flit_core.buildapi", false},
+		{"tool settings only", map[string]string{"pyproject.toml": "[tool.black]\nline-length = 100\n", "setup.py": "# setup(install_requires=['a'])\nsetup(install_requires=[])\n"}, "", "pyproject.toml", "", false},
+		{"setup.cfg only", map[string]string{"setup.cfg": "[options]\ninstall_requires = file: x.txt, y.txt\n", "x.txt": "a\n", "y.txt": "b\n"}, "a@1/1 b@1/1", "setup.cfg x.txt y.txt", "", false},
+		{"setup.py that declares nothing", map[string]string{"pyproject.toml": "[tool.black]\n", "setup.py": "setup(name='a**b', x={**y}, z=f(**y))\nz = 'open\nsetup(\"it's # one\")\n"}, "", "pyproject.toml", "", false},
+		{"setup.py only", map[string]string{"setup.py": "args = {'install_requires': ['a']}\n"}, "", "setup.py", "setup.py: the project", false},
+		{"setup.py with arguments from elsewhere", map[string]string{"setup.py": "setup(**load())\n"}, "", "setup.py", "setup.py: the project", false},
+		{"setup.py with arguments after others", map[string]string{"setup.py": "setup(\n  name='app', packages=find(**{'x': 1}),\n  **load())\n"}, "", "setup.py", "setup.py: the project", false},
+		{"setup.py, a list that only begins empty", map[string]string{"setup.py": "setup(install_requires=[] + ['a'])\n"}, "", "setup.py", "setup.py: the project", false},
+		{"setup.py, a # in a string", map[string]string{"setup.py": "setup(name='#1', install_requires=['a'])\n"}, "", "setup.py", "setup.py: the project", false},
+		{"setup.py, another name for setup", map[string]string{"setup.py": "from setuptools import setup as s\ns(**load())\n"}, "", "setup.py", "setup.py: the project", false},
+		{"no dependencies in setup.py", map[string]string{"pyproject.toml": "", "setup.py": "\"\"\"Setup's # script\"\"\"\nimport setuptools # not **x\nsetuptools.setup(name='a\\'b', install_requires=None, x=dict(**y))\n"}, "", "pyproject.toml", "", false},
+		{"a module named setup.py", map[string]string{"setup.py": "def setup(graph):\n    return graph\n", "setup.cfg": "[flake8]\nmax-line-length = 100\n"}, "", "", "", true},
+	} {
+		dir := writeProject(t, c.files)
+		if (len(Plugin{}.Detect(dir)) == 0) != c.notAProjectFile {
+			t.Errorf("%s: found %q", c.name, Plugin{}.Detect(dir))
+		}
+		if c.notAProjectFile {
+			continue
+		}
+		g := loadOnline(t, c.files, false)
+		if purls(g) != c.want || strings.Join(g.Inputs, " ") != c.inputs {
+			t.Errorf("%s: components %q from %q, want %q from %q", c.name, purls(g), g.Inputs, c.want, c.inputs)
+		}
+		if inc := strings.Join(g.Incomplete, "\n"); !strings.Contains(inc, c.incomplete) || (inc == "") != (c.incomplete == "") || len(g.Incomplete) > 1 {
+			t.Errorf("%s: incomplete %q, want %q", c.name, g.Incomplete, c.incomplete)
+		}
+	}
+}
+
+// The graph comes from one list of dependencies. The others are named unless
+// the graph has everything that they install.
+func TestUnreadDependencyFiles(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{"a": {"1": nil, "2": nil}, "b": {"1": nil}, "c": {"1": nil}})
+	const lock = "[[package]]\nname = \"a\"\nversion = \"1\"\n[[package]]\nname = \"b\"\nversion = \"1\"\n"
+	const own = "[project]\nname = \"app\"\ndependencies = [\"a\", \"b\"]\n"
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		dev   bool
+		want  string // files and the requirements that are not met
+	}{
+		{"production next to base", map[string]string{"requirements/base.txt": "a==1\n", "requirements/production.txt": "-r base.txt\nb==1\n"}, false, "requirements/production.txt: 1 of the 2: b==1"},
+		{"an export of the lockfile", map[string]string{"poetry.lock": lock, "pyproject.toml": own, "requirements.txt": "a==1 --hash=sha256:00\nb==1\nc==1; sys_platform == \"win32\"\napp\n-e .\n"}, true, ""},
+		{"another version", map[string]string{"poetry.lock": lock, "pyproject.toml": own, "requirements.txt": "a==2\nb\ngit+https://x.example/c\n"}, true, "requirements.txt: 2 of the 3: a==2, git+https://x.example/c"},
+		{"a file that a later one includes", map[string]string{"requirements.txt": "a==1\n", "requirements/x.txt": "c\n", "requirements/y.txt": "-r x.txt\n"}, false, "requirements/y.txt: 1 of the 1: c"},
+		{"files that include each other", map[string]string{"requirements.txt": "a==1\n", "requirements/x.txt": "-r y.txt\nb\n", "requirements/y.txt": "-r x.txt\nc\n"}, false, "requirements/x.txt: 2 of the 2: c, b"},
+		{"a constraints file that is installed as well", map[string]string{"requirements.txt": "a==1\n", "requirements/x.txt": "-c y.txt\na\n", "requirements/y.txt": "c==1\n"}, false, "requirements/y.txt: 1 of the 1: c==1"},
+		{"a constraints file that includes requirements", map[string]string{"requirements.txt": "a==1\n", "requirements/x.txt": "-c z-constraints.txt\n", "requirements/z-constraints.txt": "-r y.txt\n", "requirements/y.txt": "c==1\n"}, false, "requirements/x.txt: 1 of the 1: c==1"},
+		{"an address with a password", map[string]string{"requirements.txt": "a==1\n", "requirements-x.txt": "x @ git+https://me:secret@x.example/x\n"}, false, "requirements-x.txt: 1 of the 1: x @ git+https://x.example/x"},
+		{"included files", map[string]string{"poetry.lock": lock, "pyproject.toml": own, "requirements.txt": "-r requirements/x.txt\n-c requirements/pins.txt\n", "requirements/x.txt": "c\n", "requirements/pins.txt": "b==7\n"}, true, "requirements.txt: 1 of the 1: c | requirements/pins.txt: 1 of the 1: b==7"},
+		{"constraints", map[string]string{"poetry.lock": lock, "pyproject.toml": own, "requirements/constraints.txt": "c==1\n"}, true, ""},
+		{"development files, all read", map[string]string{"requirements.txt": "a==1\n", "requirements-dev.txt": "-r extra-requirements.txt\n", "extra-requirements.txt": "c\n"}, true, ""},
+		{"development files, not wanted", map[string]string{"requirements.txt": "a==1\n", "requirements-dev.txt": "c\n", "requirements-ci.txt": "c\n"}, false, "requirements-ci.txt: 1 of the 1: c"},
+		{"pyproject.toml next to requirements.txt", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": own}, false, "pyproject.toml: 1 of the 2: b"},
+		{"an address for another system", map[string]string{"poetry.lock": lock, "pyproject.toml": "[project]\nname = \"app\"\ndependencies = [\"a\", \"c @ git+https://x.example/c ; sys_platform == 'win32'\"]\n"}, true, ""},
+		{"optional packages of Poetry", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": "[tool.poetry.dependencies]\na = \"^1\"\nb = {version = \"1\", optional = true}\n"}, false, ""},
+		{"pyproject.toml that reads it", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": "[project]\nname = \"app\"\ndynamic = [\"dependencies\"]\n[tool.setuptools.dynamic]\ndependencies = {file = \"requirements.txt\"}\n"}, false, ""},
+		{"Pipfile without a lockfile", map[string]string{"requirements.txt": "a==1\n", "Pipfile": "[packages]\na = \"*\"\nb = {version = \"==1\"}\nc = {git = \"https://x.example/c\"}\n"}, false, "Pipfile: 2 of the 3: b==1, c"},
+	} {
+		g := loadOnline(t, c.files, c.dev)
+		var got []string
+		for _, u := range g.Unread {
+			_, s, _ := strings.Cut(u.Reason, "; ")
+			got = append(got, u.File+": "+strings.Replace(s, " requirements in this file are not met by its packages", "", 1))
+		}
+		if s := strings.Join(got, " | "); s != c.want {
+			t.Errorf("%s: %q, want %q", c.name, s, c.want)
+		}
+	}
+	g := loadOnline(t, map[string]string{"requirements.txt": "a==1\n", "setup.py": "setup(install_requires=['b'])\n"}, false)
+	if len(g.Unread) > 0 || !strings.Contains(strings.Join(g.Notes, "\n"), "setup.py declares dependencies in code, which was not compared with requirements.txt") {
+		t.Errorf("setup.py: unread %v, notes %q", g.Unread, g.Notes)
+	}
+	g = loadOnline(t, map[string]string{"requirements.txt": "a==1\n", "Pipfile": "[packages\n"}, false)
+	if len(g.Unread) != 1 || g.Unread[0].File != "Pipfile" || !strings.Contains(g.Unread[0].Reason, "toml") {
+		t.Errorf("broken Pipfile: unread %v", g.Unread)
+	}
+}
+
+// The name of the project folder is no pattern.
+func TestUnreadFilesInFolderWithBrackets(t *testing.T) {
+	dir := filepath.Join(writeProject(t, map[string]string{"a[b]/requirements.txt": "a==1\n", "a[b]/requirements-extra.txt": "b==1\n",
+		"a[b]/requirements/x.txt": "c==1\n", "a[b]/requirements/constraints.txt": "d==1\n", "a[b]/notes.txt": "e==1\n"}), "a[b]")
+	pr := openProject("", dir)
+	pr.seen[filepath.Join(dir, "requirements.txt")] = true
+	if got := strings.Join(pr.requirementFiles(true), " "); got != "requirements-extra.txt requirements/x.txt" {
+		t.Errorf("files %q", got)
 	}
 }

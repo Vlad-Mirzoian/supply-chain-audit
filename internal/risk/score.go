@@ -85,8 +85,8 @@ func (in Internal) IsInternal(name string) bool {
 }
 
 // confusion returns the reason why an internal package does not come from the
-// organisation's registry, or "". The lockfile of npm names the source of a
-// package. Maven has none: it asks the repositories that the POMs declare
+// organisation's registry, or "". The lockfiles of npm and Python name the
+// sources of a package. Maven has none: it asks the repositories that the POMs declare
 // before Maven Central, so an internal artifact that Central (or another
 // repository) has is a confusion when no POM declares the internal one.
 func (in Internal) confusion(c *model.Component) string {
@@ -96,7 +96,10 @@ func (in Internal) confusion(c *model.Component) string {
 	if c.Resolved != "" && !within(c.Resolved, in.Registry) {
 		return fmt.Sprintf("internal package resolved from %s instead of %s", host(c.Resolved), host(in.Registry))
 	}
-	if n := len(c.Sources); n > 0 && !slices.ContainsFunc(c.Sources, func(u string) bool { return within(u, in.Registry) }) {
+	if i := slices.IndexFunc(c.Sources, func(u string) bool { return !within(u, in.Registry) }); c.Ecosystem == model.PyPI && i >= 0 {
+		return fmt.Sprintf("internal package locked from %s instead of %s", host(c.Sources[i]), host(in.Registry))
+	}
+	if n := len(c.Sources); c.Ecosystem == model.Maven && n > 0 && !slices.ContainsFunc(c.Sources, func(u string) bool { return within(u, in.Registry) }) {
 		return fmt.Sprintf("internal package found in %s, and no POM of the project declares the repository %s", host(c.Sources[n-1]), host(in.Registry))
 	}
 	return ""

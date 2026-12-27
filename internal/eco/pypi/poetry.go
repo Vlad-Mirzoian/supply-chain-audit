@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
@@ -67,29 +65,33 @@ func poetryConstraint(v any) string {
 	return ""
 }
 
-func loadPoetry(dir string, root *model.Component, opt common.Options) (*model.Graph, error) {
+func loadPoetry(p *project, root *model.Component, opt common.Options) (*model.Graph, error) {
 	var lf poetryLock
-	if _, err := toml.DecodeFile(filepath.Join(dir, "poetry.lock"), &lf); err != nil {
+	odd, err := common.DecodeTOML(filepath.Join(p.dir, "poetry.lock"), &lf)
+	if err != nil {
 		return nil, fmt.Errorf("poetry.lock: %w", err)
 	}
 	g := model.NewGraph(root)
 	g.Inputs = []string{"poetry.lock"}
+	if len(odd) > 0 {
+		g.Notes = append(g.Notes, common.KeyNote("poetry.lock", odd))
+	}
 	ix, external := lockIndex{}, map[string]string{}
 	ids := make([]string, len(lf.Package))
-	for i, p := range lf.Package {
-		ids[i] = p.addTo(g, ix, external, lf.Metadata.Files[p.Name])
+	for i, pkg := range lf.Package {
+		ids[i] = pkg.addTo(g, ix, external, lf.Metadata.Files[pkg.Name])
 	}
-	for i, p := range lf.Package {
-		for n, v := range p.Dependencies {
+	for i, pkg := range lf.Package {
+		for n, v := range pkg.Dependencies {
 			for _, to := range allowedEntries(g, ix.find(n, "", ""), poetryConstraint(v)) {
 				g.AddEdge(model.Edge{From: ids[i], To: to})
 			}
 		}
 	}
-	direct, devDirect, extras := pyprojectDirect(dir)
-	reportUnlocked(g, "poetry.lock", "pyproject.toml", declaredNames(dir, direct, devDirect, extras, opt.IncludeDev),
+	direct, devDirect, extras := p.py.direct()
+	reportUnlocked(g, "poetry.lock", "pyproject.toml", p.declaredNames(direct, devDirect, extras, opt.IncludeDev),
 		func(n string) bool { return len(ix[n]) > 0 })
-	linkDirect(g, ix, direct, devDirect, extras, opt.IncludeDev)
+	linkDirect(g, ix, direct, devDirect, extras, opt.IncludeDev, nil)
 	spliceExternal(g, external, "poetry.lock")
 	return g, nil
 }
@@ -101,13 +103,14 @@ func (p poetryPackage) addTo(g *model.Graph, ix lockIndex, external map[string]s
 	if p.Source.Type == "legacy" {
 		index = p.Source.URL
 	}
-	c := lockNode(g, ix, external, "poetry.lock", p.Name, p.Version, poetrySource(p.Source.Type, p.Source.URL, p.Source.Reference), index)
 	if len(p.Files) > 0 {
 		files = p.Files
 	}
+	var hashes []lockFile
 	for _, f := range files {
-		c.Integrity = append(c.Integrity, f.Hash)
+		hashes = append(hashes, lockFile{hash: f.Hash})
 	}
+	c := lockNode(g, ix, external, "poetry.lock", p.Name, p.Version, poetrySource(p.Source.Type, p.Source.URL, p.Source.Reference), index, hashes)
 	if p.Category == "dev" {
 		c.Scope = model.ScopeDev
 	}

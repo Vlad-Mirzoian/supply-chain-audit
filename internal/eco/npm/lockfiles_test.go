@@ -445,7 +445,9 @@ func TestPNPMKeys(t *testing.T) {
 		{"9.0", "alias", "@s/real@1.0.0", "@s/real@1.0.0", "@s/real", "1.0.0"},
 		{"9.0", "git", "https://host/x/tar.gz/abc", "git@https://host/x/tar.gz/abc", "git", "https://host/x/tar.gz/abc"},
 		{"9.0", "a", "link:../a", "", "", ""},
-		{"6.0", "a", "file:../a", "", "", ""},
+		{"6.0", "a", "file:../a", "file:../a", "file:../a", ""},
+		{"6.0", "a", "file:a", "file:a", "file:a", ""},
+		{"9.0", "a", "file:../a(@s/c@2.0.0)", "a@file:../a(@s/c@2.0.0)", "a", "file:../a"},
 		{nil, "a", "1.0.0", "/a/1.0.0", "a", "1.0.0"},
 	} {
 		v := (&pnpmLock{LockfileVersion: c.version}).keys()
@@ -455,6 +457,47 @@ func TestPNPMKeys(t *testing.T) {
 		}
 		if n, ver := v.parse(k); n != c.pkg || ver != c.ver {
 			t.Errorf("version %v: %q is %q %q, want %q %q", c.version, k, n, ver, c.pkg, c.ver)
+		}
+	}
+}
+
+// npm reads the keys of its files as they are written: with "Version" next to
+// "version" it installs the version of the second one.
+func TestKeysInAnotherCase(t *testing.T) {
+	g, err := project(t, map[string]string{
+		"package.json": `{"name":"app","version":"1.0.0","dependencies":{"lodash":"4.17.15"},"Dependencies":{"other":"1"}}`,
+		"package-lock.json": `{"lockfileVersion":3,"packages":{"":{"name":"app","version":"1.0.0","dependencies":{"lodash":"4.17.15"}},
+"node_modules/lodash":{"version":"4.17.15","Version":"4.17.21"}},"Packages":{}}`,
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Nodes["pkg:npm/lodash@4.17.15"] == nil || len(g.Components()) != 1 || len(g.Incomplete) > 0 {
+		t.Errorf("components %v, incomplete %q", g.Components(), g.Incomplete)
+	}
+	if n := strings.Join(g.Notes, "\n"); !strings.Contains(n, "packages/node_modules/lodash/Version") || !strings.Contains(n, ", Packages") || !strings.Contains(n, "package.json: keys in another case than the format defines were ignored, as the package manager does: Dependencies") {
+		t.Errorf("notes %q", g.Notes)
+	}
+}
+
+// yarn 1 takes quoted keys, a colon before a value and escapes in a quoted
+// text, and refuses a line that is indented in another way.
+func TestYarnV1Syntax(t *testing.T) {
+	es, err := parseYarnV1("# yarn lockfile v1\n\n\"lodash@^4\", \"lodash@>=4, <5\", \"\\u0061@1\":\r\n  \"version\" \"4.17.15\"\n  resolved: \"https://x/#a\"\n  integrity sha512-AQID\n  Version \"4.17.21\"\n" +
+		"  \"dependencies\" :\n    \"@a/b\" \"1 || 2\"\n    c d\n  permissions:\n    x true\n  optionalDependencies:\n    e \"^1\"\n\nb@1:\n  version \"1.0.0\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := es[0]
+	if len(es) != 2 || strings.Join(e.specs, " | ") != "lodash@^4 | lodash@>=4, <5 | a@1" || e.version != "4.17.15" || e.resolved != "https://x/#a" || e.integrity != "sha512-AQID" ||
+		len(e.deps) != 3 || e.deps["@a/b"] != "1 || 2" || e.deps["c"] != "d" || !e.optional["e"] || e.optional["c"] || es[1].specs[0] != "b@1" {
+		t.Errorf("entries %+v %+v", e, es[1])
+	}
+	for _, s := range []string{"a@1:\n   version \"1\"\n", "a@1:\n\tversion \"1\"\n", "a@1:\n  version \"1\" \"2\"\n", "a@1:\n  version \"1\n", "a@1 b@1:\n  version \"1\"\n",
+		"a@1:\n  version \"1\"\n    b \"1\"\n", "a@1:\n  version \"1\"\n  dependencies:\n      b \"1\"\n", "a@1:\n  version\n", "a@1\n  version \"1\"\n", "  version \"1\"\n",
+		"a@1:\n  resolved \"x\"\n", "a@1,:\n  version \"1\"\n", "<<<<<<< HEAD\n"} {
+		if es, err := parseYarnV1(s); err == nil {
+			t.Errorf("%q: %+v, want an error", s, es)
 		}
 	}
 }

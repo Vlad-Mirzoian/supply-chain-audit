@@ -31,9 +31,11 @@ type project struct {
 	net    *netx.Client // of this project, so that its snapshot ID covers its data only
 	loaded time.Duration
 
-	g     *model.Graph
-	ecos  []string
-	files []string // of the repository that all projects together read (root only)
+	g    *model.Graph
+	ecos []string
+	// of all projects together, relative to the repository (root only)
+	files  []string // that were read
+	unread []model.Unread
 
 	indexes map[string]*risk.Index // typosquat indexes, built once for all projects
 }
@@ -201,6 +203,11 @@ func (s *search) keep(root *project) []*project {
 		p.parts = slices.DeleteFunc(p.parts, func(x *projectPart) bool { return p != root && x.covered && s.covered[x.eco+" "+p.path] })
 		for _, x := range p.parts {
 			root.files = append(root.files, x.inputs(p.path)...)
+			if x.err == nil {
+				for _, u := range x.g.Unread {
+					root.unread = append(root.unread, model.Unread{File: path.Join(p.path, u.File), Reason: u.Reason})
+				}
+			}
 		}
 		if p != root && len(p.parts) > 0 && !slices.ContainsFunc(p.parts, func(x *projectPart) bool { return !x.empty() }) {
 			s.ov.Empty = append(s.ov.Empty, p.path)

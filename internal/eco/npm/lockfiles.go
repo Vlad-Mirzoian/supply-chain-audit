@@ -30,7 +30,9 @@ type manifest struct {
 	Workspaces           json.RawMessage   `json:"workspaces"`
 	Resolutions          map[string]string `json:"resolutions"` // yarn
 	members              []*manifest
-	dir                  string // of a workspace member, relative to the project
+	dir                  string   // of a workspace member, relative to the project
+	notes                []string // for the graph
+	unread               []string // members whose dependencies are not known
 }
 
 func readManifest(dir string) (*manifest, error) {
@@ -39,8 +41,12 @@ func readManifest(dir string) (*manifest, error) {
 		return nil, err
 	}
 	var m manifest
-	if err := json.Unmarshal(b, &m); err != nil {
+	odd, err := common.DecodeJSON(b, &m)
+	if err != nil {
 		return nil, fmt.Errorf("package.json: %w", err)
+	}
+	if len(odd) > 0 {
+		m.notes = append(m.notes, common.KeyNote("package.json", odd))
 	}
 	if m.Name == "" {
 		m.Name = common.DirName(dir)
@@ -48,30 +54,7 @@ func readManifest(dir string) (*manifest, error) {
 	if m.Version == "" {
 		m.Version = "0.0.0"
 	}
-	// workspace members (yarn and npm "workspaces" field)
-	var pats []string
-	if json.Unmarshal(m.Workspaces, &pats) != nil {
-		var obj struct {
-			Packages []string `json:"packages"`
-		}
-		if json.Unmarshal(m.Workspaces, &obj) == nil {
-			pats = obj.Packages
-		}
-	}
-	for _, pat := range pats {
-		dirs, _ := filepath.Glob(filepath.Join(dir, pat))
-		for _, d := range dirs {
-			if b, err := os.ReadFile(filepath.Join(d, "package.json")); err == nil {
-				var wm manifest
-				if json.Unmarshal(b, &wm) == nil {
-					if rel, err := filepath.Rel(dir, d); err == nil {
-						wm.dir = filepath.ToSlash(rel)
-					}
-					m.members = append(m.members, &wm)
-				}
-			}
-		}
-	}
+	m.readMembers(dir)
 	return &m, nil
 }
 

@@ -1,17 +1,18 @@
 package npm
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
-// project writes the files of a test project and loads its graph with the
-// lockfile parser that the plugin would choose.
+// project writes the files of a test project and loads its graph.
 func project(t *testing.T, files map[string]string, includeDev bool) (*model.Graph, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -24,18 +25,7 @@ func project(t *testing.T, files map[string]string, includeDev bool) (*model.Gra
 			t.Fatal(err)
 		}
 	}
-	m, err := readManifest(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	switch {
-	case files["package-lock.json"] != "":
-		return parsePackageLock(filepath.Join(dir, "package-lock.json"), m, includeDev)
-	case files["pnpm-lock.yaml"] != "":
-		return parsePnpmLock(filepath.Join(dir, "pnpm-lock.yaml"), m, includeDev)
-	default:
-		return parseYarnLock(filepath.Join(dir, "yarn.lock"), m, includeDev)
-	}
+	return Plugin{}.Load(context.Background(), dir, common.Options{IncludeDev: includeDev})
 }
 
 // Scoped names contain a slash, like the instance paths of a v1 lockfile:

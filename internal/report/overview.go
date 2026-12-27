@@ -234,7 +234,7 @@ var overviewPage = template.Must(template.New("o").Funcs(template.FuncMap{"rule"
 {{with .AllViolations}}<h2>{{$.HeadViolations}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Message</th><th>Projects</th></tr>
 {{range .}}<tr><td>{{rule .}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Message}}</td><td>{{.Projects}}</td></tr>
 {{end}}</table>{{end}}
-{{with .NotCovered}}<h2>{{printf $.HeadUncovered (len .)}}</h2><p>{{$.UncoveredNote}}</p><table><tr><th>Lockfile</th><th>Package manager</th><th>Why</th></tr>
+{{with .NotCovered}}<h2>{{printf $.HeadUncovered (len .)}}</h2><p>{{$.UncoveredNote}}</p><table><tr><th>File</th><th>Package manager</th><th>Why</th></tr>
 {{range .}}<tr><td>{{.File}}</td><td>{{.Tool}}</td><td>{{.Reason}}</td></tr>
 {{end}}</table>{{end}}
 {{with .IgnoredNote}}<p>{{.}}</p>{{end}}

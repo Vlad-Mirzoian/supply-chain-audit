@@ -228,6 +228,7 @@
   }
  ],
  "incomplete": [
+  "yarn.lock: 2 entries that no dependency leads to are not analysed: unused@1.0.0, noversionspec@1.0.0 (writing the lockfile again removes entries that are not used any more)",
   "yarn.lock is out of sync: 3 required dependencies have no lockfile entry: gone@^1.0.0 (required by package.json), gonedev@^1.0.0 (required by package.json), missing@^1.0.0 (required by a@1.2.0)"
  ],
  "inputs": [

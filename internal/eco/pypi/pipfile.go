@@ -3,15 +3,13 @@
 package pypi
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/BurntSushi/toml"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
@@ -21,30 +19,63 @@ type pipfileEntry struct {
 	Version string   `json:"version"`
 	Hashes  []string `json:"hashes"`
 	Extras  []string `json:"extras"`
+	Index   string   `json:"index"` // name of the source, "" for the first one
+	// a package that does not come from an index
+	File string `json:"file"`
+	Path string `json:"path"`
+	Git  string `json:"git"`
+	Hg   string `json:"hg"`
+	SVN  string `json:"svn"`
+	Bzr  string `json:"bzr"`
+}
+
+type pipfileSource struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// index returns the address of the index that an entry is installed from:
+// pipenv takes the first source for an entry that names none.
+func (e pipfileEntry) index(sources []pipfileSource) string {
+	for _, s := range sources {
+		if e.Index == "" || e.Index == s.Name {
+			return s.URL
+		}
+	}
+	return e.Index
 }
 
 // pipfileGraph is the graph of a Pipfile.lock while it is built.
 type pipfileGraph struct {
-	g      *model.Graph
-	ids    map[string]string          // normalised name -> component
-	active map[string]map[string]bool // extras requested for each entry
+	g       *model.Graph
+	sources []pipfileSource
+	ix      lockIndex
+	ids     map[string]string          // normalised name -> component
+	active  map[string]map[string]bool // extras requested for each entry
 }
 
-func loadPipfile(ctx context.Context, dir string, root *model.Component, opt common.Options) (*model.Graph, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "Pipfile.lock"))
+func loadPipfile(ctx context.Context, pr *project, root *model.Component, opt common.Options) (*model.Graph, error) {
+	b, err := os.ReadFile(filepath.Join(pr.dir, "Pipfile.lock"))
 	if err != nil {
 		return nil, err
 	}
 	var lf struct {
+		Meta struct {
+			Sources []pipfileSource `json:"sources"`
+		} `json:"_meta"`
 		Default map[string]pipfileEntry `json:"default"`
 		Develop map[string]pipfileEntry `json:"develop"`
 	}
-	if err := json.Unmarshal(b, &lf); err != nil {
+	odd, err := common.DecodeJSON(b, &lf)
+	if err != nil {
 		return nil, fmt.Errorf("Pipfile.lock: %w", err)
 	}
 	g := model.NewGraph(root)
 	g.Inputs = []string{"Pipfile.lock"}
-	p := &pipfileGraph{g: g, ids: map[string]string{}, active: map[string]map[string]bool{}}
+	if len(odd) > 0 {
+		g.Notes = append(g.Notes, common.KeyNote("Pipfile.lock", odd))
+	}
+	p := &pipfileGraph{g: g, sources: lf.Meta.Sources, ix: lockIndex{}, ids: map[string]string{}, active: map[string]map[string]bool{}}
 	p.addSection("default", lf.Default, "")
 	if opt.IncludeDev {
 		p.addSection("develop", lf.Develop, model.ScopeDev)
@@ -52,27 +83,22 @@ func loadPipfile(ctx context.Context, dir string, root *model.Component, opt com
 	if opt.Net != nil {
 		p.addEdges(ctx, newSource(opt.Net))
 	}
-	direct, dev := pipfileDirect(dir)
-	checkPipfile(g, dir, direct, dev, lf.Default, lf.Develop, opt.IncludeDev)
-	if len(direct) == 0 && len(dev) == 0 {
-		// no Pipfile: the entries that nothing depends on are direct, those of
-		// the develop section development dependencies
-		required := requiredByOthers(g)
-		for n, id := range p.ids {
-			switch {
-			case required[id]:
-			case g.Nodes[id].Scope == model.ScopeDev:
-				dev[n] = true
-			default:
-				direct[n] = true
-			}
+	direct, dev := pipfileDirect(pr.dir)
+	checkPipfile(g, pr, direct, dev, lf.Default, lf.Develop, opt.IncludeDev)
+	// pipenv installs every entry. Without a Pipfile, and for entries that it
+	// does not lead to, those that nothing depends on are direct
+	required := requiredByOthers(g)
+	left := leftOver(g, p.ix, nil, direct, dev)
+	for n, id := range p.ids {
+		switch {
+		case required[id] || !slices.Contains(left, id):
+		case g.Nodes[id].Scope == model.ScopeDev:
+			dev[n] = true
+		default:
+			direct[n] = true
 		}
 	}
-	ix := lockIndex{}
-	for n, id := range p.ids {
-		ix.add(n, g.Nodes[id].Version, id, "")
-	}
-	linkDirect(g, ix, direct, dev, nil, opt.IncludeDev)
+	linkDirect(g, p.ix, direct, dev, nil, opt.IncludeDev, nil)
 	return g, nil
 }
 
@@ -85,18 +111,24 @@ func (p *pipfileGraph) addSection(section string, entries map[string]pipfileEntr
 		if _, ok := p.ids[Normalise(n)]; ok && scope == model.ScopeDev {
 			continue
 		}
-		if e.Version == "" {
-			// entries without a version come from git, a path or a URL (pipenv
-			// installs every entry of the section)
-			p.g.Incomplete = append(p.g.Incomplete, fmt.Sprintf("Pipfile.lock: %s (%s) has no index version and was not analysed", n, section))
+		if from := cmp.Or(e.File, e.Path, e.Git, e.Hg, e.SVN, e.Bzr); e.Version == "" || from != "" {
+			// pipenv installs every entry of the section
+			why := "has no index version"
+			if from != "" {
+				why = "is not from a package index (" + withoutUser(from) + ")"
+			}
+			p.g.Incomplete = append(p.g.Incomplete, fmt.Sprintf("Pipfile.lock: %s (%s) %s and was not analysed", n, section, why))
 			continue
 		}
-		c := comp(n, strings.TrimPrefix(e.Version, "=="))
-		c.Integrity, c.Source = e.Hashes, "Pipfile.lock"
+		var hashes []lockFile
+		for _, h := range e.Hashes {
+			hashes = append(hashes, lockFile{hash: h})
+		}
+		c := lockNode(p.g, p.ix, nil, "Pipfile.lock", n, strings.TrimPrefix(e.Version, "=="), "", e.index(p.sources), hashes)
 		if scope != "" {
 			c.Scope = scope
 		}
-		p.ids[Normalise(n)] = p.g.AddNode(c).PURL
+		p.ids[Normalise(n)] = c.PURL
 	}
 }
 
@@ -151,7 +183,7 @@ func (p *pipfileGraph) addEdges(ctx context.Context, src *source) {
 
 // checkPipfile compares the Pipfile with the lockfile: its packages must be
 // locked in the default section, its development packages in either section.
-func checkPipfile(g *model.Graph, dir string, direct, dev map[string]bool, def, develop map[string]pipfileEntry, includeDev bool) {
+func checkPipfile(g *model.Graph, pr *project, direct, dev map[string]bool, def, develop map[string]pipfileEntry, includeDev bool) {
 	locked := map[string]bool{}
 	add := func(entries map[string]pipfileEntry) {
 		for n := range entries {
@@ -160,12 +192,12 @@ func checkPipfile(g *model.Graph, dir string, direct, dev map[string]bool, def, 
 	}
 	isLocked := func(n string) bool { return locked[n] }
 	add(def)
-	reportUnlocked(g, "Pipfile.lock", "Pipfile", declaredNames(dir, direct, nil, nil, false), isLocked)
+	reportUnlocked(g, "Pipfile.lock", "Pipfile", pr.declaredNames(direct, nil, nil, false), isLocked)
 	if !includeDev {
 		return
 	}
 	add(develop)
-	devOnly := slices.DeleteFunc(declaredNames(dir, nil, dev, nil, true), func(n string) bool { return direct[n] })
+	devOnly := slices.DeleteFunc(pr.declaredNames(nil, dev, nil, true), func(n string) bool { return direct[n] })
 	reportUnlocked(g, "Pipfile.lock", "Pipfile [dev-packages]", devOnly, isLocked)
 }
 
@@ -175,7 +207,7 @@ func pipfileDirect(dir string) (map[string]bool, map[string]bool) {
 		Packages    map[string]any `toml:"packages"`
 		DevPackages map[string]any `toml:"dev-packages"`
 	}
-	if _, err := toml.DecodeFile(filepath.Join(dir, "Pipfile"), &pf); err == nil {
+	if _, err := common.DecodeTOML(filepath.Join(dir, "Pipfile"), &pf); err == nil {
 		for n := range pf.Packages {
 			direct[Normalise(n)] = true
 		}
