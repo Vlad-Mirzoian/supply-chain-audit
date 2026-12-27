@@ -64,6 +64,7 @@ func TestPythonLockfileHashes(t *testing.T) {
 		"uv, hash":         {uv(simple, files, bad), "SSCA-HASH-MISMATCH"},
 		"uv, index":        {uv(evil, files, good), "SSCA-LOCKFILE-SOURCE"},
 		"uv, file address": {uv(simple, "https://evil.example/", good), "SSCA-LOCKFILE-SOURCE"},
+		"uv, both":         {uv(simple, "https://evil.example/", bad), "SSCA-HASH-MISMATCH SSCA-LOCKFILE-SOURCE"},
 		"poetry":           {poetry("", good), ""},
 		"poetry, hash":     {poetry("", bad), "SSCA-HASH-MISMATCH"},
 		"poetry, index":    {poetry("[package.source]\ntype = \"legacy\"\nurl = \""+evil+"\"\nreference = \"x\"\n", good), "SSCA-LOCKFILE-SOURCE"},
@@ -89,12 +90,13 @@ func TestPythonLockfileHashes(t *testing.T) {
 			}
 			want, code := []string(nil), 0
 			if c.id != "" {
-				want, code = []string{c.id}, 1
+				want, code = strings.Fields(c.id), 1
 			}
+			slices.Sort(ids)
 			if !slices.Equal(ids, want) || r.Decision.ExitCode != code || len(r.Incomplete) > 0 {
 				t.Errorf("findings %q, exit code %d, incomplete %q", ids, r.Decision.ExitCode, r.Incomplete)
 			}
-			if code == 1 && (len(r.Decision.Violations) != 1 || r.Decision.Violations[0].Rule != "integrity-failure") {
+			if code == 1 && (len(r.Decision.Violations) != len(want) || r.Decision.Violations[0].Rule != "integrity-failure") {
 				t.Errorf("violations %+v", r.Decision.Violations)
 			}
 		})

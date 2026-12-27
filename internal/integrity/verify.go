@@ -629,26 +629,28 @@ func sriDigest(c *model.Component) ([]byte, string) {
 // pypiCheck compares lockfile hashes with the hashes published by PyPI and
 // verifies PEP 740 attestations for the matching file.
 func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.Finding, *Result, HashResult) {
-	switch from, accepted := v.pypiSource(c); {
-	case !accepted:
-		return []*model.Finding{{
+	var foreign []*model.Finding
+	if from, accepted := v.pypiSource(c); !accepted {
+		foreign = append(foreign, &model.Finding{
 			ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
 			Severity: model.SevHigh, Module: "M3",
 			Title:  "Lockfile installs the package from outside PyPI",
 			Detail: fmt.Sprintf("%s is downloaded from %s, not from PyPI; add the index to the policy (registries) or an exception if this source is intended", c.FullName(), from),
-		}}, nil, HashResult{Status: HashOtherSource}
-	case from != "": // recorded as a graph note
-		return nil, nil, HashResult{Status: HashOtherSource}
+		})
+	}
+	if !pypi.IsPyPIIndex(c.Resolved) { // recorded as a graph note
+		return foreign, nil, HashResult{Status: HashOtherSource}
 	}
 	cl := &pypi.Client{Net: v.Net}
 	sp, err := cl.Simple(ctx, c.Name)
 	if errors.Is(err, netx.ErrNotFound) {
-		return nil, nil, HashResult{Status: HashNotFound}
+		return foreign, nil, HashResult{Status: HashNotFound}
 	}
 	if err != nil {
-		return nil, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
+		return foreign, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
 	}
 	out, h, file := pypiHashes(c, sp)
+	out = append(foreign, out...)
 	if !v.Provenance {
 		return out, nil, h
 	}

@@ -314,7 +314,7 @@ func TestPyPILockfileSource(t *testing.T) {
 			}
 		}
 		want := HashOtherSource
-		if c.from == "" {
+		if pypi.IsPyPIIndex(c.index) {
 			want = HashUnavailable // PyPI is asked, and the client is offline
 		}
 		if id != c.id || len(fs) > 1 || h.Status != want {
