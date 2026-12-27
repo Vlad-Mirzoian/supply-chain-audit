@@ -1,6 +1,7 @@
 package integrity
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"crypto/sha512"
@@ -407,6 +408,14 @@ func TestPythonPackageSources(t *testing.T) {
 	for _, f := range v.Repositories("pkg:pypi/app@1", repos) {
 		if f.ID != "SSCA-REPOSITORY-SOURCE" || f.Kind != model.KindIntegrity || f.Component != "pkg:pypi/app@1" {
 			t.Errorf("finding %+v: want an integrity finding of the project", f)
+		}
+		// the text says what the source does to the packages of PyPI
+		does := map[string]string{"index-url": "replaces PyPI with ", "explicit": "takes some packages from "}[strings.TrimPrefix(f.Evidence["option"].(string), "--")]
+		if does = cmp.Or(does, "adds the package source "); f.Severity == model.SevCritical {
+			does = "names the package source "
+		}
+		if u := f.Evidence["url"].(string); f.Title == "" || !strings.Contains(f.Detail, does+u) {
+			t.Errorf("%s: %q, want %q", f.Title, f.Detail, does+u)
 		}
 		got = append(got, f.Severity+" "+f.Evidence["option"].(string)+" "+f.Evidence["url"].(string))
 	}
