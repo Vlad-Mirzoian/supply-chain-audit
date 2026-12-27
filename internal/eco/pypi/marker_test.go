@@ -10,7 +10,7 @@ func TestEvalMarker(t *testing.T) {
 		extras []string
 		want   bool
 	}{
-		{"", nil, true}, {`sys_platform == "win32"`, nil, false}, {`sys_platform == 'linux' and os_name != 'nt'`, nil, true},
+		{"", nil, true}, {`sys_platform == "win32"`, nil, false}, {`"win32" == sys_platform`, nil, false}, {`sys_platform == 'linux' and os_name != 'nt'`, nil, true},
 		{`python_version < "3.9"`, nil, false}, {`"3.9" <= python_version`, nil, true}, {`python_full_version >= '3.12.4'`, nil, false},
 		{`python_version == "3.*"`, nil, true}, {`python_version != "3.*"`, nil, false}, {`python_version ~= "3.9"`, nil, true}, {`python_version ~= "3.9.1"`, nil, false},
 		{`python_version in "2.7 3.12"`, nil, true}, {`python_version not  in "2.7 3.12"`, nil, false},

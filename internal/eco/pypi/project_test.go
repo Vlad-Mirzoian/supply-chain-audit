@@ -299,7 +299,7 @@ d = { index = "u5" }
 func TestDeclaredForSetuptools(t *testing.T) {
 	fakeIndex(t, map[string]map[string][]string{"a": {"1": nil}, "b": {"1": nil}, "c": {"1": nil}})
 	const dynamic = "[build-system]\nbuild-backend = \"setuptools.build_meta\"\n[project]\nname = \"app\"\ndynamic = [\"version\", \"dependencies\"]\n"
-	const cfg = "[metadata]\ninstall_requires = b\n[options]\npackages = find:\ninstall_requires =\n    # why a\n    a>=1\n    c; python_version < \"3\"\n\n    b @ https://x.example/b.whl\npython_requires = >=3\n"
+	const cfg = "[metadata]\ninstall_requires = b\n[options]\npackages = find:\ninstall_requires =\n    # why a\n    a>=1  # and why 1\n    c; python_version < \"3\"\n\n    b @ https://x.example/b.whl\npython_requires = >=3\n"
 	for _, c := range []struct {
 		name            string
 		files           map[string]string
@@ -322,6 +322,7 @@ func TestDeclaredForSetuptools(t *testing.T) {
 		{"no [project], another backend", map[string]string{"pyproject.toml": "[build-system]\nbuild-backend = \"flit_core.buildapi\"\n"}, "", "pyproject.toml", "declared for flit_core.buildapi", false},
 		{"tool settings only", map[string]string{"pyproject.toml": "[tool.black]\nline-length = 100\n", "setup.py": "# setup(install_requires=['a'])\nsetup(install_requires=[])\n"}, "", "pyproject.toml", "", false},
 		{"setup.cfg only", map[string]string{"setup.cfg": "[options]\ninstall_requires = file: x.txt, y.txt\n", "x.txt": "a\n", "y.txt": "b\n"}, "a@1/1 b@1/1", "setup.cfg x.txt y.txt", "", false},
+		{"setup.py that declares nothing", map[string]string{"pyproject.toml": "[tool.black]\n", "setup.py": "setup(name='a**b', x={**y}, z=f(**y))\nz = 'open\nsetup(\"it's # one\")\n"}, "", "pyproject.toml", "", false},
 		{"setup.py only", map[string]string{"setup.py": "args = {'install_requires': ['a']}\n"}, "", "setup.py", "setup.py: the project", false},
 		{"setup.py with arguments from elsewhere", map[string]string{"setup.py": "setup(**load())\n"}, "", "setup.py", "setup.py: the project", false},
 		{"setup.py with arguments after others", map[string]string{"setup.py": "setup(\n  name='app', packages=find(**{'x': 1}),\n  **load())\n"}, "", "setup.py", "setup.py: the project", false},
@@ -363,6 +364,7 @@ func TestUnreadDependencyFiles(t *testing.T) {
 		{"production next to base", map[string]string{"requirements/base.txt": "a==1\n", "requirements/production.txt": "-r base.txt\nb==1\n"}, false, "requirements/production.txt: 1 of the 2: b==1"},
 		{"an export of the lockfile", map[string]string{"poetry.lock": lock, "pyproject.toml": own, "requirements.txt": "a==1 --hash=sha256:00\nb==1\nc==1; sys_platform == \"win32\"\napp\n-e .\n"}, true, ""},
 		{"another version", map[string]string{"poetry.lock": lock, "pyproject.toml": own, "requirements.txt": "a==2\nb\ngit+https://x.example/c\n"}, true, "requirements.txt: 2 of the 3: a==2, git+https://x.example/c"},
+		{"a file that a later one includes", map[string]string{"requirements.txt": "a==1\n", "requirements/x.txt": "c\n", "requirements/y.txt": "-r x.txt\n"}, false, "requirements/y.txt: 1 of the 1: c"},
 		{"files that include each other", map[string]string{"requirements.txt": "a==1\n", "requirements/x.txt": "-r y.txt\nb\n", "requirements/y.txt": "-r x.txt\nc\n"}, false, "requirements/x.txt: 2 of the 2: c, b"},
 		{"a constraints file that is installed as well", map[string]string{"requirements.txt": "a==1\n", "requirements/x.txt": "-c y.txt\na\n", "requirements/y.txt": "c==1\n"}, false, "requirements/y.txt: 1 of the 1: c==1"},
 		{"a constraints file that includes requirements", map[string]string{"requirements.txt": "a==1\n", "requirements/x.txt": "-c z-constraints.txt\n", "requirements/z-constraints.txt": "-r y.txt\n", "requirements/y.txt": "c==1\n"}, false, "requirements/x.txt: 1 of the 1: c==1"},

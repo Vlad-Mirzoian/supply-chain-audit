@@ -100,6 +100,10 @@ func TestUnreadableMember(t *testing.T) {
 			t.Errorf("%s: %d components, incomplete %q", c.name, len(g.Components()), g.Incomplete)
 		}
 	}
+	g, err := project(t, map[string]string{"package.json": `{"name":"app","workspaces":["m"]}`, "m/package.json": `{"name":"m","dependencies":{"a":"^1"},"DevDependencies":{"c":"1"}}`, "yarn.lock": yarnA}, true)
+	if err != nil || len(g.Notes) != 1 || !strings.Contains(g.Notes[0], "DevDependencies") {
+		t.Errorf("a key of a member in another case: %v, notes %q", err, g.Notes)
+	}
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "repo", ".git"), 0o755); err != nil {
 		t.Fatal(err)
@@ -158,6 +162,9 @@ func TestLeftOverEntries(t *testing.T) {
 		for _, n := range g.Components() {
 			got = append(got, n.Name+"@"+n.Version)
 		}
+		if c.name == "yarn 4, more" && slices.Contains(g.BroughtInBy("pkg:npm/y@1.0.0"), "pkg:npm/y@1.0.0") {
+			t.Errorf("%s: y is needed by x, not by the project", c.name)
+		}
 		slices.Sort(got)
 		inc, notes := strings.Join(g.Incomplete, "\n"), strings.Join(g.Notes, "\n")
 		if strings.Join(got, " ") != c.want || !strings.Contains(inc, c.reason) || (inc == "") != (c.reason == "") || !strings.Contains(notes, c.note) || (notes == "") != (c.note == "") {
@@ -180,6 +187,8 @@ func TestLocalFolders(t *testing.T) {
 			"\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n", "a@1.0.0 runtime"},
 		{"pnpm 9, folder", "file:loc", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      loc: {specifier: 'file:loc', version: 'file:loc(p@1.0.0)'}\n    devDependencies:\n      a: {specifier: ^1, version: 1.0.0}\n" +
 			"packages:\n  loc@file:loc: {resolution: {directory: loc, type: directory}}\n  a@1.0.0: {resolution: {integrity: x}}\nsnapshots:\n  loc@file:loc(p@1.0.0):\n    dependencies: {a: 1.0.0}\n  a@1.0.0:\n    dependencies: {loc: 'file:loc(p@1.0.0)'}\n", "a@1.0.0 runtime"},
+		{"pnpm 9, folders that need each other", "file:loc", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      loc: {specifier: 'file:loc', version: 'file:loc'}\n    devDependencies:\n      a: {specifier: ^1, version: 1.0.0}\n" +
+			"packages:\n  loc@file:loc: {resolution: {directory: loc, type: directory}}\n  two@file:two: {resolution: {directory: two, type: directory}}\n  a@1.0.0: {resolution: {integrity: x}}\nsnapshots:\n  loc@file:loc:\n    dependencies: {two: 'file:two'}\n  two@file:two:\n    dependencies: {loc: 'file:loc', a: 1.0.0}\n    optionalDependencies: {gone: 1.0.0}\n  a@1.0.0: {}\n", "a@1.0.0 runtime"},
 		{"pnpm 6, folder", "file:loc", "pnpm-lock.yaml", "lockfileVersion: '6.0'\ndependencies:\n  loc: {specifier: 'file:loc', version: 'file:loc'}\ndevDependencies:\n  a: {specifier: ^1, version: 1.0.0}\n" +
 			"packages:\n  file:loc:\n    resolution: {directory: loc, type: directory}\n    name: loc\n    dependencies: {a: 1.0.0}\n  /a@1.0.0: {resolution: {integrity: x}}\n", "a@1.0.0 runtime"},
 		{"pnpm 9, archive", "file:loc.tgz", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      loc: {specifier: 'file:loc.tgz', version: 'file:loc.tgz'}\n    devDependencies:\n      a: {specifier: ^1, version: 1.0.0}\n" +

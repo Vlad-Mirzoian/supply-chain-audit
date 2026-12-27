@@ -475,7 +475,7 @@ func TestKeysInAnotherCase(t *testing.T) {
 	if g.Nodes["pkg:npm/lodash@4.17.15"] == nil || len(g.Components()) != 1 || len(g.Incomplete) > 0 {
 		t.Errorf("components %v, incomplete %q", g.Components(), g.Incomplete)
 	}
-	if n := strings.Join(g.Notes, "\n"); !strings.Contains(n, "packages/node_modules/lodash/Version") || !strings.Contains(n, ", Packages") {
+	if n := strings.Join(g.Notes, "\n"); !strings.Contains(n, "packages/node_modules/lodash/Version") || !strings.Contains(n, ", Packages") || !strings.Contains(n, "package.json: keys in another case than the format defines were ignored, as the package manager does: Dependencies") {
 		t.Errorf("notes %q", g.Notes)
 	}
 }
