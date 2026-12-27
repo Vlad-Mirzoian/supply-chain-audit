@@ -338,6 +338,11 @@ func with(m map[string]string, k, v string) map[string]string {
 	return out
 }
 
+// usualVariables are variables of the environment that many computers and CI
+// systems set. Another one in the POM of a dependency (HUDI_QUIETER_LOGGING) is a
+// switch for the developers of that dependency, and counts as not set.
+var usualVariables = regexp.MustCompile(`(?i)^env\.(CI|HOME|PATH|USER(NAME|PROFILE)?|LOGNAME|SHELL|LANG|TERM|TMPDIR|TEMP|TMP|PWD|HOSTNAME|DISPLAY|JAVA_.*|JDK_.*|M2.*|MAVEN_.*|MVN_.*|CI_.*|GITHUB_.*|GITLAB_.*|RUNNER_.*|JENKINS_.*|BUILD_.*|JOB_.*|TRAVIS.*|CIRCLE.*|APPVEYOR.*|TF_BUILD|TEAMCITY_.*|BITBUCKET_.*|BUILDKITE.*|CODEBUILD_.*)$`)
+
 // lookup returns a property of the build: whether it has a value and, unless
 // that depends on the computer (known), the value.
 func (env *environment) lookup(name string) (v string, set answer, known bool) {
@@ -347,7 +352,7 @@ func (env *environment) lookup(name string) (v string, set answer, known bool) {
 		}
 	}
 	switch {
-	case strings.HasPrefix(name, "env."):
+	case strings.HasPrefix(name, "env.") && (env.project || usualVariables.MatchString(name)):
 		return "", unknown, false
 	case setProps.MatchString(name):
 		return "", yes, false
