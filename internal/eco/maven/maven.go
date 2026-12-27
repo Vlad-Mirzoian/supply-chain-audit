@@ -312,6 +312,9 @@ func (p *loader) resolveModule(ctx context.Context, m *module, opt common.Option
 	if n := src.undefinedNote(); n != "" {
 		g.Notes = append(g.Notes, fmt.Sprintf("module %s: %s", m.pom.ArtifactID, n))
 	}
+	if n := src.unsetNote(g); n != "" && !slices.Contains(p.merged.Notes, n) {
+		p.merged.Notes = append(p.merged.Notes, n)
+	}
 	for _, x := range src.incomplete(g) {
 		if !slices.Contains(p.merged.Incomplete, x) { // the same dependency in several modules
 			p.merged.Incomplete = append(p.merged.Incomplete, x)
@@ -536,6 +539,7 @@ type source struct {
 	// defines are then missing from the graph. Maven leaves out all
 	// dependencies of such an artifact with a warning.
 	problems map[string][]string
+	unset    map[string][]choice // by component: profiles decided by variables that count as not set
 }
 
 func (s *source) noteProblems(gav string, ps []string) {
@@ -563,6 +567,35 @@ func (s *source) incomplete(g *model.Graph) []string {
 		}
 	}
 	return out
+}
+
+func (s *source) noteUnset(gav string, cs []choice) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unset == nil {
+		s.unset = map[string][]choice{}
+	}
+	s.unset[gav] = cs
+}
+
+// unsetNote names the profiles in the POMs of the components of g that need an
+// unusual variable of the environment.
+func (s *source) unsetNote(g *model.Graph) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []string
+	for _, c := range g.Components() {
+		for _, x := range s.unset[c.Namespace+":"+c.Name+":"+c.Version] {
+			if t := x.unsetText(); !slices.Contains(list, t) {
+				list = append(list, t)
+			}
+		}
+	}
+	if len(list) == 0 {
+		return ""
+	}
+	sort.Strings(list)
+	return "profiles in POMs of dependencies change the dependencies and are decided as if these variables of the environment were not set: " + common.List(list)
 }
 
 func (s *source) noteUndefined(owner string, d pomDep) {
@@ -615,6 +648,9 @@ func (s *source) Deps(ctx context.Context, name, version string, _ []string) ([]
 	problems := slices.Clone(e.Problems)
 	for _, c := range e.open {
 		problems = append(problems, c.undecidedText())
+	}
+	if len(e.unset) > 0 {
+		s.noteUnset(name+":"+version, e.unset)
 	}
 	if len(problems) > 0 {
 		s.noteProblems(name+":"+version, problems)

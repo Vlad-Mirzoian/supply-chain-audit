@@ -307,6 +307,7 @@ type environment struct {
 	system map[string]string // properties that the POMs override
 	dir    string            // folder of the module, "" for a POM of a repository
 	root   string
+	unset  []string // variables of the last condition that count as not set
 }
 
 // environment returns that of the model of p. -P and the folder count for the
@@ -340,7 +341,8 @@ func with(m map[string]string, k, v string) map[string]string {
 
 // usualVariables are variables of the environment that many computers and CI
 // systems set. Another one in the POM of a dependency (HUDI_QUIETER_LOGGING) is a
-// switch for the developers of that dependency, and counts as not set.
+// switch for the developers of that dependency, and counts as not set; a note
+// names the profile.
 var usualVariables = regexp.MustCompile(`(?i)^env\.(CI|HOME|PATH|USER(NAME|PROFILE)?|LOGNAME|SHELL|LANG|TERM|TMPDIR|TEMP|TMP|PWD|HOSTNAME|DISPLAY|JAVA_.*|JDK_.*|M2.*|MAVEN_.*|MVN_.*|CI_.*|GITHUB_.*|GITLAB_.*|RUNNER_.*|JENKINS_.*|BUILD_.*|JOB_.*|TRAVIS.*|CIRCLE.*|APPVEYOR.*|TF_BUILD|TEAMCITY_.*|BITBUCKET_.*|BUILDKITE.*|CODEBUILD_.*)$`)
 
 // lookup returns a property of the build: whether it has a value and, unless
@@ -354,6 +356,8 @@ func (env *environment) lookup(name string) (v string, set answer, known bool) {
 	switch {
 	case strings.HasPrefix(name, "env.") && (env.project || usualVariables.MatchString(name)):
 		return "", unknown, false
+	case strings.HasPrefix(name, "env."):
+		env.unset = append(env.unset, name)
 	case setProps.MatchString(name):
 		return "", yes, false
 	}
@@ -398,6 +402,7 @@ const (
 	undecided choiceKind = iota // the condition depends on the computer
 	assumed                     // decided by the Java version or operating system
 	inactive                    // needs an option (-P or -D)
+	unset                       // of a dependency, needs an unusual variable of the environment
 )
 
 // choose returns the profiles of p that the build uses. As in Maven, all
@@ -411,6 +416,7 @@ func (env *environment) choose(p *POM) (active []profile, choices []choice) {
 		if slices.Contains(env.off, id) {
 			continue
 		}
+		env.unset = nil
 		is, why := env.holds(&pr.Activation, p.Properties)
 		if slices.Contains(env.on, id) {
 			is = yes
@@ -426,11 +432,18 @@ func (env *environment) choose(p *POM) (active []profile, choices []choice) {
 		case is == unknown:
 			c.kind = undecided
 		}
-		if is != unknown && (pr.Activation.JDK != nil || pr.Activation.OS != nil) && !slices.Contains(env.on, id) {
+		if is != unknown && len(env.unset) > 0 {
+			c.kind, c.why = unset, strings.Join(env.unset, ", ")
+		} else if is != unknown && (pr.Activation.JDK != nil || pr.Activation.OS != nil) && !slices.Contains(env.on, id) {
 			c.kind = assumed
 		}
 		if c.kind != inactive || !c.active {
 			choices = append(choices, c)
+		}
+	}
+	for i := range choices {
+		if choices[i].kind == undecided && !others || choices[i].kind == unset && choices[i].active { // it switches off those
+			choices[i].brings = append(choices[i].brings, byDefault...)
 		}
 	}
 	if others {
@@ -438,11 +451,6 @@ func (env *environment) choose(p *POM) (active []profile, choices []choice) {
 			choices = append(choices, choice{id: strings.TrimSpace(pr.ID), kind: inactive, brings: []profile{pr}})
 		}
 		return active, choices
-	}
-	for i := range choices {
-		if choices[i].kind == undecided { // it would switch off those
-			choices[i].brings = append(choices[i].brings, byDefault...)
-		}
 	}
 	return byDefault, choices
 }
@@ -675,6 +683,9 @@ func (e *Effective) usedProperties() map[string]bool {
 }
 
 func (c choice) String() string { return fmt.Sprintf("%q of %s", c.id, c.pom) }
+
+// unsetText names the variables that decided about the profile.
+func (c choice) unsetText() string { return fmt.Sprintf("%s (%s)", c, c.why) }
 
 // undecidedText says that the dependencies depend on the computer.
 func (c choice) undecidedText() string {

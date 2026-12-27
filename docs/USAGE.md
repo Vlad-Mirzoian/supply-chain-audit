@@ -338,8 +338,10 @@ Linux x86-64 with Java 25: `property`, `jdk`, `os`, `file` and
   environment, makes the analysis incomplete if the profile changes
   dependencies, modules or repositories. So does an option in
   `.mvn/maven.config` that ssca does not know, or another settings file (`-s`)
-  that can change what is installed. In the POM of a dependency only variables
-  that computers and CI systems usually set count as open; others count as not set.
+  that can change what is installed.
+- In the POM of a dependency only the variables that computers and CI systems
+  usually set (`env.CI`, `env.JAVA_HOME`) cannot be decided. Others count as not
+  set, and a note names the profiles that depend on them.
 - `settings.xml` of the user and options on the command line of the real build
   are not part of the project, and ssca does not see them.
 

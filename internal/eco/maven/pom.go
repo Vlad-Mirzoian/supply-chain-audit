@@ -167,6 +167,7 @@ type Effective struct {
 	project                      bool     // of the project itself, not of a dependency
 	choices                      []choice // the profiles of the POM and its parents that the report has to name
 	open, assumed, inactive      []choice // those that change the dependencies, by kind
+	unset                        []choice
 	releases                     []string // of each of RepoDecls: "false" if it has none
 	buildVersions                []string // of the plugins with their dependencies and of the extensions
 	snapshots                    bool     // a parent POM or BOM of a repository, a plugin or an extension has a SNAPSHOT version
@@ -662,6 +663,7 @@ func interpKeys(ds []pomDep, p map[string]string) []pomDep {
 
 func (r *Repo) finalize(ctx context.Context, e *Effective) *Effective {
 	e.open, e.assumed, e.inactive = e.choicesOf(undecided), e.choicesOf(assumed), e.choicesOf(inactive)
+	e.unset = e.choicesOf(unset)
 	// the project's own coordinates may be properties ("CI-friendly"
 	// versions: <version>${revision}</version>)
 	e.GroupID = interpolate(e.GroupID, e.Props)
@@ -709,6 +711,7 @@ func (r *Repo) withBOMs(ctx context.Context, e *Effective) []pomDep {
 			e.Problems = append(e.Problems, "BOM "+m.GroupID+":"+m.ArtifactID+": "+p)
 		}
 		e.open = append(e.open, be.open...)
+		e.unset = append(e.unset, be.unset...)
 		e.missing = append(e.missing, be.missing...)
 		imported = append(imported, be.Managed...)
 	}
