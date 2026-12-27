@@ -205,11 +205,57 @@ multi = [{version = "1", python = "<3.9"}, {version = "2", python = ">=3.9"}]
 	for _, l := range lines {
 		got = append(got, l.Name+l.Spec)
 	}
-	if g := strings.Join(got, " "); g != "requests>=2 flask>=3.0,<4 pinned==1.2.3" {
+	if g := strings.Join(got, " "); g != "requests>=2 flask>=3.0,<4 multi==2 pinned==1.2.3" {
 		t.Errorf("requirements %s", g)
 	}
-	if len(skipped) != 4 {
-		t.Errorf("skipped %q, want mylib, bad, local and multi", skipped)
+	if len(skipped) != 3 {
+		t.Errorf("skipped %q, want mylib, bad and local", skipped)
+	}
+}
+
+// A dependency of Poetry can be a table with conditions, or several of them.
+// What does not hold on Linux with the assumed Python version is not installed;
+// an unknown condition counts as met.
+func TestPoetryTables(t *testing.T) {
+	for text, want := range map[string]string{
+		`"^1.2"`:                                                                "a>=1.2,<2",
+		`"1.2.*"`:                                                               "a==1.2.*",
+		`{version = "1", extras = ["X_y"]}`:                                     "a[x-y]==1",
+		`{version = "1", optional = true}`:                                      "a==1?",
+		`{version = "1", python = "^3.9"}`:                                      "a==1",
+		`{version = "1", python = "<3.12"}`:                                     "",
+		`{version = "1", python = "<3.8 || >=3.11"}`:                            "a==1",
+		`{version = "1", python = "3.12.*"}`:                                    "a==1",
+		`{version = "1", python = "odd"}`:                                       "a==1",
+		`{version = "1", platform = "win32"}`:                                   "",
+		`{version = "1", platform = "linux"}`:                                   "a==1",
+		`{version = "1", platform = "!=linux"}`:                                 "a==1",
+		`{version = "1", markers = "sys_platform == 'win32'"}`:                  "",
+		`[{version = "1", python = "<3.9"}, {version = "2", python = ">=3.9"}]`: "a==2",
+		`[{version = "1", platform = "linux"}, {git = "https://x.example/a"}]`:  "skipped",
+		`{git = "https://x.example/a"}`:                                         "skipped",
+		`[]`:                                                                    "skipped",
+		`7`:                                                                     "skipped",
+	} {
+		pr := openProject("", writeProject(t, map[string]string{"pyproject.toml": "[tool.poetry.dependencies]\na = " + text + "\n"}))
+		lines, skipped := pr.py.deps()
+		var got []string
+		for _, l := range lines {
+			s := l.Name
+			if len(l.Extras) > 0 {
+				s += "[" + strings.Join(l.Extras, ",") + "]"
+			}
+			if s += l.Spec; l.optional {
+				s += "?"
+			}
+			got = append(got, s)
+		}
+		if len(skipped) > 0 {
+			got = append(got, "skipped")
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("%s: %q, want %q", text, g, want)
+		}
 	}
 }
 

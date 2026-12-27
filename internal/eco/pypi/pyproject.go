@@ -243,25 +243,74 @@ func (pp *pyproject) deps() ([]reqLine, []string) {
 		if strings.EqualFold(n, "python") {
 			continue
 		}
-		spec, ok := "", false
-		switch v := pp.Tool.Poetry.Dependencies[n].(type) {
-		case string:
-			spec, ok = poetrySpec(v), true
-		case map[string]any:
-			// {version = "^1.2", extras = [...]}; git, path and url
-			// dependencies have no registry version
-			if ver, isStr := v["version"].(string); isStr {
-				spec, ok = poetrySpec(ver), true
-			}
-		}
-		// a list of constraints selected by markers is not analysed either
-		if !ok || !validSpec(spec) {
+		lines, ok := poetryLines(n, pp.Tool.Poetry.Dependencies[n])
+		if !ok {
 			skipped = append(skipped, n+" (tool.poetry.dependencies)")
 			continue
 		}
-		out = append(out, reqLine{Requirement: Requirement{Name: Normalise(n), Spec: spec}})
+		out = append(out, lines...)
 	}
 	return out, skipped
+}
+
+// poetryLines returns a dependency of [tool.poetry.dependencies] as far as it
+// holds in the environment of the analysis. It is a constraint, a table or, for
+// several environments, a list of tables. It returns false for a dependency
+// without a version of an index (git, path, url).
+func poetryLines(name string, v any) ([]reqLine, bool) {
+	var tables []map[string]any
+	switch v := v.(type) {
+	case string:
+		tables = append(tables, map[string]any{"version": v})
+	case map[string]any:
+		tables = append(tables, v)
+	case []map[string]any:
+		tables = v
+	case []any:
+		for _, x := range v {
+			t, _ := x.(map[string]any)
+			tables = append(tables, t)
+		}
+	}
+	var out []reqLine
+	for _, t := range tables {
+		ver, ok := t["version"].(string)
+		spec := poetrySpec(ver)
+		if !ok || !validSpec(spec) {
+			return nil, false
+		}
+		if !poetryHolds(t) {
+			continue
+		}
+		l := reqLine{Requirement: Requirement{Name: Normalise(name), Spec: spec}}
+		l.optional, _ = t["optional"].(bool)
+		extras, _ := t["extras"].([]any)
+		for _, x := range extras {
+			if s, ok := x.(string); ok {
+				l.Extras = append(l.Extras, Normalise(s))
+			}
+		}
+		out = append(out, l)
+	}
+	return out, len(tables) > 0
+}
+
+// poetryHolds evaluates the conditions of a dependency table. A condition that
+// is not understood holds, so that no dependency is lost.
+func poetryHolds(t map[string]any) bool {
+	if python, _ := t["python"].(string); python != "" {
+		if !slices.ContainsFunc(strings.Split(python, "||"), func(s string) bool {
+			spec := poetrySpec(s)
+			return !validSpec(spec) || Satisfies(Env["python_full_version"], spec)
+		}) {
+			return false
+		}
+	}
+	if platform, _ := t["platform"].(string); platform != "" && !strings.ContainsAny(platform, "|!=<>, ") && platform != Env["sys_platform"] {
+		return false
+	}
+	markers, _ := t["markers"].(string)
+	return EvalMarker(markers, nil)
 }
 
 // poetrySpec converts caret/tilde constraints to PEP 440.
@@ -294,7 +343,7 @@ func poetrySpec(s string) string {
 			return ">=" + v + ",<" + parts[0] + "." + fmt.Sprint(n+1)
 		}
 	}
-	if _, err := pep440.Parse(s); err == nil {
+	if _, err := pep440.Parse(strings.TrimSuffix(s, ".*")); err == nil {
 		return "==" + s
 	}
 	return strings.ReplaceAll(s, " ", "")

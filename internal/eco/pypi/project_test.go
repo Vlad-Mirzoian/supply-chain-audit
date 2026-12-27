@@ -358,6 +358,7 @@ func TestUnreadDependencyFiles(t *testing.T) {
 		{"development files, all read", map[string]string{"requirements.txt": "a==1\n", "requirements-dev.txt": "-r extra-requirements.txt\n", "extra-requirements.txt": "c\n"}, true, ""},
 		{"development files, not wanted", map[string]string{"requirements.txt": "a==1\n", "requirements-dev.txt": "c\n", "requirements-ci.txt": "c\n"}, false, "requirements-ci.txt: 1 of the 1: c"},
 		{"pyproject.toml next to requirements.txt", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": own}, false, "pyproject.toml: 1 of the 2: b"},
+		{"optional packages of Poetry", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": "[tool.poetry.dependencies]\na = \"^1\"\nb = {version = \"1\", optional = true}\n"}, false, ""},
 		{"pyproject.toml that reads it", map[string]string{"requirements.txt": "a==1\n", "pyproject.toml": "[project]\nname = \"app\"\ndynamic = [\"dependencies\"]\n[tool.setuptools.dynamic]\ndependencies = {file = \"requirements.txt\"}\n"}, false, ""},
 		{"Pipfile without a lockfile", map[string]string{"requirements.txt": "a==1\n", "Pipfile": "[packages]\na = \"*\"\nb = {version = \"==1\"}\nc = {git = \"https://x.example/c\"}\n"}, false, "Pipfile: 2 of the 3: b==1, c"},
 	} {

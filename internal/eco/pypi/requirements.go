@@ -44,6 +44,7 @@ type reqLine struct {
 	Requirement
 	via        []string
 	constraint bool // from a constraints file (-c): limits versions, adds nothing
+	optional   bool // only installed with an extra of the project
 	// the file of the project that has the line or includes it, and its scope
 	file  string
 	scope model.Scope

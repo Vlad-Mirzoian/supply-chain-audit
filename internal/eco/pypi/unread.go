@@ -102,7 +102,7 @@ var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 func (rq *requirements) missing(versions map[string][]string, self string) (missing []string, n int) {
 	seen := map[string]bool{}
 	for _, l := range rq.lines {
-		if l.Name == self || !EvalMarker(l.Marker, nil) {
+		if l.Name == self || l.optional || !EvalMarker(l.Marker, nil) {
 			continue
 		}
 		n++
