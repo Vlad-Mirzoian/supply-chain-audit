@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -396,5 +397,16 @@ func TestUnreadDependencyFiles(t *testing.T) {
 	g = loadOnline(t, map[string]string{"requirements.txt": "a==1\n", "Pipfile": "[packages\n"}, false)
 	if len(g.Unread) != 1 || g.Unread[0].File != "Pipfile" || !strings.Contains(g.Unread[0].Reason, "toml") {
 		t.Errorf("broken Pipfile: unread %v", g.Unread)
+	}
+}
+
+// The name of the project folder is no pattern.
+func TestUnreadFilesInFolderWithBrackets(t *testing.T) {
+	dir := filepath.Join(writeProject(t, map[string]string{"a[b]/requirements.txt": "a==1\n", "a[b]/requirements-extra.txt": "b==1\n",
+		"a[b]/requirements/x.txt": "c==1\n", "a[b]/requirements/constraints.txt": "d==1\n", "a[b]/notes.txt": "e==1\n"}), "a[b]")
+	pr := openProject("", dir)
+	pr.seen[filepath.Join(dir, "requirements.txt")] = true
+	if got := strings.Join(pr.requirementFiles(true), " "); got != "requirements-extra.txt requirements/x.txt" {
+		t.Errorf("files %q", got)
 	}
 }

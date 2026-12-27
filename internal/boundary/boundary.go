@@ -45,17 +45,18 @@ func Check(root, file string) error {
 	return nil
 }
 
-// resolve is the absolute path without symbolic links. For a file that does not
-// exist only the links of its folder are followed.
+// resolve is the absolute path without symbolic links. Of a file that does not
+// exist only the links of the folders that do exist are followed.
 func resolve(p string) string {
 	if a, err := filepath.Abs(p); err == nil {
 		p = a
 	}
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+	for d, rest := p, ""; ; d, rest = filepath.Dir(d), filepath.Join(filepath.Base(d), rest) {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if d == filepath.Dir(d) {
+			return p
+		}
 	}
-	if d, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
-		return filepath.Join(d, filepath.Base(p))
-	}
-	return p
 }

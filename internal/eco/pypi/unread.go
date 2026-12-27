@@ -5,6 +5,8 @@ package pypi
 import (
 	"fmt"
 	"maps"
+	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,14 +80,14 @@ func (p *project) unread(g *model.Graph, includeDev bool) []model.Unread {
 // name for them (devReqFiles) are left out.
 func (p *project) requirementFiles(includeDev bool) []string {
 	var out []string
-	for _, pattern := range []string{"*requirements*.txt", "requirements/*.txt"} {
-		found, _ := filepath.Glob(filepath.Join(globEscape.Replace(p.dir), filepath.FromSlash(pattern)))
-		for _, f := range found {
-			rel, err := filepath.Rel(p.dir, f)
-			if err != nil || p.seen[f] || strings.Contains(filepath.Base(f), "constraint") || !common.Exists(p.dir, rel) {
+	for _, in := range []struct{ folder, pattern string }{{"", "*requirements*.txt"}, {"requirements", "*.txt"}} {
+		entries, _ := os.ReadDir(filepath.Join(p.dir, in.folder))
+		for _, e := range entries {
+			rel := path.Join(in.folder, e.Name())
+			if ok, _ := path.Match(in.pattern, e.Name()); !ok || strings.Contains(e.Name(), "constraint") ||
+				p.seen[filepath.Join(p.dir, in.folder, e.Name())] || !common.Exists(p.dir, rel) {
 				continue
 			}
-			rel = filepath.ToSlash(rel)
 			if !includeDev && slices.ContainsFunc(devReqFiles, func(d devReqFile) bool { return d.file == rel }) {
 				continue
 			}
@@ -94,8 +96,6 @@ func (p *project) requirementFiles(includeDev bool) []string {
 	}
 	return out
 }
-
-var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
 // missing returns the requirements that no component meets, and the number of
 // all that hold in the environment of the analysis.

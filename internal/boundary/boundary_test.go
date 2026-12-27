@@ -33,7 +33,9 @@ func TestCheck(t *testing.T) {
 		{"repo/app", "a.txt", true, false},
 		{"repo/app", "../base.txt", true, false},
 		{"repo/app", "none.txt", true, false}, // reading it gives the error
+		{"repo/app", "none/none/x.txt", true, false},
 		{"repo/app", "../../secret.txt", false, false},
+		{"repo/app", "../../none/none/x.txt", false, false},
 		{"repo/app", "../../none.txt", false, false},
 		{"repo/app", "../.git/config", false, false},
 		{"repo/app", "../.GIT/config", false, false},
@@ -41,6 +43,7 @@ func TestCheck(t *testing.T) {
 		{"repo/app", "out", false, true},
 		{"repo/app", "up/secret.txt", false, true},
 		{"repo/app", "up/none.txt", false, true},
+		{"repo/app", "up/none/none/x.txt", false, true},
 		{"repo/app", "git/config", false, true},
 		{"plain/app", "a.txt", true, false},
 		{"plain/app", "../base.txt", false, false},
@@ -52,6 +55,14 @@ func TestCheck(t *testing.T) {
 		dir := filepath.Join(top, filepath.FromSlash(c.dir))
 		if err := Check(Root(dir), filepath.Join(dir, filepath.FromSlash(c.file))); (err == nil) != c.ok {
 			t.Errorf("%s in %s: %v", c.file, c.dir, err)
+		}
+	}
+	// the project itself is reached through a link, as the temporary folder of macOS
+	if at := filepath.Join(top, "link"); os.Symlink("repo", at) == nil {
+		for f, ok := range map[string]bool{"app/a.txt": true, "none.txt": true, "none/none/x.txt": true, "../secret.txt": false, "app/up/none/x.txt": false} {
+			if err := Check(Root(at), at+string(filepath.Separator)+filepath.FromSlash(f)); (err == nil) != ok {
+				t.Errorf("%s in a linked project: %v", f, err)
+			}
 		}
 	}
 	// a file with an absolute path, as "-r /etc/passwd" is not
