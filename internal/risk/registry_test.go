@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,33 @@ func TestNPMRegistryFields(t *testing.T) {
 	}
 	if m.NewDepMinAgeDays != 10 {
 		t.Errorf("age of the new dependency %v days, want 10", m.NewDepMinAgeDays)
+	}
+}
+
+// An npm release without provenance after one that had it, as when somebody
+// publishes with a stolen token, is a signal: from the answers of the registry
+// to the score.
+func TestNPMProvenanceRegression(t *testing.T) {
+	const attested = `,"dist":{"attestations":{"url":"https://registry.npmjs.org/-/npm/v1/attestations/x","provenance":{"predicateType":"https://slsa.dev/provenance/v1"}}}`
+	for _, c := range []struct {
+		before, now string
+		want        bool
+	}{{attested, "", true}, {attested, attested, false}, {"", "", false}, {"", attested, false}} {
+		serve(t, map[string]string{
+			"/dd/systems/npm/packages/x": `{"versions":[{"versionKey":{"version":"1.0.0"},"publishedAt":"2026-01-01T00:00:00Z"},{"versionKey":{"version":"1.1.0"},"publishedAt":"2026-06-11T00:00:00Z"}]}`,
+			"/npm/x/1.0.0":               `{"name":"x","version":"1.0.0"` + c.before + `}`,
+			"/npm/x/1.1.0":               `{"name":"x","version":"1.1.0"` + c.now + `}`,
+		})
+		now := time.Date(2026, 6, 20, 0, 0, 0, 0, time.UTC)
+		x := model.NewComponent(model.NPM, "", "x", "1.1.0")
+		x.Meta = NewCollector(netx.New("", false), now).collectOne(context.Background(), x)
+		if x.Meta.PrevHasProvenance != (c.before != "") || x.Meta.HasProvenance != (c.now != "") {
+			t.Errorf("before %q, now %q: %+v", c.before, c.now, x.Meta)
+		}
+		sigs, _ := Signals(x, NewIndex("npm", nil, nil), DefaultWeights(), Internal{}, now)
+		if got := slices.ContainsFunc(sigs, func(s model.Signal) bool { return s.Name == "provenance_regression" }); got != c.want {
+			t.Errorf("before %q, now %q: signals %+v", c.before, c.now, sigs)
+		}
 	}
 }
 
