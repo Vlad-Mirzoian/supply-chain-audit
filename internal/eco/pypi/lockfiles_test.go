@@ -703,3 +703,27 @@ func TestPythonLeftOver(t *testing.T) {
 		}
 	}
 }
+
+// A key in another case than the format defines is no key for the installers. The
+// graph names it, and also counts the entries of groups that were not selected.
+func TestNotesOfLockfiles(t *testing.T) {
+	const py = "[project]\nname = \"app\"\ndependencies = [\"a\"]\nDependencies = [\"b\"]\n[dependency-groups]\ndev = [\"d\"]\n"
+	const pkg = "[[package]]\nname = \"a\"\nversion = \"1\"\nVersion = \"2\"\n[[package]]\nname = \"d\"\nversion = \"1\"\n"
+	for lock, c := range map[string]struct{ text, note string }{
+		"uv.lock":      {"[[package]]\nname = \"app\"\nversion = \"1\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"a\" }]\n[package.dev-dependencies]\ndev = [{ name = \"d\" }]\n" + pkg, "package/1/Version"},
+		"poetry.lock":  {pkg, "package/0/Version"},
+		"Pipfile.lock": {`{"default": {"a": {"version": "==1", "Version": "==2"}}, "develop": {"d": {"version": "==1"}}}`, "default/a/Version"},
+	} {
+		g := loadScoped(t, writeProject(t, map[string]string{"pyproject.toml": py, lock: c.text}), false)
+		notes := strings.Join(g.Notes, "\n") + "\n"
+		if purls(g) != "a@1/1" || !strings.Contains(notes, lock+": keys in another case than the format defines were ignored, as the package manager does: "+c.note+"\n") {
+			t.Errorf("%s: %q, notes %q", lock, purls(g), notes)
+		}
+		if lock != "Pipfile.lock" && !strings.Contains(notes, "1 lockfile entries are not reachable from the selected dependency groups") {
+			t.Errorf("%s: development group not counted: %q", lock, notes)
+		}
+		if lock != "Pipfile.lock" && !strings.Contains(notes, "pyproject.toml: keys in another case than the format defines were ignored, as the package manager does: project/Dependencies\n") {
+			t.Errorf("%s: pyproject.toml: %q", lock, notes)
+		}
+	}
+}

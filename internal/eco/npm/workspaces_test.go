@@ -118,6 +118,20 @@ func TestUnreadableMember(t *testing.T) {
 	if err != nil || len(m.members) > 0 || len(m.unread) != 1 || !strings.Contains(m.unread[0], "outside of the repository") {
 		t.Errorf("a link to the outside: %v, %+v", err, m)
 	}
+	// the folder is inside, its package.json is a link
+	if err := os.Mkdir(filepath.Join(dir, "repo", "n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "package.json"), filepath.Join(dir, "repo", "n", "package.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "repo", "package.json"), []byte(`{"name":"app","workspaces":["n"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err = readManifest(filepath.Join(dir, "repo"))
+	if err != nil || len(m.members) > 0 || len(m.unread) != 1 || !strings.Contains(m.unread[0], "n/package.json") || !strings.Contains(m.unread[0], "outside of the repository") {
+		t.Errorf("package.json is a link to the outside: %v, %+v", err, m)
+	}
 }
 
 // Every entry of a lockfile is in the graph or named: yarn 1 and pnpm do not

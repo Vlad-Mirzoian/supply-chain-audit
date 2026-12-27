@@ -249,6 +249,8 @@ func TestProfilesOfProject(t *testing.T) {
 		{"-D of Java", map[string]string{"pom.xml": xmlPOM("app", "<properties><v>1</v></properties>"+deps(xmlDep("a", "${v}"))+profiles(xmlProfile("p", x, b))), ".mvn/jvm.config": "-Xmx1g -Dv=2 -Dx=1"}, "a@1 b@1", "", ""},
 		{"-D for a BOM", map[string]string{"pom.xml": xmlPOM("app", managed(strings.Replace(xmlDep("bom", "1"), "</version>", "</version><type>pom</type><scope>import</scope>", 1))+noVersion), ".mvn/maven.config": "-Dv=2"}, "a@2", "", ""},
 		{"managed version", map[string]string{"pom.xml": xmlPOM("app", managed(xmlDep("a", "1"))+noVersion+profiles(xmlProfile("p", notX, managed(xmlDep("a", "2")))))}, "a@2", "", ""},
+		{"managed name with a property", map[string]string{"pom.xml": xmlPOM("app", "<properties><n>a</n></properties>"+managed(xmlDep("${n}", "1"))+noVersion+profiles(xmlProfile("p", notX, managed(xmlDep("a", "2")))))}, "a@2", "", ""},
+		{"managed POM that is no import", map[string]string{"pom.xml": xmlPOM("app", managed(strings.Replace(xmlDep("bom", "1"), "</version>", "</version><type>pom</type>", 1))+noVersion)}, "", "", "g:a"},
 		{"dependency", map[string]string{"pom.xml": xmlPOM("app", a1+profiles(xmlProfile("p", notX, a2)))}, "a@2", "", ""},
 		{"modules", map[string]string{"pom.xml": xmlPOM("app", pom+profiles(xmlProfile("p", notX, "<modules><module>m</module></modules>"))), "m/pom.xml": xmlPOM("m", b)}, "b@1", "", ""},
 		{"modules of an unknown profile", map[string]string{"pom.xml": xmlPOM("app", pom+a1+profiles(xmlProfile("p", ci, "<modules><module>m</module></modules>"))), "m/pom.xml": xmlPOM("m", b)}, "a@1", "", `profile "p"`},
