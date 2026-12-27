@@ -5,6 +5,7 @@ package pypi
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -114,18 +115,30 @@ func validSpec(spec string) bool {
 }
 
 func (p Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.Graph, error) {
-	name, version := projectIdentity(dir)
+	pr := openProject(dir)
+	name, version := pr.identity()
 	root := model.NewComponent(model.PyPI, "", Normalise(name), version)
 	root.Source = "project"
-	if !opt.ForceResolve {
-		switch {
-		case common.Exists(dir, "poetry.lock"):
-			return loadPoetry(dir, root, opt)
-		case common.Exists(dir, "uv.lock"):
-			return loadUV(dir, root, opt)
-		case common.Exists(dir, "Pipfile.lock"):
-			return loadPipfile(ctx, dir, root, opt)
-		}
+	g, err := load(ctx, pr, root, opt)
+	if err != nil {
+		return nil, err
 	}
-	return loadRequirements(ctx, dir, root, opt)
+	g.Notes = append(g.Notes, pr.notes...)
+	if pr.err != nil {
+		g.Incomplete = append(g.Incomplete, fmt.Sprintf("%v; what it declares is not known", pr.err))
+	}
+	return g, nil
+}
+
+func load(ctx context.Context, pr *project, root *model.Component, opt common.Options) (*model.Graph, error) {
+	locked := func(file string) bool { return !opt.ForceResolve && common.Exists(pr.dir, file) }
+	switch {
+	case locked("poetry.lock"):
+		return loadPoetry(pr, root, opt)
+	case locked("uv.lock"):
+		return loadUV(pr, root, opt)
+	case locked("Pipfile.lock"):
+		return loadPipfile(ctx, pr, root, opt)
+	}
+	return loadRequirements(ctx, pr, root, opt)
 }

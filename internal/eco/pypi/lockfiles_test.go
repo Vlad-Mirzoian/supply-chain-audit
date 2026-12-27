@@ -186,7 +186,7 @@ func TestMalformedAndDirectReferences(t *testing.T) {
 	if len(skipped) != 2 {
 		t.Errorf("skipped %q, want the two malformed lines", skipped)
 	}
-	pp := filepath.Join(writeProject(t, map[string]string{"pyproject.toml": `[project]
+	pr := openProject(writeProject(t, map[string]string{"pyproject.toml": `[project]
 name = "app"
 dependencies = ["requests>=2", "mylib @ git+https://github.com/x/mylib", "bad ===== 1"]
 [tool.poetry.dependencies]
@@ -195,11 +195,8 @@ flask = "^3.0"
 local = {path = "../local"}
 pinned = {version = "1.2.3", extras = ["x"]}
 multi = [{version = "1", python = "<3.9"}, {version = "2", python = ">=3.9"}]
-`}), "pyproject.toml")
-	lines, skipped, err := pyprojectDeps(pp)
-	if err != nil {
-		t.Fatal(err)
-	}
+`}))
+	lines, skipped := pr.py.deps()
 	var got []string
 	for _, l := range lines {
 		got = append(got, l.Name+l.Spec)
@@ -502,7 +499,33 @@ func TestUVLockError(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := model.NewComponent(model.PyPI, "", "app", "1")
-	if _, err := loadUV(dir, root, common.Options{}); err == nil || !strings.HasPrefix(err.Error(), "uv.lock: toml: ") {
+	if _, err := loadUV(openProject(dir), root, common.Options{}); err == nil || !strings.HasPrefix(err.Error(), "uv.lock: toml: ") {
 		t.Errorf("damaged uv.lock: %v", err)
+	}
+}
+
+// The keys of a lockfile count as they are written, as for uv, Poetry and
+// pipenv; a pyproject.toml that cannot be read makes the analysis incomplete.
+func TestPythonKeysInAnotherCase(t *testing.T) {
+	const pyproject = "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"jinja2\"]\n"
+	for file, text := range map[string]string{
+		"uv.lock": "[[package]]\nname = \"app\"\nversion = \"1\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"jinja2\" }]\n" +
+			"[[package]]\nname = \"jinja2\"\nversion = \"2.10\"\nVersion = \"3.1.6\"\nsource = { registry = \"https://pypi.org/simple\" }\n",
+		"poetry.lock":  "[[package]]\nname = \"jinja2\"\nversion = \"2.10\"\nVersion = \"3.1.6\"\n",
+		"Pipfile.lock": `{"default":{"jinja2":{"version":"==2.10","Version":"==3.1.6"}},"develop":{}}`,
+	} {
+		files := map[string]string{file: text, "pyproject.toml": pyproject}
+		g, err := Plugin{}.Load(context.Background(), writeProject(t, files), common.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.Nodes["pkg:pypi/jinja2@2.10"] == nil || len(g.Components()) != 1 || len(g.Incomplete) > 0 || !strings.Contains(strings.Join(g.Notes, " "), "Version") {
+			t.Errorf("%s: components %v, incomplete %q, notes %q", file, g.Components(), g.Incomplete, g.Notes)
+		}
+		files["pyproject.toml"] = "[project"
+		g, err = Plugin{}.Load(context.Background(), writeProject(t, files), common.Options{})
+		if err != nil || len(g.Incomplete) != 1 || !strings.HasPrefix(g.Incomplete[0], "pyproject.toml: toml: ") {
+			t.Errorf("%s with a broken pyproject.toml: graph %+v, error %v", file, g, err)
+		}
 	}
 }

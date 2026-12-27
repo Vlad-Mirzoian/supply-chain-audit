@@ -4,14 +4,11 @@ package pypi
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/BurntSushi/toml"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
@@ -30,8 +27,8 @@ type pipfileGraph struct {
 	active map[string]map[string]bool // extras requested for each entry
 }
 
-func loadPipfile(ctx context.Context, dir string, root *model.Component, opt common.Options) (*model.Graph, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "Pipfile.lock"))
+func loadPipfile(ctx context.Context, pr *project, root *model.Component, opt common.Options) (*model.Graph, error) {
+	b, err := os.ReadFile(filepath.Join(pr.dir, "Pipfile.lock"))
 	if err != nil {
 		return nil, err
 	}
@@ -39,11 +36,15 @@ func loadPipfile(ctx context.Context, dir string, root *model.Component, opt com
 		Default map[string]pipfileEntry `json:"default"`
 		Develop map[string]pipfileEntry `json:"develop"`
 	}
-	if err := json.Unmarshal(b, &lf); err != nil {
+	odd, err := common.DecodeJSON(b, &lf)
+	if err != nil {
 		return nil, fmt.Errorf("Pipfile.lock: %w", err)
 	}
 	g := model.NewGraph(root)
 	g.Inputs = []string{"Pipfile.lock"}
+	if len(odd) > 0 {
+		g.Notes = append(g.Notes, common.KeyNote("Pipfile.lock", odd))
+	}
 	p := &pipfileGraph{g: g, ids: map[string]string{}, active: map[string]map[string]bool{}}
 	p.addSection("default", lf.Default, "")
 	if opt.IncludeDev {
@@ -52,8 +53,8 @@ func loadPipfile(ctx context.Context, dir string, root *model.Component, opt com
 	if opt.Net != nil {
 		p.addEdges(ctx, newSource(opt.Net))
 	}
-	direct, dev := pipfileDirect(dir)
-	checkPipfile(g, dir, direct, dev, lf.Default, lf.Develop, opt.IncludeDev)
+	direct, dev := pipfileDirect(pr.dir)
+	checkPipfile(g, pr, direct, dev, lf.Default, lf.Develop, opt.IncludeDev)
 	if len(direct) == 0 && len(dev) == 0 {
 		// no Pipfile: the entries that nothing depends on are direct, those of
 		// the develop section development dependencies
@@ -151,7 +152,7 @@ func (p *pipfileGraph) addEdges(ctx context.Context, src *source) {
 
 // checkPipfile compares the Pipfile with the lockfile: its packages must be
 // locked in the default section, its development packages in either section.
-func checkPipfile(g *model.Graph, dir string, direct, dev map[string]bool, def, develop map[string]pipfileEntry, includeDev bool) {
+func checkPipfile(g *model.Graph, pr *project, direct, dev map[string]bool, def, develop map[string]pipfileEntry, includeDev bool) {
 	locked := map[string]bool{}
 	add := func(entries map[string]pipfileEntry) {
 		for n := range entries {
@@ -160,12 +161,12 @@ func checkPipfile(g *model.Graph, dir string, direct, dev map[string]bool, def, 
 	}
 	isLocked := func(n string) bool { return locked[n] }
 	add(def)
-	reportUnlocked(g, "Pipfile.lock", "Pipfile", declaredNames(dir, direct, nil, nil, false), isLocked)
+	reportUnlocked(g, "Pipfile.lock", "Pipfile", pr.declaredNames(direct, nil, nil, false), isLocked)
 	if !includeDev {
 		return
 	}
 	add(develop)
-	devOnly := slices.DeleteFunc(declaredNames(dir, nil, dev, nil, true), func(n string) bool { return direct[n] })
+	devOnly := slices.DeleteFunc(pr.declaredNames(nil, dev, nil, true), func(n string) bool { return direct[n] })
 	reportUnlocked(g, "Pipfile.lock", "Pipfile [dev-packages]", devOnly, isLocked)
 }
 
@@ -175,7 +176,7 @@ func pipfileDirect(dir string) (map[string]bool, map[string]bool) {
 		Packages    map[string]any `toml:"packages"`
 		DevPackages map[string]any `toml:"dev-packages"`
 	}
-	if _, err := toml.DecodeFile(filepath.Join(dir, "Pipfile"), &pf); err == nil {
+	if _, err := common.DecodeTOML(filepath.Join(dir, "Pipfile"), &pf); err == nil {
 		for n := range pf.Packages {
 			direct[Normalise(n)] = true
 		}

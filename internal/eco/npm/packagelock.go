@@ -1,7 +1,6 @@
 package npm
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
@@ -80,10 +80,14 @@ func parsePackageLock(file string, m *manifest, includeDev bool) (*model.Graph, 
 		return nil, err
 	}
 	var lf packageLock
-	if err := json.Unmarshal(b, &lf); err != nil {
+	odd, err := common.DecodeJSON(b, &lf)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(file), err)
 	}
 	g := model.NewGraph(rootComponent(m))
+	if len(odd) > 0 {
+		g.Notes = append(g.Notes, common.KeyNote(filepath.Base(file), odd))
+	}
 	g.Inputs = []string{filepath.Base(file)}
 	md := newMissing(filepath.Base(file))
 	if len(lf.Packages) > 0 {

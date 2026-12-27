@@ -301,19 +301,20 @@ func (rq *requirements) direct() []resolve.Dep {
 
 // runtimeRequirements reads the first runtime requirements file that the
 // project has, or the dependencies declared in pyproject.toml.
-func runtimeRequirements(root, dir string) (*requirements, error) {
+func runtimeRequirements(root string, pr *project) (*requirements, error) {
 	rq := &requirements{constraints: map[string][]string{}, seen: map[string]bool{}}
 	var lines []reqLine
 	var skipped []string
 	var err error
-	i := slices.IndexFunc(reqFiles, func(f string) bool { return common.Exists(dir, f) })
+	i := slices.IndexFunc(reqFiles, func(f string) bool { return common.Exists(pr.dir, f) })
 	input := "pyproject.toml"
 	switch {
 	case i >= 0:
 		input = reqFiles[i]
-		lines, skipped, err = readRequirements(root, filepath.Join(dir, input), rq.seen, &rq.repos)
-	case common.Exists(dir, input):
-		lines, skipped, err = pyprojectDeps(filepath.Join(dir, input))
+		lines, skipped, err = readRequirements(root, filepath.Join(pr.dir, input), rq.seen, &rq.repos)
+	case common.Exists(pr.dir, input):
+		lines, skipped = pr.py.deps()
+		err = pr.err
 	default:
 		err = fmt.Errorf("no supported Python project file")
 	}
@@ -328,8 +329,8 @@ func runtimeRequirements(root, dir string) (*requirements, error) {
 }
 
 // loadRequirements resolves the requirements of a project without a lockfile.
-func loadRequirements(ctx context.Context, dir string, root *model.Component, opt common.Options) (*model.Graph, error) {
-	rq, err := runtimeRequirements(cmp.Or(opt.Root, boundary.Root(dir)), dir)
+func loadRequirements(ctx context.Context, pr *project, root *model.Component, opt common.Options) (*model.Graph, error) {
+	rq, err := runtimeRequirements(cmp.Or(opt.Root, boundary.Root(pr.dir)), pr)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +363,7 @@ func loadRequirements(ctx context.Context, dir string, root *model.Component, op
 		}
 	}
 	if opt.IncludeDev {
-		if err := addDevRequirements(ctx, dir, g, root, rq, opt); err != nil {
+		if err := addDevRequirements(ctx, pr.dir, g, root, rq, opt); err != nil {
 			return nil, err
 		}
 	}

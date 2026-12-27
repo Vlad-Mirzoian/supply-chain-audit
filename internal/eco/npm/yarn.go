@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -342,70 +344,149 @@ func yarnCatalogs(dir string) map[string]map[string]string {
 	return out
 }
 
-func unquote(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.TrimSuffix(s, ":")
-	return strings.Trim(s, `"`)
-}
-
+// parseYarnV1 reads the lockfile format of yarn 1, which looks like YAML and is
+// not: an entry is a line with the specs it resolves (a@^1, "b@~2":), its
+// properties are indented by two spaces ("version" "1.0.0") and the members of
+// a block such as dependencies: by four. Any text can be quoted. A line that
+// yarn would refuse is an error, and a property that yarn does not know is left
+// out.
 func parseYarnV1(src string) ([]*yarnEntry, error) {
-	var out []*yarnEntry
-	var cur *yarnEntry
-	inDeps, inOpt := false, false
+	p := &yarnV1{}
 	sc := bufio.NewScanner(strings.NewReader(src))
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
-	n := 0
-	for sc.Scan() {
-		n++
+	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+		if t := strings.TrimSpace(line); t == "" || t[0] == '#' {
 			continue
 		}
-		indent := len(line) - len(strings.TrimLeft(line, " "))
-		t := strings.TrimSpace(line)
-		switch {
-		case indent == 0:
-			// an entry header lists the specs it resolves: a@^1, "b@~2":
-			if !strings.HasSuffix(t, ":") || strings.ContainsAny(t, "{}[]") {
-				return nil, fmt.Errorf("yarn.lock: line %d: not a yarn lockfile entry: %.60q", n, t)
-			}
-			if cur != nil && cur.version == "" {
-				return nil, fmt.Errorf("yarn.lock: entry %s has no version", strings.Join(cur.specs, ", "))
-			}
-			cur = &yarnEntry{deps: map[string]string{}, optional: map[string]bool{}}
-			for _, s := range strings.Split(strings.TrimSuffix(t, ":"), ",") {
-				cur.specs = append(cur.specs, unquote(s))
-			}
-			out = append(out, cur)
-			inDeps = false
-		case indent == 2 && cur != nil:
-			inDeps, inOpt = false, false
-			k, v, _ := strings.Cut(t, " ")
-			v = unquote(v)
-			switch k {
-			case "version":
-				cur.version = v
-			case "resolved":
-				cur.resolved = v
-			case "integrity":
-				cur.integrity = v
-			case "dependencies:", "optionalDependencies:":
-				inDeps, inOpt = true, k == "optionalDependencies:"
-			}
-		case indent >= 4 && cur != nil && inDeps:
-			k, v, _ := strings.Cut(t, " ")
-			cur.deps[unquote(k)] = unquote(v)
-			if inOpt {
-				cur.optional[unquote(k)] = true
-			}
-		case cur == nil:
-			return nil, fmt.Errorf("yarn.lock: line %d: indented text before the first entry", n)
+		if err := p.line(line); err != nil {
+			return nil, fmt.Errorf("yarn.lock: line %d: %w: %.60q", n, err, strings.TrimSpace(line))
 		}
 	}
-	if cur != nil && cur.version == "" {
-		return nil, fmt.Errorf("yarn.lock: entry %s has no version", strings.Join(cur.specs, ", "))
+	if err := p.end(); err != nil {
+		return nil, err
 	}
-	return out, sc.Err()
+	return p.entries, sc.Err()
+}
+
+type yarnV1 struct {
+	entries []*yarnEntry
+	cur     *yarnEntry
+	block   string // the property that has the members, "" outside a block
+}
+
+func (p *yarnV1) line(line string) error {
+	t := strings.TrimLeft(line, " ")
+	indent := len(line) - len(t)
+	if t = strings.TrimSpace(t); indent == 0 {
+		specs, err := yarnSpecs(t)
+		if err != nil {
+			return err
+		}
+		if err := p.end(); err != nil {
+			return err
+		}
+		p.cur, p.block = &yarnEntry{specs: specs, deps: map[string]string{}, optional: map[string]bool{}}, ""
+		p.entries = append(p.entries, p.cur)
+		return nil
+	}
+	name, value, block, err := yarnProperty(t)
+	switch {
+	case err != nil:
+		return err
+	case p.cur == nil:
+		return errNoYarnEntry
+	case indent == 2 && block:
+		p.block = name
+	case indent == 2:
+		p.property(name, value)
+	case indent == 4 && !block && p.block != "":
+		if p.block == "dependencies" || p.block == "optionalDependencies" {
+			p.cur.deps[name] = value
+			p.cur.optional[name] = p.block == "optionalDependencies"
+		}
+	default:
+		return errNoYarnEntry
+	}
+	return nil
+}
+
+func (p *yarnV1) property(name, value string) {
+	p.block = ""
+	switch name {
+	case "version":
+		p.cur.version = value
+	case "resolved":
+		p.cur.resolved = value
+	case "integrity":
+		p.cur.integrity = value
+	}
+}
+
+// end checks the entry that the next one or the end of the file closes.
+func (p *yarnV1) end() error {
+	if p.cur != nil && p.cur.version == "" {
+		return fmt.Errorf("yarn.lock: entry %s has no version", strings.Join(p.cur.specs, ", "))
+	}
+	return nil
+}
+
+var errNoYarnEntry = errors.New("not a yarn lockfile entry")
+
+// yarnSpecs reads the line that starts an entry: a@^1, "b@~2":
+func yarnSpecs(t string) ([]string, error) {
+	var specs []string
+	for {
+		w, rest, err := yarnWord(t)
+		if err != nil {
+			return nil, err
+		}
+		specs = append(specs, w)
+		if rest == ":" {
+			return specs, nil
+		}
+		next, ok := strings.CutPrefix(rest, ",")
+		if !ok {
+			return nil, errNoYarnEntry
+		}
+		t = strings.TrimSpace(next)
+	}
+}
+
+// yarnProperty reads an indented line: name "value", with or without a colon,
+// or the name of a block and a colon.
+func yarnProperty(t string) (name, value string, block bool, err error) {
+	name, rest, err := yarnWord(t)
+	if err != nil || rest == ":" {
+		return name, "", true, err
+	}
+	value, rest, err = yarnWord(strings.TrimSpace(strings.TrimPrefix(rest, ":")))
+	if err == nil && rest != "" {
+		err = errNoYarnEntry
+	}
+	return name, value, false, err
+}
+
+// yarnWord cuts the first word from a line; a quoted one is a JSON string.
+func yarnWord(t string) (w, rest string, err error) {
+	end := strings.IndexAny(t+" ", " ,")
+	if strings.HasPrefix(t, `"`) {
+		for end = 1; end < len(t) && t[end] != '"'; end++ {
+			if t[end] == '\\' {
+				end++
+			}
+		}
+		if end++; end > len(t) || json.Unmarshal([]byte(t[:end]), &w) != nil {
+			return "", "", errNoYarnEntry
+		}
+	} else {
+		w = strings.TrimSuffix(t[:end], ":")
+		end = len(w)
+		if w == "" || strings.ContainsAny(w, "{}[]\"\t") {
+			return "", "", errNoYarnEntry
+		}
+	}
+	return w, strings.TrimSpace(t[end:]), nil
 }
 
 func parseYarnBerry(b []byte, soft map[string]bool) ([]*yarnEntry, error) {

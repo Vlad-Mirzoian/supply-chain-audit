@@ -4,66 +4,76 @@
 package pypi
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/BurntSushi/toml"
 	pep440 "github.com/aquasecurity/go-pep440-version"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 )
 
-// projectIdentity returns the name and version declared in pyproject.toml
-// ([project] or [tool.poetry]); without them the directory name and 0.0.0.
-func projectIdentity(dir string) (string, string) {
-	var pp struct {
-		Project struct {
-			Name    string `toml:"name"`
-			Version string `toml:"version"`
-		} `toml:"project"`
-		Tool struct {
-			Poetry struct {
-				Name    string `toml:"name"`
-				Version string `toml:"version"`
-			} `toml:"poetry"`
-		} `toml:"tool"`
-	}
-	name, version := common.DirName(dir), "0.0.0"
-	if common.Exists(dir, "pyproject.toml") {
-		if _, err := toml.DecodeFile(filepath.Join(dir, "pyproject.toml"), &pp); err == nil {
-			for _, n := range []string{pp.Project.Name, pp.Tool.Poetry.Name} {
-				if n != "" {
-					name = n
-					break
-				}
-			}
-			for _, v := range []string{pp.Project.Version, pp.Tool.Poetry.Version} {
-				if v != "" {
-					version = v
-					break
-				}
-			}
-		}
-	}
-	return name, version
+// pyproject is what ssca reads from pyproject.toml.
+type pyproject struct {
+	Project struct {
+		Name                 string              `toml:"name"`
+		Version              string              `toml:"version"`
+		Dependencies         []string            `toml:"dependencies"`
+		OptionalDependencies map[string][]string `toml:"optional-dependencies"`
+	} `toml:"project"`
+	DependencyGroups map[string][]any `toml:"dependency-groups"`
+	Tool             struct {
+		Poetry struct {
+			Name            string         `toml:"name"`
+			Version         string         `toml:"version"`
+			Dependencies    map[string]any `toml:"dependencies"`
+			DevDependencies map[string]any `toml:"dev-dependencies"`
+			Group           map[string]struct {
+				Dependencies map[string]any `toml:"dependencies"`
+			} `toml:"group"`
+		} `toml:"poetry"`
+		UV struct {
+			DevDependencies []string `toml:"dev-dependencies"`
+		} `toml:"uv"`
+	} `toml:"tool"`
 }
 
-func pyprojectDeps(file string) ([]reqLine, []string, error) {
-	var pp struct {
-		Project struct {
-			Dependencies []string `toml:"dependencies"`
-		} `toml:"project"`
-		Tool struct {
-			Poetry struct {
-				Dependencies map[string]any `toml:"dependencies"`
-			} `toml:"poetry"`
-		} `toml:"tool"`
+// project is a Python project folder with what its pyproject.toml says.
+type project struct {
+	dir   string
+	py    pyproject // empty without a pyproject.toml or if err is set
+	err   error     // why pyproject.toml could not be read
+	notes []string
+}
+
+func openProject(dir string) *project {
+	p := &project{dir: dir}
+	if !common.Exists(dir, "pyproject.toml") {
+		return p
 	}
-	if _, err := toml.DecodeFile(file, &pp); err != nil {
-		return nil, nil, err
+	var py pyproject
+	odd, err := common.DecodeTOML(filepath.Join(dir, "pyproject.toml"), &py)
+	if err != nil {
+		p.err = fmt.Errorf("pyproject.toml: %w", err)
+		return p
 	}
+	if p.py = py; len(odd) > 0 {
+		p.notes = append(p.notes, common.KeyNote("pyproject.toml", odd))
+	}
+	return p
+}
+
+// identity returns the name and version declared in pyproject.toml ([project]
+// or [tool.poetry]); without them the directory name and 0.0.0.
+func (p *project) identity() (name, version string) {
+	return cmp.Or(p.py.Project.Name, p.py.Tool.Poetry.Name, common.DirName(p.dir)),
+		cmp.Or(p.py.Project.Version, p.py.Tool.Poetry.Version, "0.0.0")
+}
+
+// deps returns the runtime dependencies that pyproject.toml declares.
+func (pp *pyproject) deps() ([]reqLine, []string) {
 	var out []reqLine
 	var skipped []string
 	for _, d := range pp.Project.Dependencies {
@@ -101,7 +111,7 @@ func pyprojectDeps(file string) ([]reqLine, []string, error) {
 		}
 		out = append(out, reqLine{Requirement: Requirement{Name: Normalise(n), Spec: spec}})
 	}
-	return out, skipped, nil
+	return out, skipped
 }
 
 // poetrySpec converts caret/tilde constraints to PEP 440.
@@ -140,33 +150,11 @@ func poetrySpec(s string) string {
 	return strings.ReplaceAll(s, " ", "")
 }
 
-// pyprojectDirect returns the names of the direct runtime dependencies, of
-// the development dependencies (poetry groups, uv dev-dependencies, PEP 735
+// direct returns the names of the direct runtime dependencies, of the
+// development dependencies (poetry groups, uv dev-dependencies, PEP 735
 // dependency groups) and of the optional dependencies of the project's extras.
-func pyprojectDirect(dir string) (map[string]bool, map[string]bool, map[string]bool) {
-	direct, dev, extras := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	var pp struct {
-		Project struct {
-			Dependencies         []string            `toml:"dependencies"`
-			OptionalDependencies map[string][]string `toml:"optional-dependencies"`
-		} `toml:"project"`
-		DependencyGroups map[string][]any `toml:"dependency-groups"`
-		Tool             struct {
-			Poetry struct {
-				Dependencies    map[string]any `toml:"dependencies"`
-				DevDependencies map[string]any `toml:"dev-dependencies"`
-				Group           map[string]struct {
-					Dependencies map[string]any `toml:"dependencies"`
-				} `toml:"group"`
-			} `toml:"poetry"`
-			UV struct {
-				DevDependencies []string `toml:"dev-dependencies"`
-			} `toml:"uv"`
-		} `toml:"tool"`
-	}
-	if _, err := toml.DecodeFile(filepath.Join(dir, "pyproject.toml"), &pp); err != nil {
-		return direct, dev, extras
-	}
+func (pp *pyproject) direct() (direct, dev, extras map[string]bool) {
+	direct, dev, extras = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, reqs := range pp.Project.OptionalDependencies {
 		for _, d := range reqs {
 			if r, ok := ParseRequirement(d); ok {
@@ -212,8 +200,8 @@ func pyprojectDirect(dir string) (map[string]bool, map[string]bool, map[string]b
 // the runtime ones and, when development dependencies are analysed, the
 // development groups and the project's extras. The project itself (a group
 // that installs "project[test]") is not a dependency.
-func declaredNames(dir string, direct, dev, extras map[string]bool, includeDev bool) []string {
-	self, _ := projectIdentity(dir)
+func (p *project) declaredNames(direct, dev, extras map[string]bool, includeDev bool) []string {
+	self, _ := p.identity()
 	self = Normalise(self)
 	seen := map[string]bool{}
 	add := func(m map[string]bool) {

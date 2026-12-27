@@ -48,6 +48,15 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 	if err != nil {
 		return nil, err
 	}
+	g, err := load(ctx, dir, m, opt)
+	if err != nil {
+		return nil, err
+	}
+	g.Notes = append(g.Notes, m.notes...)
+	return g, nil
+}
+
+func load(ctx context.Context, dir string, m *manifest, opt common.Options) (*model.Graph, error) {
 	if !opt.ForceResolve {
 		for _, lf := range []string{"npm-shrinkwrap.json", "package-lock.json"} {
 			if common.Exists(dir, lf) {
