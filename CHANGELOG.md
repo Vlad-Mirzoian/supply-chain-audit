@@ -37,6 +37,8 @@ In all of these cases a project could pass although a part of its packages was n
 ### Fixed
 
 - PyPI: a package that has only pre-releases was "not found", and versions such as `1.0.0.beta2` were not understood.
+- PyPI: a requirement with a condition such as `sys.platform == "linux"` (the name before PEP 508) or `python_version == "3.*"` was left out. The
+  conditions now have the results of pip; one that is not valid or not known counts as met.
 - PyPI: dependencies of Poetry with several constraints (`python = "<3.9"`) and with extras are read.
 - An empty entry in the `rules` of a policy crashed the program; it is an error of the policy now (exit code 3).
 

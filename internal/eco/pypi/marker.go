@@ -2,6 +2,7 @@ package pypi
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	pep440 "github.com/aquasecurity/go-pep440-version"
@@ -19,22 +20,39 @@ var Env = map[string]string{
 	"platform_python_implementation": "CPython",
 	"implementation_name":            "cpython",
 	"implementation_version":         "3.12.3",
-	"platform_release":               "",
 }
 
-// EvalMarker evaluates a PEP 508 marker for the given extras. Unknown
-// constructs evaluate to true so that dependencies are not silently lost.
+// oldNames are the names of variables before PEP 508, which pip still reads.
+var oldNames = map[string]string{
+	"os.name":                        "os_name",
+	"sys.platform":                   "sys_platform",
+	"platform.version":               "platform_version",
+	"platform.machine":               "platform_machine",
+	"platform.python_implementation": "platform_python_implementation",
+	"python_implementation":          "platform_python_implementation",
+}
+
+// EvalMarker evaluates a PEP 508 marker for the given extras. A marker that is
+// not valid and a condition on a variable without a known value
+// (platform_release, platform_version) count as met, so that dependencies are
+// not silently lost. As in pip, it is enough that the marker holds for one of
+// the extras.
 func EvalMarker(marker string, extras []string) bool {
-	marker = strings.TrimSpace(marker)
-	if marker == "" {
+	return evalMarker(marker, extras[:min(1, len(extras))], false) ||
+		len(extras) > 1 && EvalMarker(marker, extras[1:])
+}
+
+func evalMarker(marker string, extras []string, anyEnv bool) bool {
+	if strings.TrimSpace(marker) == "" {
 		return true
 	}
-	p := &mparser{toks: tokenize(marker), extras: extras}
-	v, ok := p.or()
+	toks, ok := tokenize(marker)
+	p := &mparser{toks: toks, extras: extras, anyEnv: anyEnv}
 	if !ok {
 		return true
 	}
-	return v
+	v, ok := p.or()
+	return v || !ok || p.invalid || p.i < len(p.toks)
 }
 
 // EvalMarkerAnyEnv says whether a marker can hold in some environment for the
@@ -42,27 +60,25 @@ func EvalMarker(marker string, extras []string) bool {
 // Python version or the platform count as met. A lockfile that names the
 // target of a requirement shows that the requirement applies somewhere, also
 // when it does not in the environment of this analysis.
-func EvalMarkerAnyEnv(marker string, extras []string) bool {
-	marker = strings.TrimSpace(marker)
-	if marker == "" {
-		return true
-	}
-	p := &mparser{toks: tokenize(marker), extras: extras, anyEnv: true}
-	v, ok := p.or()
-	if !ok {
-		return true
-	}
-	return v
-}
+func EvalMarkerAnyEnv(marker string, extras []string) bool { return evalMarker(marker, extras, true) }
 
-var tokRe = regexp.MustCompile(`\s*("[^"]*"|'[^']*'|\(|\)|===|==|!=|<=|>=|~=|<|>|not in|in|and|or|[A-Za-z_][A-Za-z0-9_.]*)`)
+var tokRe = regexp.MustCompile(`^\s*("[^"]*"|'[^']*'|\(|\)|===|==|!=|<=|>=|~=|<|>|not\s+in\b|[A-Za-z_][A-Za-z0-9_.]*)`)
 
-func tokenize(s string) []string {
+// tokenize reports false if a part of s is no token.
+func tokenize(s string) ([]string, bool) {
 	var out []string
-	for _, m := range tokRe.FindAllStringSubmatch(s, -1) {
-		out = append(out, m[1])
+	for strings.TrimSpace(s) != "" {
+		m := tokRe.FindStringSubmatch(s)
+		if m == nil {
+			return nil, false
+		}
+		t := m[1]
+		if strings.HasPrefix(t, "not") && strings.HasSuffix(t, "in") && len(strings.Fields(t)) == 2 {
+			t = "not in"
+		}
+		out, s = append(out, t), s[len(m[0]):]
 	}
-	return out
+	return out, true
 }
 
 type mparser struct {
@@ -70,6 +86,8 @@ type mparser struct {
 	i      int
 	extras []string
 	anyEnv bool // see EvalMarkerAnyEnv
+
+	invalid bool // a variable does not exist
 }
 
 func (p *mparser) peek() string {
@@ -103,9 +121,10 @@ func (p *mparser) atom() (bool, bool) {
 	if p.peek() == "(" {
 		p.i++
 		v, ok := p.or()
-		if p.peek() == ")" {
-			p.i++
+		if p.peek() != ")" {
+			return v, false
 		}
+		p.i++
 		return v, ok
 	}
 	if p.i+2 >= len(p.toks) {
@@ -116,22 +135,25 @@ func (p *mparser) atom() (bool, bool) {
 	return p.compare(l, op, r), true
 }
 
-func (p *mparser) value(t string) (string, bool) {
+// value returns the value of a token and, if it is a variable, its name.
+func (p *mparser) value(t string) (value, variable string) {
 	if strings.HasPrefix(t, `"`) || strings.HasPrefix(t, `'`) {
-		return t[1 : len(t)-1], false
+		return t[1 : len(t)-1], ""
 	}
-	if t == "extra" {
-		return "extra", true
+	if n, ok := oldNames[t]; ok {
+		t = n
 	}
-	return Env[t], true
+	v, ok := Env[t]
+	p.invalid = p.invalid || !ok && !slices.Contains([]string{"extra", "platform_release", "platform_version"}, t)
+	return v, t
 }
 
 func (p *mparser) compare(l, op, r string) bool {
 	lv, lvar := p.value(l)
 	rv, rvar := p.value(r)
-	if lv == "extra" && lvar || rv == "extra" && rvar {
+	if lvar == "extra" || rvar == "extra" {
 		other := rv
-		if rv == "extra" && rvar {
+		if rvar == "extra" {
 			other = lv
 		}
 		in := false
@@ -145,7 +167,7 @@ func (p *mparser) compare(l, op, r string) bool {
 		}
 		return in
 	}
-	if p.anyEnv {
+	if p.anyEnv || lvar != "" && lv == "" || rvar != "" && rv == "" {
 		return true
 	}
 	switch op {
@@ -176,6 +198,9 @@ func (p *mparser) compare(l, op, r string) bool {
 				return err == nil && ss.Check(a)
 			}
 		}
+	}
+	if strings.HasSuffix(rv, ".*") && strings.HasSuffix(lvar, "_version") && (op == "==" || op == "!=") {
+		return Satisfies(lv, op+rv)
 	}
 	switch op {
 	case "==", "===":
