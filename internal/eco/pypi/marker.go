@@ -38,8 +38,10 @@ var oldNames = map[string]string{
 // not silently lost. As in pip, it is enough that the marker holds for one of
 // the extras.
 func EvalMarker(marker string, extras []string) bool {
-	return evalMarker(marker, extras[:min(1, len(extras))], false) ||
-		len(extras) > 1 && EvalMarker(marker, extras[1:])
+	if len(extras) == 0 {
+		extras = []string{""}
+	}
+	return slices.ContainsFunc(extras, func(e string) bool { return evalMarker(marker, []string{e}, false) })
 }
 
 func evalMarker(marker string, extras []string, anyEnv bool) bool {
@@ -148,24 +150,45 @@ func (p *mparser) value(t string) (value, variable string) {
 	return v, t
 }
 
+// compareExtra decides a condition on the extras; right says that "extra" is on
+// the right side. The versions of pip differ in whether they normalise the names
+// ("b_c", "b-c"): the condition counts as met if it is met in one of the two ways.
+// So does a comparison that pip does not know.
+func (p *mparser) compareExtra(l, op, r string, right bool) bool {
+	other := r
+	if right {
+		other = l
+	}
+	check := func(f func(extra, other string) bool) (one, both bool) {
+		asIs := slices.ContainsFunc(p.extras, func(e string) bool { return f(e, other) })
+		normal := slices.ContainsFunc(p.extras, func(e string) bool { return f(Normalise(e), Normalise(other)) })
+		return asIs || normal, asIs && normal
+	}
+	equal, bothEqual := check(func(e, o string) bool { return e == o })
+	in, bothIn := check(func(e, o string) bool {
+		if right {
+			return strings.Contains(e, o)
+		}
+		return strings.Contains(o, e)
+	})
+	switch op {
+	case "==", "===":
+		return equal
+	case "!=":
+		return !bothEqual
+	case "in":
+		return in
+	case "not in":
+		return !bothIn
+	}
+	return true
+}
+
 func (p *mparser) compare(l, op, r string) bool {
 	lv, lvar := p.value(l)
 	rv, rvar := p.value(r)
 	if lvar == "extra" || rvar == "extra" {
-		other := rv
-		if rvar == "extra" {
-			other = lv
-		}
-		in := false
-		for _, e := range p.extras {
-			if Normalise(e) == Normalise(other) {
-				in = true
-			}
-		}
-		if op == "!=" {
-			return !in
-		}
-		return in
+		return p.compareExtra(lv, op, rv, rvar == "extra")
 	}
 	if p.anyEnv || lvar != "" && lv == "" || rvar != "" && rv == "" {
 		return true
@@ -199,7 +222,7 @@ func (p *mparser) compare(l, op, r string) bool {
 			}
 		}
 	}
-	if strings.HasSuffix(rv, ".*") && strings.HasSuffix(lvar, "_version") && (op == "==" || op == "!=") {
+	if strings.HasSuffix(rv, ".*") && strings.HasSuffix(lvar, "_version") && (op == "==" || op == "!=") && validSpec(op+rv) {
 		return Satisfies(lv, op+rv)
 	}
 	switch op {

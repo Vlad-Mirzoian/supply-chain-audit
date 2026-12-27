@@ -23,8 +23,10 @@ func TestEvalMarker(t *testing.T) {
 		// not valid
 		{`foo == "1" and os_name == "nt"`, nil, true}, {`os_name == "nt" x`, nil, true}, {`os_name == "nt" or`, nil, true}, {`(os_name == "nt"`, nil, true}, {`os_name == "nt`, nil, true}, {`os_name`, nil, true},
 		// extras
-		{`extra == "a"`, nil, false}, {`extra == "A_b"`, []string{"x", "a-b"}, true}, {`extra != "a"`, []string{"a"}, false}, {`extra != "a"`, []string{"a", "b"}, true},
-		{`extra == "a" and os_name == "nt"`, []string{"a"}, false},
+		{`extra == "a"`, nil, false}, {`extra == "A_b"`, []string{"x", "a-b"}, true}, {`extra != "a"`, []string{"a"}, false}, {`extra != "b_c"`, []string{"b-c"}, true}, {`extra != "a"`, []string{"a", "b"}, true},
+		{`extra == "a" and os_name == "nt"`, []string{"a"}, false}, {`extra == ""`, nil, true}, {`extra != ""`, nil, false}, {`"x" not in extra`, nil, true}, {`"x" in extra`, []string{"xy"}, true},
+		{`extra in "ab c"`, []string{"c"}, true}, {`extra not in "ab c"`, []string{"d"}, true}, {`extra not in "ab c"`, []string{"c"}, false}, {`extra < "a"`, nil, true},
+		{`python_version != "x.*"`, nil, true}, {`python_version == "x.*"`, nil, false},
 	} {
 		if got := EvalMarker(c.marker, c.extras); got != c.want {
 			t.Errorf("%s with %v: %v", c.marker, c.extras, got)
