@@ -384,6 +384,11 @@ func decode(src []byte) (*Policy, error) {
 		}
 		return nil, fmt.Errorf("policy: %w", err)
 	}
+	for i, r := range p.Rules {
+		if r == nil { // "-" without anything after it
+			return nil, fmt.Errorf("policy: rules: entry %d is empty", i+1)
+		}
+	}
 	return p, nil
 }
 

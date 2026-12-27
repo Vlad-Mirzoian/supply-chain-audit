@@ -158,6 +158,8 @@ func TestPolicyRejectsMistakes(t *testing.T) {
 		"unknown health":       "weights:\n  health:\n    stars: 0.5\n",
 		"empty file":           "",
 		"rule without when":    "rules:\n  - id: x\n    action: fail\n",
+		"empty rule":           "rules:\n  - id: x\n    when: vuln.severity == 'critical'\n    action: fail\n  -\n",
+		"empty rule, extends":  "extends: builtin\nrules:\n  -\n",
 		"exception no expires": "exceptions:\n  - component: x\n    reason: ok\n",
 		"registry not a URL":   "registries: [npm.mirror.example]\n",
 	}
