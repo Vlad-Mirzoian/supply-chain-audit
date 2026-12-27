@@ -218,6 +218,8 @@ func TestProfilesOfProject(t *testing.T) {
 		"g:a:1": xmlPOM("a", ""), "g:a:2": strings.Replace(xmlPOM("a", ""), "<version>1", "<version>2", 1), "g:b:1": xmlPOM("b", ""),
 		"g:lib:1":   xmlPOM("lib", profiles(xmlProfile("j", "<jdk>[17,)</jdk>", a1), xmlProfile("ci", ci, b))),
 		"g:quiet:1": xmlPOM("quiet", profiles(xmlProfile("log", "<property><name>!env.QUIET_LOG</name></property>", a1), xmlProfile("more", "<property><name>env.QUIET_LOG</name></property>", b))),
+		"g:spark:1": xmlPOM("spark", profiles(xmlProfile("d", byDefault, a1), xmlProfile("log", "<property><name>env.QUIET_LOG</name></property>", ""))),
+		"g:loud:1":  xmlPOM("loud", profiles(xmlProfile("d", byDefault, a1), xmlProfile("log", "<property><name>!env.QUIET_LOG</name></property>", ""))),
 		"g:top:1":   xmlPOM("top", pom+"<properties><v>1</v></properties>"+profiles(xmlProfile("up", "<file><exists>here</exists></file>", "<properties><v>2</v></properties>"))),
 		"g:bom:1":   xmlPOM("bom", pom+"<properties><v>1</v></properties>"+managed(xmlDep("a", "${v}"))),
 	}
@@ -231,6 +233,8 @@ func TestProfilesOfProject(t *testing.T) {
 		{"by default", map[string]string{"pom.xml": xmlPOM("app", profiles(xmlProfile("d", byDefault, a1)))}, "a@1", "", ""},
 		{"another one instead of the default", map[string]string{"pom.xml": xmlPOM("app", profiles(xmlProfile("d", byDefault, a1), xmlProfile("p", notX, b)))}, "b@1", `not analysed: "d" of g:app:1`, ""},
 		{"unusual variable in the POM of a dependency", map[string]string{"pom.xml": xmlPOM("app", deps(xmlDep("quiet", "1")))}, "a@1 quiet@1", `not set: "log" of g:quiet:1 (env.QUIET_LOG), "more" of g:quiet:1 (env.QUIET_LOG)`, ""},
+		{"unusual variable that would switch off the default", map[string]string{"pom.xml": xmlPOM("app", deps(xmlDep("spark", "1")))}, "a@1 spark@1", `not set: "log" of g:spark:1`, ""},
+		{"unusual variable that switches off the default", map[string]string{"pom.xml": xmlPOM("app", deps(xmlDep("loud", "1")))}, "loud@1", `not set: "log" of g:loud:1`, ""},
 		{"unusual variable in the project", map[string]string{"pom.xml": xmlPOM("app", a1+profiles(xmlProfile("p", "<property><name>env.QUIET_LOG</name></property>", b)))}, "a@1", "", "(property env.QUIET_LOG)"},
 		{"needs an option", map[string]string{"pom.xml": xmlPOM("app", a1+profiles(xmlProfile("p", x, b)))}, "a@1", `not analysed: "p" of g:app:1`, ""},
 		{"needs an option, changes a used property", map[string]string{"pom.xml": xmlPOM("app", "<properties><v>${w}</v><w>1</w></properties>"+deps(xmlDep("a", "${v}"))+profiles(xmlProfile("p", x, "<properties><w>2</w></properties>")))}, "a@1", `not analysed: "p"`, ""},
