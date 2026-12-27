@@ -316,6 +316,10 @@ state if they agree), not the package of one of its ecosystems.
 pre-release (`2.0rc1`) of a PyPI package is chosen only if the requirement names
 one or if there is no other version, as pip does it.
 
+Conditions of Python requirements (`; sys_platform == "win32"`) are evaluated for
+Linux x86-64 with CPython 3.12. A package that only another system or Python
+version needs is not analysed.
+
 The names of fields are read as the package manager reads them: npm, uv, Poetry
 and Pipenv do not know `"Version"` in place of `"version"`. ssca ignores such a
 field too, and a note names it.
