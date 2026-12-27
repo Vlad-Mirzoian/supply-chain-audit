@@ -225,6 +225,8 @@ type Repository struct {
 	// settings of uv and Poetry in pyproject.toml come to), or "explicit", an
 	// index that serves only the packages assigned to it
 	Kind string `json:"kind,omitempty"`
+	// SnapshotsOnly marks a Maven repository with releases switched off
+	SnapshotsOnly bool `json:"snapshots_only,omitempty"`
 }
 
 // NewGraph creates an empty graph with the given root node.

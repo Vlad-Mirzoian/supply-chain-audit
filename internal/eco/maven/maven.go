@@ -11,6 +11,7 @@ import (
 
 	mvnversion "github.com/masahiro331/go-mvn-version"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/resolve"
@@ -119,6 +120,10 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		return nil, err
 	}
 	p := &loader{dir: dir, repo: NewRepo(opt.Net), reactor: map[string]bool{}, read: map[string]bool{}}
+	p.repo.root = boundary.Root(dir)
+	if p.repo.options, err = readOptions(p.repo.root, dir); err != nil {
+		p.unread = append(p.unread, err.Error()+"; the profiles and properties that it sets are not known")
+	}
 	p.collect(rootPOM, filepath.Join(dir, "pom.xml"))
 	if err := p.buildModels(ctx); err != nil {
 		return nil, err
@@ -129,6 +134,8 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 			return nil, err
 		}
 	}
+	p.explainProfiles()
+	p.dropSnapshotRepositories()
 	setSources(p.merged, p.repo)
 	p.merged.ComputeDepths()
 	return p.merged, nil
@@ -163,10 +170,9 @@ func (p *loader) collect(pom *POM, file string) {
 	p.read[file] = true
 	p.modules = append(p.modules, &module{pom: pom})
 	names := append([]string{}, pom.Modules...)
-	for _, pr := range pom.Profiles {
-		if strings.TrimSpace(pr.Activation.ActiveByDefault) == "true" {
-			names = append(names, pr.Modules...)
-		}
+	active, _ := p.repo.environment(pom, false).choose(pom)
+	for _, pr := range active {
+		names = append(names, pr.Modules...)
 	}
 	for _, name := range names {
 		path := filepath.Join(pom.dir, name)
@@ -237,6 +243,59 @@ func (p *loader) startGraph() {
 		}
 	}
 }
+
+// explainProfiles says which profiles the graph depends on: those that ssca cannot
+// decide about make the analysis incomplete, those that it chose for the assumed
+// build or that need an option are notes.
+func (p *loader) explainProfiles() {
+	seen := map[string]bool{}
+	list := func(kind func(*Effective) []choice, text func(choice) string) (out []string) {
+		for _, m := range p.modules {
+			for _, c := range kind(m.eff) {
+				if t := text(c); !seen[t] {
+					seen[t] = true
+					out = append(out, t)
+				}
+			}
+		}
+		return out
+	}
+	p.merged.Incomplete = append(p.merged.Incomplete, list(func(e *Effective) []choice { return e.open }, choice.undecidedText)...)
+	if chosen := list(func(e *Effective) []choice { return e.assumed }, func(c choice) string {
+		if c.active {
+			return c.String() + " is used"
+		}
+		return c.String() + " is not used"
+	}); len(chosen) > 0 {
+		p.merged.Notes = append(p.merged.Notes, "profiles decided for "+assumedBuild+": "+listSome(chosen))
+	}
+	if off := list(func(e *Effective) []choice { return e.inactive }, choice.String); len(off) > 0 {
+		p.merged.Notes = append(p.merged.Notes, "profiles that change the dependencies but are not used by a build without options, so they are not analysed: "+listSome(off))
+	}
+}
+
+// listSome joins the first five names and says how many follow.
+func listSome(names []string) string {
+	if n := len(names) - 5; n > 0 {
+		names = append(names[:5:5], fmt.Sprintf("… %d more", n))
+	}
+	return strings.Join(names, ", ")
+}
+
+// dropSnapshotRepositories removes the repositories that serve only SNAPSHOT
+// versions if the project can get none from them: Maven does not ask them for
+// anything else.
+func (p *loader) dropSnapshotRepositories() {
+	deps, plugins := false, slices.ContainsFunc(p.modules, func(m *module) bool { return m.eff.snapshotPlugins })
+	for id, c := range p.merged.Nodes {
+		deps = deps || id != p.merged.Root && (isSnapshot(c.Version) || Floating(c.Declared))
+	}
+	p.merged.Repositories = slices.DeleteFunc(p.merged.Repositories, func(r model.Repository) bool {
+		return r.SnapshotsOnly && (r.Plugin && !plugins || !r.Plugin && !deps)
+	})
+}
+
+func isSnapshot(version string) bool { return strings.HasSuffix(strings.ToUpper(version), "-SNAPSHOT") }
 
 // resolveModule adds the dependencies of a module to the graph.
 func (p *loader) resolveModule(ctx context.Context, m *module, opt common.Options) error {
@@ -321,15 +380,15 @@ func (d pomDep) unusable() string {
 // repositories that the POMs of the project declare and then, for a POM that
 // none of them is known to have, in the one it was read from.
 func setSources(g *model.Graph, repo *Repo) {
-	var declared []string
-	for _, r := range g.Repositories {
-		if !r.Plugin {
-			declared = append(declared, r.URL)
-		}
-	}
 	for id, c := range g.Nodes {
+		var declared []string
+		for _, r := range g.Repositories {
+			if !r.Plugin && (!r.SnapshotsOnly || isSnapshot(c.Version)) {
+				declared = append(declared, r.URL)
+			}
+		}
 		if from := repo.Origin(c.Namespace, c.Name, c.Version); from != "" && id != g.Root {
-			c.Sources = append(declared[:len(declared):len(declared)], from)
+			c.Sources = append(declared, from)
 		}
 	}
 }
@@ -559,8 +618,12 @@ func (s *source) Deps(ctx context.Context, name, version string, _ []string) ([]
 	if err != nil {
 		return nil, err
 	}
-	if len(e.Problems) > 0 {
-		s.noteProblems(name+":"+version, e.Problems)
+	problems := slices.Clone(e.Problems)
+	for _, c := range e.open {
+		problems = append(problems, c.undecidedText())
+	}
+	if len(problems) > 0 {
+		s.noteProblems(name+":"+version, problems)
 	}
 	var out []resolve.Dep
 	for _, d := range e.Deps {
@@ -586,7 +649,7 @@ func Floating(declared string) bool {
 		return false
 	}
 	v, ok := pinned(declared)
-	return !ok || v == "LATEST" || v == "RELEASE" || strings.HasSuffix(strings.ToUpper(v), "-SNAPSHOT")
+	return !ok || v == "LATEST" || v == "RELEASE" || isSnapshot(v)
 }
 
 func (s *source) Pinned(r string) (string, bool) { return pinned(r) }
