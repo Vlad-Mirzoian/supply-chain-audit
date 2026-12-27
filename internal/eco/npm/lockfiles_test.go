@@ -483,13 +483,13 @@ func TestKeysInAnotherCase(t *testing.T) {
 // yarn 1 takes quoted keys, a colon before a value and escapes in a quoted
 // text, and refuses a line that is indented in another way.
 func TestYarnV1Syntax(t *testing.T) {
-	es, err := parseYarnV1("# yarn lockfile v1\n\n\"lodash@^4\", \"lodash@>=4, <5\", \"\\u0061@1\":\r\n  \"version\" \"4.17.15\"\n  resolved: \"https://x/#a\"\n  Version \"4.17.21\"\n" +
+	es, err := parseYarnV1("# yarn lockfile v1\n\n\"lodash@^4\", \"lodash@>=4, <5\", \"\\u0061@1\":\r\n  \"version\" \"4.17.15\"\n  resolved: \"https://x/#a\"\n  integrity sha512-AQID\n  Version \"4.17.21\"\n" +
 		"  \"dependencies\" :\n    \"@a/b\" \"1 || 2\"\n    c d\n  permissions:\n    x true\n  optionalDependencies:\n    e \"^1\"\n\nb@1:\n  version \"1.0.0\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := es[0]
-	if len(es) != 2 || strings.Join(e.specs, " | ") != "lodash@^4 | lodash@>=4, <5 | a@1" || e.version != "4.17.15" || e.resolved != "https://x/#a" ||
+	if len(es) != 2 || strings.Join(e.specs, " | ") != "lodash@^4 | lodash@>=4, <5 | a@1" || e.version != "4.17.15" || e.resolved != "https://x/#a" || e.integrity != "sha512-AQID" ||
 		len(e.deps) != 3 || e.deps["@a/b"] != "1 || 2" || e.deps["c"] != "d" || !e.optional["e"] || e.optional["c"] || es[1].specs[0] != "b@1" {
 		t.Errorf("entries %+v %+v", e, es[1])
 	}

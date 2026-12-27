@@ -202,7 +202,7 @@ func TestLocalFolders(t *testing.T) {
 		{"pnpm 9, folder", "file:loc", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      loc: {specifier: 'file:loc', version: 'file:loc(p@1.0.0)'}\n    devDependencies:\n      a: {specifier: ^1, version: 1.0.0}\n" +
 			"packages:\n  loc@file:loc: {resolution: {directory: loc, type: directory}}\n  a@1.0.0: {resolution: {integrity: x}}\nsnapshots:\n  loc@file:loc(p@1.0.0):\n    dependencies: {a: 1.0.0}\n  a@1.0.0:\n    dependencies: {loc: 'file:loc(p@1.0.0)'}\n", "a@1.0.0 runtime"},
 		{"pnpm 9, folders that need each other", "file:loc", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      loc: {specifier: 'file:loc', version: 'file:loc'}\n    devDependencies:\n      a: {specifier: ^1, version: 1.0.0}\n" +
-			"packages:\n  loc@file:loc: {resolution: {directory: loc, type: directory}}\n  two@file:two: {resolution: {directory: two, type: directory}}\n  a@1.0.0: {resolution: {integrity: x}}\nsnapshots:\n  loc@file:loc:\n    dependencies: {two: 'file:two'}\n  two@file:two:\n    dependencies: {loc: 'file:loc', a: 1.0.0}\n    optionalDependencies: {gone: 1.0.0}\n  a@1.0.0: {}\n", "a@1.0.0 runtime"},
+			"packages:\n  loc@file:loc: {resolution: {directory: loc, type: directory}}\n  two@file:two: {resolution: {directory: two, type: directory}}\n  a@1.0.0: {resolution: {integrity: x}}\nsnapshots:\n  loc@file:loc:\n    dependencies: {two: 'file:two'}\n    optionalDependencies: {gone: 1.0.0}\n  two@file:two:\n    dependencies: {loc: 'file:loc', a: 1.0.0}\n    optionalDependencies: {gone: 1.0.0}\n  a@1.0.0: {}\n", "a@1.0.0 runtime"},
 		{"pnpm 6, folder", "file:loc", "pnpm-lock.yaml", "lockfileVersion: '6.0'\ndependencies:\n  loc: {specifier: 'file:loc', version: 'file:loc'}\ndevDependencies:\n  a: {specifier: ^1, version: 1.0.0}\n" +
 			"packages:\n  file:loc:\n    resolution: {directory: loc, type: directory}\n    name: loc\n    dependencies: {a: 1.0.0}\n  /a@1.0.0: {resolution: {integrity: x}}\n", "a@1.0.0 runtime"},
 		{"pnpm 9, archive", "file:loc.tgz", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      loc: {specifier: 'file:loc.tgz', version: 'file:loc.tgz'}\n    devDependencies:\n      a: {specifier: ^1, version: 1.0.0}\n" +
@@ -223,8 +223,8 @@ func TestLocalFolders(t *testing.T) {
 			got = append(got, s)
 		}
 		slices.Sort(got)
-		if s := strings.Join(got, ", "); s != c.want || len(g.Incomplete) > 0 {
-			t.Errorf("%s: %s, want %s; incomplete %q", c.name, s, c.want, g.Incomplete)
+		if s := strings.Join(got, ", "); s != c.want || len(g.Incomplete)+len(g.Notes) > 0 {
+			t.Errorf("%s: %s, want %s; incomplete %q, notes %q", c.name, s, c.want, g.Incomplete, g.Notes)
 		}
 	}
 }
