@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -36,11 +37,12 @@ type Rule struct {
 	roots  map[string]bool
 }
 
-// Exception suppresses a rule result for one component until it expires.
+// Exception suppresses a rule result for one component or file until it expires.
 type Exception struct {
 	Component string `yaml:"component"`
 	Finding   string `yaml:"finding"`
 	Rule      string `yaml:"rule"`
+	File      string `yaml:"file"` // of a CI finding: path of the workflow in the repository
 	Reason    string `yaml:"reason"`
 	Expires   string `yaml:"expires"`
 }
@@ -124,9 +126,10 @@ const Baseline = `- id: known-malicious
 // Default is used when no policy file is given. It contains the rules of
 // the example policy of the thesis (thresholds, known-malicious,
 // exploited-in-runtime, provenance-regression, provenance-missing, cooldown,
-// unpinned-ci-action) and seven more: critical-reachable-cve,
-// integrity-failure, unsigned-artifact, dependency-confusion (fail),
-// lockfile-notes, untrusted-builder and provenance-unavailable (warn).
+// unpinned-ci-action) and nine more: critical-reachable-cve,
+// integrity-failure, unsigned-artifact, dependency-confusion, critical-ci-finding
+// (fail), lockfile-notes, untrusted-builder, provenance-unavailable and
+// serious-ci-finding (warn).
 const Default = `thresholds:
   fail_on_band: critical
   warn_on_band: high
@@ -171,6 +174,12 @@ rules:
     action: warn
   - id: unpinned-ci-action
     when: ci.action_ref_type != 'sha'
+    action: warn
+  - id: critical-ci-finding
+    when: finding.kind == 'ci' and finding.severity == 'critical'
+    action: fail
+  - id: serious-ci-finding
+    when: finding.kind == 'ci' and finding.severity == 'high' and not (finding.rule startswith 'unpinned-')
     action: warn
 `
 
@@ -361,15 +370,18 @@ func (p *Policy) setDefaults() {
 
 func (p *Policy) checkExceptions() error {
 	for _, e := range p.Exceptions {
-		if strings.TrimSpace(e.Component+e.Finding+e.Rule) == "" {
+		if e.File != "" && e.Component != "" {
+			return fmt.Errorf("policy: an exception names a component or a file, not both (%s, %s)", e.Component, e.File)
+		}
+		if strings.TrimSpace(e.Component+e.Finding+e.Rule+e.File) == "" {
 			// it would suppress every violation of every rule
-			return fmt.Errorf("policy: an exception must name a component, a finding or a rule (reason %q)", e.Reason)
+			return fmt.Errorf("policy: an exception must name a component, a file, a finding or a rule (reason %q)", e.Reason)
 		}
 		if strings.TrimSpace(e.Reason) == "" {
-			return fmt.Errorf("policy: exception for %s has no reason", e.Component)
+			return fmt.Errorf("policy: exception for %s has no reason", e.Component+e.File)
 		}
 		if _, err := time.Parse("2006-01-02", e.Expires); err != nil {
-			return fmt.Errorf("policy: exception for %s needs an expiry date (YYYY-MM-DD)", e.Component)
+			return fmt.Errorf("policy: exception for %s needs an expiry date (YYYY-MM-DD)", e.Component+e.File)
 		}
 	}
 	return nil
@@ -639,7 +651,7 @@ func (e *evaluation) holds(r *Rule, env map[string]any, subject string) bool {
 // settled (a violation or an exception).
 func (e *evaluation) record(r *Rule, v Violation) bool {
 	v.Rule, v.Action = r.ID, r.Action
-	if ex := e.p.exception(v.Component, v.Finding, r.ID, e.sub.Now); ex != "" {
+	if ex := e.p.exception(v, r.ID, e.sub.Now); ex != "" {
 		v.Excepted = ex
 		e.d.Excepted = append(e.d.Excepted, v)
 		return true
@@ -736,7 +748,7 @@ func (e *evaluation) expiredExceptions() {
 		if x.Rule != "" {
 			what = "rule " + x.Rule
 		}
-		e.d.Warnings = append(e.d.Warnings, Violation{Rule: "exception-expired", Action: "warn", Component: x.Component, Finding: x.Finding,
+		e.d.Warnings = append(e.d.Warnings, Violation{Rule: "exception-expired", Action: "warn", Component: x.Component, Finding: x.Finding, File: x.File,
 			Message: fmt.Sprintf("exception for %s expired on %s (%s)", what, x.Expires, x.Reason)})
 	}
 }
@@ -759,13 +771,17 @@ func onlyComponent(roots map[string]bool) bool {
 	return len(roots) > 0
 }
 
-func (p *Policy) exception(comp, finding, rule string, now time.Time) string {
+func (p *Policy) exception(v Violation, rule string, now time.Time) string {
+	comp, finding := v.Component, v.Finding
 	for _, e := range p.Exceptions {
 		exp, _ := time.Parse("2006-01-02", e.Expires)
 		if now.After(exp.Add(24 * time.Hour)) {
 			continue // expired exceptions no longer apply
 		}
 		if e.Component != "" && !(comp == e.Component || strings.HasPrefix(comp, e.Component+"@")) {
+			continue
+		}
+		if e.File != "" && path.Clean(e.File) != v.File {
 			continue
 		}
 		if e.Finding != "" && e.Finding != finding {
