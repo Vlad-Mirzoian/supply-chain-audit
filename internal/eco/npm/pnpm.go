@@ -64,7 +64,7 @@ func (e pnpmPkg) folder(k string) bool {
 // source returns the address of the package with the key k ("" for the registry).
 // The type decides, as in pnpm: an entry of the type git is cloned, even if it has
 // a tarball too. "node@runtime:24.0.0" is Node.js itself, which pnpm takes from
-// nodejs.org.
+// the servers of the Node.js project (for Alpine Linux, musl, from the second one).
 func (e pnpmPkg) source(k string) string {
 	r := e.Resolution
 	parts := []pnpmResolution{r}
@@ -78,7 +78,8 @@ func (e pnpmPkg) source(k string) string {
 		}
 	}
 	for _, p := range parts {
-		if !strings.HasPrefix(k, "node@runtime:") || p.Type != "binary" || !strings.HasPrefix(p.URL, "https://nodejs.org/") {
+		if !strings.HasPrefix(k, "node@runtime:") || p.Type != "binary" ||
+			!strings.HasPrefix(p.URL, "https://nodejs.org/") && !strings.HasPrefix(p.URL, "https://unofficial-builds.nodejs.org/") {
 			s := "a source of the type " + strconv.Quote(r.Type) // never an address that looks like a mirror
 			if from := p.address(); from != "" && !strings.HasPrefix(from, s) {
 				s += " (" + from + ")"

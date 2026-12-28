@@ -519,7 +519,7 @@ func TestPnpmSource(t *testing.T) {
 		{"runtime:1.0.0", "type: binary, url: 'https://nodejs.org/a.tgz'", ""},
 		{"runtime:1.0.0", "type: binary, url: 'https://nodejs.org.evil.example/a.tgz'", `a source of the type "binary" (https://nodejs.org.evil.example/a.tgz)`},
 		{"runtime:1.0.0", "type: binary", `a source of the type "binary"`},
-		{"runtime:1.0.0", "type: variations, variants: [" + node + ", " + node + "]", ""},
+		{"runtime:1.0.0", "type: variations, variants: [" + node + ", {resolution: {type: binary, url: 'https://unofficial-builds.nodejs.org/download/a-musl.tgz'}}]", ""},
 		{"runtime:1.0.0", "type: variations, variants: [" + node + ", {resolution: {type: binary, url: 'https://evil.example/b.tgz'}}]", `a source of the type "variations" (https://evil.example/b.tgz)`},
 		{"runtime:1.0.0", "type: variations, variants: [" + node + ", {resolution: {tarball: 'https://evil.example/b.tgz'}}]", `a source of the type "variations" (https://evil.example/b.tgz)`},
 		{"runtime:1.0.0", "type: variations, variants: [{resolution: {tarball: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz'}}, {resolution: {tarball: 'https://evil.example/b.tgz'}}]", `a source of the type "variations" (https://registry.npmjs.org/a/-/a-1.0.0.tgz)`},
