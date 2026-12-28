@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -573,6 +574,22 @@ func TestYarnKeyDecidesSource(t *testing.T) {
 			t.Errorf("%s without an address: %+v, want the source %q", tc.spec, cs, tc.want)
 		}
 	}
+	// several keys: the one that yarn clones counts, and one that names a version
+	// of the registry makes the entry a package
+	dep := map[string]string{`"a@file:../a", a@^1`: "^1", `"a@https://x.example/a.tgz", "a@git+https://x.example/a.git"`: "https://x.example/a.tgz"}
+	for keys, want := range map[string]string{
+		`"a@https://x.example/a.tgz", "a@git+https://x.example/a.git"`: "git+https://x.example/a.git",
+		`"a@file:../a", a@^1`: "file:../a",
+	} {
+		g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"` + dep[keys] + `"}}`,
+			"yarn.lock": "# yarn lockfile v1\n\n" + keys + ":\n  version \"1.0.0\"\n"}, true)
+		if err != nil {
+			t.Fatal(keys, err)
+		}
+		if cs := g.Components(); len(cs) != 1 || cs[0].Resolved != want {
+			t.Errorf("%s: %+v, want the source %q", keys, cs, want)
+		}
+	}
 	g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"file:../a"}}`,
 		"yarn.lock": "# yarn lockfile v1\n\n\"a@file:../a\":\n  version \"1.0.0\"\n  dependencies:\n    b \"^1\"\n\nb@^1:\n  version \"1.0.0\"\n"}, true)
 	if err != nil {
@@ -580,5 +597,32 @@ func TestYarnKeyDecidesSource(t *testing.T) {
 	}
 	if cs := g.Components(); len(cs) != 1 || cs[0].Name != "b" || len(g.Incomplete) != 0 {
 		t.Errorf("folder: %+v, incomplete %v; want b only", cs, g.Incomplete)
+	}
+}
+
+// The address after a name can have an "@" too; it does not belong to the name.
+func TestNameBeforeAddress(t *testing.T) {
+	for spec, want := range map[string]string{
+		"a@^1": "a", "@a/b@^1": "@a/b", "a": "a", "@a/b": "@a/b", "x@npm:y@^1": "x", "x@patch:x@npm%3A1.0.0#./p.patch": "x",
+		"a@git+ssh://git@github.com/a/a.git#v1": "a", "@a/b@https://u:p@x.example/b.tgz": "@a/b",
+	} {
+		if got := yarnName(spec); got != want {
+			t.Errorf("%s: name %q, want %q", spec, got, want)
+		}
+	}
+	const git = "git+ssh://git@github.com/x/a.git#0123456"
+	g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"git+ssh://git@github.com/x/a.git","c":"npm:@s/b@^1"}}`,
+		"pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a:\n        specifier: git+ssh://git@github.com/x/a.git\n        version: " + git +
+			"\n      c:\n        specifier: npm:@s/b@^1\n        version: '@s/b@1.0.0'\npackages:\n  a@" + git + ":\n    resolution: {commit: '0123456', repo: git@github.com:x/a.git, type: git}\n    version: 2.0.0\n" +
+			"  '@s/b@1.0.0':\n    resolution: {integrity: sha512-AA==}\nsnapshots:\n  a@" + git + ": {}\n  '@s/b@1.0.0': {}\n"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range g.Components() {
+		got = append(got, c.FullName()+"@"+c.Version)
+	}
+	if want := []string{"@s/b@1.0.0", "a@2.0.0"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) || len(g.Incomplete) != 0 {
+		t.Errorf("packages %v, want %v; incomplete %v", got, want, g.Incomplete)
 	}
 }

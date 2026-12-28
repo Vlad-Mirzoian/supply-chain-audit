@@ -75,15 +75,27 @@ func (e *yarnEntry) name() string {
 	return name
 }
 
-// address returns the first address in a key of the entry that is not one of the
-// registry: "a@git+https://...", "a@user/project", "a@file:x", "a@https://.../a.tgz".
-func (e *yarnEntry) address() string {
+// address returns the address in the keys of the entry, "" if they name only
+// versions of the registry: "a@git+https://...", "a@user/project", "a@file:x",
+// "a@https://.../a.tgz". Of several, one that is no file on a web server counts.
+func (e *yarnEntry) address() (from string) {
 	for _, s := range e.specs {
-		if at := strings.Index(s[min(1, len(s)):], "@") + 1; at > 0 {
-			if r := s[at+1:]; strings.ContainsAny(r, ":/") && !strings.HasPrefix(r, "npm:") {
-				return r
-			}
+		r := keyRange(s)
+		if !strings.ContainsAny(r, ":/") || strings.HasPrefix(r, "npm:") {
+			continue
 		}
+		if !IsTarball(r) {
+			return r
+		}
+		from = cmp.Or(from, r)
+	}
+	return from
+}
+
+// keyRange returns what follows the name in a key: "^1" in "@a/b@^1".
+func keyRange(spec string) string {
+	if at := nameEnd(spec); at > 0 {
+		return spec[at+1:]
 	}
 	return ""
 }
@@ -101,26 +113,33 @@ func (e *yarnEntry) source() string {
 }
 
 // folder reports whether an entry of yarn 1 is a folder of the project, which is
-// no package: a file: or link: key and neither an address nor a hash.
+// no package: every key names a folder, and it has neither an address nor a hash.
 func (e *yarnEntry) folder() bool {
-	from := e.address()
-	return e.resolved+e.integrity == "" && !strings.HasSuffix(from, ".tgz") && !strings.HasSuffix(from, ".tar.gz") && !strings.HasSuffix(from, ".tar") &&
-		(strings.HasPrefix(from, "file:") || strings.HasPrefix(from, "link:") || strings.HasPrefix(from, "./") || strings.HasPrefix(from, "../"))
+	return e.resolved+e.integrity == "" && len(e.specs) > 0 && !slices.ContainsFunc(e.specs, func(s string) bool {
+		r := keyRange(s)
+		archive := strings.HasSuffix(r, ".tgz") || strings.HasSuffix(r, ".tar.gz") || strings.HasSuffix(r, ".tar")
+		return archive || !strings.HasPrefix(r, "file:") && !strings.HasPrefix(r, "link:") && !strings.HasPrefix(r, "./") && !strings.HasPrefix(r, "../")
+	})
 }
 
 // yarnName returns the package name of a key: an alias
 // ("codemirror5@npm:codemirror@^5.65") is named by its alias, a patched
-// package ("x@patch:x@npm%3A1.0.0#./p.patch") by the package.
+// package ("x@patch:x@npm%3A1.0.0#./p.patch") by the package. The address after
+// the name can have an "@" too ("x@git+ssh://git@github.com/x/x.git").
 func yarnName(spec string) string {
-	for _, proto := range []string{"@npm:", "@patch:"} {
-		if j := strings.Index(spec, proto); j > 0 {
-			return spec[:j]
-		}
-	}
-	if i := strings.LastIndex(spec, "@"); i > 0 {
-		return spec[:i]
+	if at := nameEnd(spec); at > 0 {
+		return spec[:at]
 	}
 	return spec
+}
+
+// nameEnd returns the place of the "@" after the name in "@a/b@^1", -1 if there is
+// none.
+func nameEnd(spec string) int {
+	if at := strings.Index(spec[min(1, len(spec)):], "@"); at >= 0 {
+		return at + 1
+	}
+	return -1
 }
 
 // yarnLock is a yarn.lock with the parts of the project that decide which

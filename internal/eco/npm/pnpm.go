@@ -225,7 +225,7 @@ func (v pnpmKeys) key(name, ver string) string {
 		// already a key in version 5 and 6: file:, an alias (/real/1.0.0), git
 		// (github.com/x/y/abc) or an address (@host/x.tgz)
 		return ver
-	case v.major >= 9 && strings.LastIndex(stripPeers(ver), "@") > 0: // alias "real@1.0.0"
+	case v.major >= 9 && !strings.Contains(yarnName(ver), ":") && nameEnd(stripPeers(ver)) > 0: // alias "real@1.0.0"
 		return ver
 	case v.major >= 9:
 		return name + "@" + ver
@@ -245,7 +245,10 @@ func (v pnpmKeys) parse(k string) (name, ver string) {
 		return k, ""
 	}
 	i := -1
-	if v.major >= 6 {
+	switch {
+	case v.major >= 9:
+		i = nameEnd(k) // the address after the name can have an "@" too
+	case v.major >= 6:
 		i = strings.LastIndex(k, "@")
 	}
 	if i <= 0 {
