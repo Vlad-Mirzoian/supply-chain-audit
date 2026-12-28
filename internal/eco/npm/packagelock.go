@@ -694,7 +694,7 @@ func (m *manifest) folders(dir string, pk map[string]lockPkg) []*manifest {
 	}
 	root := boundary.Root(dir)
 	for _, p := range sortedKeys(pk) {
-		if have[p] || strings.Contains(p, "node_modules/") || pk[p].Link || strings.HasPrefix(path.Clean(p)+"/", "../") {
+		if have[p] || strings.Contains(p, "node_modules/") || pk[p].Link || outside(dir, p) {
 			continue
 		}
 		if f := m.readFolder(root, dir, filepath.Join(dir, filepath.FromSlash(p))); f != nil {
@@ -703,6 +703,24 @@ func (m *manifest) folders(dir string, pk map[string]lockPkg) []*manifest {
 		}
 	}
 	return out
+}
+
+// outside reports whether a folder really is outside the project, whatever its path
+// looks like: "../app/lib" and a link can lead back into the project.
+func outside(dir, folder string) bool {
+	project, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(project, filepath.FromSlash(folder)))
+	if err != nil { // there is no such folder
+		return false
+	}
+	if project, err = filepath.EvalSymlinks(project); err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(project, real)
+	return err != nil || !filepath.IsLocal(rel)
 }
 
 // foldersFromManifests does the same as projectFromManifest for the folders of

@@ -30,6 +30,7 @@ wait, and a mirror with the same files no longer stops the build. Some checks ar
 - The packages of workspace members in a package-lock.json of version 1 are analysed. Before, they were left out without a message.
 - `FAIL` → warning: a package from a mirror whose SHA-512 value (npm) or hashes (Python) in the lockfile are those of the registry
   (`lockfile-notes`). Another hash, SHA-1 only, git and folders still fail.
+- `PASS` → `INCOMPLETE`: an answer of npm without the hash of a package or an answer of PyPI without the list of files. Such an answer is damaged.
 - New warning: a version that the public registry does not have.
 - `ci-audit`: a checkout under a privileged trigger is no longer critical if `actions/checkout` refuses the code of a fork (v7, and the last releases
   of v2 to v6) or if its condition admits only code of the same repository.

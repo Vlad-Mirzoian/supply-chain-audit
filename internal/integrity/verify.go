@@ -484,6 +484,9 @@ func (v *Verifier) npmHash(ctx context.Context, c *model.Component) ([]*model.Fi
 	if err != nil {
 		return out, HashResult{Status: HashUnavailable, Error: err.Error()}
 	}
+	if doc.Dist.Integrity == "" && doc.Dist.Shasum == "" { // the registry has a hash of every file, so this answer is damaged
+		return out, HashResult{Status: HashUnavailable, Error: "the answer of the registry for " + c.FullName() + "@" + c.Version + " has no hash of the package"}
+	}
 	out = append(out, v.npmTarball(c, copies, doc.Dist.Tarball)...)
 	if lock, _ := sriDigests(integrity...); len(lock) == 0 {
 		return out, HashResult{Status: HashNoLockfile}

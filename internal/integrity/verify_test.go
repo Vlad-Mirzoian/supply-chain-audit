@@ -169,6 +169,10 @@ func TestNPMHashAndSource(t *testing.T) {
 	other512 := "sha512-" + base64.StdEncoding.EncodeToString(x512[:])
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/qs/7.0.0" { // damaged
+			fmt.Fprint(w, `{"name":"qs","version":"7.0.0"}`)
+			return
+		}
 		if r.URL.Path != "/qs/1.0.0" {
 			http.NotFound(w, r)
 			return
@@ -216,6 +220,7 @@ func TestNPMHashAndSource(t *testing.T) {
 		{"local path", "1.0.0", "file:vendor/qs", nil, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
 		{"registry URL of another package", "1.0.0", srv.URL + "/evil/-/evil-1.0.0.tgz", nil, HashNoLockfile, "SSCA-LOCKFILE-SOURCE"},
 		{"unknown version", "9.9.9", "", []string{sri512}, HashNotFound, "SSCA-VERSION-NOT-FOUND"},
+		{"answer without a hash", "7.0.0", "", []string{other512 + " " + sri512}, HashUnavailable, ""},
 	}
 	for _, tc := range cases {
 		v := &Verifier{Net: netx.New(cache, false), Registries: []string{"https://npm.mirror.example/api/npm"}, Internal: "https://npm.acme.internal/"}
@@ -684,6 +689,24 @@ func TestPyPIHashesUnknown(t *testing.T) {
 		}
 		if got, _, _ = strings.Cut(got, ";"); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// An answer without the list of files is damaged; it does not mean that PyPI has no such version.
+func TestPyPIAnswerWithoutFiles(t *testing.T) {
+	body := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+	defer srv.Close()
+	old := pypi.Index
+	pypi.Index = srv.URL
+	defer func() { pypi.Index = old }()
+	for answer, want := range map[string]string{`{}`: HashUnavailable, `null`: HashUnavailable, `{"name":"demo","files":null}`: HashUnavailable, `{"name":"demo","files":[]}`: HashNoReference} {
+		body = answer
+		c := model.NewComponent(model.PyPI, "", "demo", "1.0")
+		c.Integrity = []string{"sha256:aa22"}
+		if _, _, h := (&Verifier{Net: netx.New("", false)}).checkOne(context.Background(), c); h.Status != want {
+			t.Errorf("%s: %+v, want %s", answer, h, want)
 		}
 	}
 }
