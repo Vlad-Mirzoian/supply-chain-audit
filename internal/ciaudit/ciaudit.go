@@ -193,10 +193,15 @@ func deref(n *yaml.Node) *yaml.Node {
 // mapGet returns the value of key in a mapping, following aliases and merge
 // keys ("<<: *defaults"); an explicit key wins over a merged one.
 func mapGet(n *yaml.Node, key string) *yaml.Node {
-	return mapGetDepth(n, key, 0)
+	return mapGetDepth(n, func(k string) bool { return k == key }, 0)
 }
 
-func mapGetDepth(n *yaml.Node, key string, depth int) *yaml.Node {
+// input returns an input of an action; GitHub does not look at the case of its name.
+func input(with *yaml.Node, name string) *yaml.Node {
+	return mapGetDepth(with, func(k string) bool { return strings.EqualFold(k, name) }, 0)
+}
+
+func mapGetDepth(n *yaml.Node, is func(key string) bool, depth int) *yaml.Node {
 	n = deref(n)
 	if n == nil || n.Kind != yaml.MappingNode || depth > 10 {
 		return nil
@@ -204,7 +209,7 @@ func mapGetDepth(n *yaml.Node, key string, depth int) *yaml.Node {
 	var merged []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
-		if k.Value == key && k.Tag != "!!merge" {
+		if is(k.Value) && k.Tag != "!!merge" {
 			return deref(v)
 		}
 		if k.Tag == "!!merge" {
@@ -216,7 +221,7 @@ func mapGetDepth(n *yaml.Node, key string, depth int) *yaml.Node {
 		}
 	}
 	for _, m := range merged {
-		if v := mapGetDepth(m, key, depth+1); v != nil {
+		if v := mapGetDepth(m, is, depth+1); v != nil {
 			return v
 		}
 	}
@@ -304,7 +309,10 @@ func auditGitHub(dir, file string) ([]*model.Finding, []localRef, error) {
 	// requests from forks
 	tr := triggers(on)
 	fl := flags{privileged: tr["pull_request_target"] || tr["workflow_run"] || tr["issue_comment"], workflowRun: tr["workflow_run"]}
-	fl.fork = fork{pr: fl.privileged, run: fl.privileged, comment: tr["issue_comment"]}
+	fl.fork = fork{pr: fl.privileged, run: fl.privileged}
+	for event := range tr {
+		fl.fork.unchecked = fl.fork.unchecked || !checkedEvents[event]
+	}
 	c.checkPermissions(root)
 	var refs []localRef
 	for _, j := range jobs(root) {

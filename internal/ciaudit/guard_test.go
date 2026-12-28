@@ -70,6 +70,7 @@ func TestCheckoutSeverity(t *testing.T) {
 		"checkout":                      {job("", co), model.SevCritical},
 		"checkout, own branches":        {job(isOwnPR, co), model.SevMedium},
 		"checkout, step with condition": {job("", "      - name: x\n        if: "+isOwnPR+"\n        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n        with: {ref: '${{ github.head_ref }}'}\n"), model.SevMedium},
+		"input in capital letters":      {job("", strings.ReplaceAll(co, "{ref:", "{REF:")), model.SevCritical},
 		"another job has the condition": {job(isOwnPR, "      - run: echo\n") + "  b:\n    steps:\n" + co, model.SevCritical},
 		"gh pr checkout":                {job("", "      - run: gh pr checkout 1\n"), model.SevCritical},
 		"fetch":                         {job("", fetch), model.SevCritical},
@@ -146,6 +147,14 @@ func TestCheckoutRefusesForks(t *testing.T) {
 		{"workflow_run", "actions/checkout@v7", "", model.SevMedium},
 		{"issue_comment", "actions/checkout@v7", "", model.SevCritical},
 		{"[pull_request_target, issue_comment]", "actions/checkout@v7", "", model.SevCritical},
+		{"[pull_request_target, issues]", "actions/checkout@v7", "", model.SevCritical},
+		{"[workflow_run, workflow_call]", "actions/checkout@v7", "", model.SevCritical},
+		{"[workflow_run, push, workflow_dispatch]", "actions/checkout@v7", "", model.SevMedium},
+		{"pull_request_target", "actions/checkout@v7", ", Allow-Unsafe-PR-Checkout: true", model.SevCritical},
+		{"pull_request_target", "actions/checkout@" + unknown + " # v7.0.1", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@" + unknown + " # v6.1.0", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@" + unknown + " # v6.1.1", "", model.SevHigh},
+		{"pull_request_target", "actions/checkout@" + unknown + " # v7", "", model.SevHigh},
 	} {
 		dir := writeTree(t, map[string]string{".github/workflows/a.yml": "on: " + tc.on + "\npermissions: {}\njobs:\n  a:\n    steps:\n      - uses: " + tc.uses +
 			"\n        with: {ref: 'refs/pull/${{ github.event.number }}/merge'" + tc.with + "}\n"})

@@ -748,7 +748,8 @@ Checks of GitHub Actions:
   ssca knows these releases by their tags and commits. For the commit of a newer
   release it has only the comment behind it (`# v7.1.0`), so the finding is high. It
   stays critical with `allow-unsafe-pr-checkout`, with an older release, and if
-  `issue_comment` can start the job, where actions/checkout checks nothing.
+  another event that outsiders can start, for example `issue_comment`, starts the
+  workflow too: actions/checkout checks nothing then.
   A command such as `git fetch` or `gh pr checkout` is always critical.
 - **A condition admits only code of the same repository** (medium), and
   actions/checkout takes exactly this code:

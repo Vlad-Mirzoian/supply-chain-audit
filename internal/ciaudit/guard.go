@@ -2,6 +2,7 @@ package ciaudit
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,14 +37,16 @@ var (
 // fork says which code of a fork can get into a job with a privileged trigger.
 type fork struct {
 	pr, run bool
-	comment bool // the job can be started by issue_comment, which actions/checkout does not check
+	// unchecked: another event can start the job too, for example issue_comment, and
+	// actions/checkout checks nothing then (see refusal).
+	unchecked bool
 }
 
-func (f fork) or(g fork) fork { return fork{f.pr || g.pr, f.run || g.run, f.comment || g.comment} }
+func (f fork) or(g fork) fork { return fork{f.pr || g.pr, f.run || g.run, f.unchecked || g.unchecked} }
 
 // behind returns what is left behind the condition of a job or a step ("if:").
 func (f fork) behind(cond *yaml.Node) fork {
-	return fork{f.pr && !requires(cond, ownPR), f.run && !requires(cond, ownRun), f.comment}
+	return fork{f.pr && !requires(cond, ownPR), f.run && !requires(cond, ownRun), f.unchecked}
 }
 
 // checkout returns the input of actions/checkout that names the code of a pull request
@@ -51,7 +54,7 @@ func (f fork) behind(cond *yaml.Node) fork {
 // code there.
 func (f fork) checkout(with *yaml.Node) (line int, what string, own bool) {
 	for _, key := range []string{"ref", "repository"} {
-		r := mapGet(with, key)
+		r := input(with, key)
 		if r == nil || !headCheckout.MatchString(r.Value) {
 			continue
 		}
@@ -65,12 +68,21 @@ func (f fork) checkout(with *yaml.Node) (line int, what string, own bool) {
 	return line, what, own
 }
 
-// refusing are the first releases of actions/checkout, by major version, that take no
-// code of a fork under pull_request_target and workflow_run. The tags of the major
-// versions ("v4") have pointed to such a release since 20 July 2026.
-var refusing = map[int]int{2: 8, 3: 7, 4: 4, 5: 1, 6: 1}
+// checkedEvents are pull_request_target and workflow_run, under which actions/checkout
+// refuses the code of a fork, and events that no outsider can start with secrets.
+var checkedEvents = map[string]bool{"pull_request_target": true, "workflow_run": true,
+	"push": true, "workflow_dispatch": true, "schedule": true, "merge_group": true, "release": true,
+	"pull_request": true, "pull_request_review": true, "pull_request_review_comment": true}
 
-// refusingCommits are the commits of these releases: v2.8.0, v3.7.0, v4.4.0, v5.1.0,
+// refusing are the releases of actions/checkout, by major version, that take no code of
+// a fork: the first one and the last one that is known here. The tags of the major
+// versions ("v4") have pointed to such a release since 20 July 2026.
+var refusing = map[int]struct{ first, last [3]int }{
+	2: {[3]int{2, 8, 0}, [3]int{2, 8, 0}}, 3: {[3]int{3, 7, 0}, [3]int{3, 7, 0}}, 4: {[3]int{4, 4, 0}, [3]int{4, 4, 0}},
+	5: {[3]int{5, 1, 0}, [3]int{5, 1, 0}}, 6: {[3]int{6, 1, 0}, [3]int{6, 1, 0}}, 7: {[3]int{7, 0, 0}, [3]int{7, 0, 1}},
+}
+
+// refusingCommits are the commits of all these releases: v2.8.0, v3.7.0, v4.4.0, v5.1.0,
 // v6.1.0, v7.0.0 and v7.0.1.
 var refusingCommits = map[string]bool{
 	"0717577d45739eb3c851188b29f50ed6c0b2194e": true, "a37ce9120846195fa4ece8f58b268e6043cb2f26": true,
@@ -79,38 +91,49 @@ var refusingCommits = map[string]bool{
 	"3d3c42e5aac5ba805825da76410c181273ba90b1": true,
 }
 
-var releaseTag = regexp.MustCompile(`^v?(\d{1,4})(?:\.(\d{1,4})(?:\.\d{1,4})?)?$`)
+var releaseTag = regexp.MustCompile(`^v?(\d{1,4})(?:\.(\d{1,4})(?:\.(\d{1,4}))?)?$`)
 
-func refusingTag(tag string) bool {
+// refusingTag reports whether the release with a tag takes no code of a fork, and
+// whether it can be one that is not known here ("v7" stands for the newest one).
+func refusingTag(tag string) (refuses, unknown bool) {
 	m := releaseTag.FindStringSubmatch(tag)
 	if m == nil {
-		return false
+		return false, false
 	}
-	major, _ := strconv.Atoi(m[1])
-	if major >= 7 {
-		return true
+	var v [3]int
+	for i := range v {
+		v[i], _ = strconv.Atoi(m[i+1])
 	}
-	first, ok := refusing[major]
-	minor, err := strconv.Atoi(m[2])
-	return ok && (err != nil || minor >= first)
+	known, ok := refusing[v[0]]
+	switch {
+	case v[0] > 7:
+		return true, true
+	case !ok:
+		return false, false
+	case m[2] == "":
+		return true, true
+	}
+	return slices.Compare(v[:], known.first[:]) >= 0, slices.Compare(v[:], known.last[:]) > 0
 }
 
 // refusal says whether a use of actions/checkout refuses the code of a fork: for sure
 // (medium: the workflow is wrong, but nothing of the fork is run), or only according
-// to the comment behind a commit that is not known here (high). "" stands for no.
+// to the comment behind a commit that is not known here (high). A comment that names a
+// known release behind another commit is wrong. "" stands for no.
 func (f fork) refusal(uses, with *yaml.Node) (severity string) {
-	allow := mapGet(with, "allow-unsafe-pr-checkout")
-	if f.comment || allow != nil && !strings.EqualFold(strings.TrimSpace(allow.Value), "false") {
+	allow := input(with, "allow-unsafe-pr-checkout")
+	if f.unchecked || allow != nil && !strings.EqualFold(strings.TrimSpace(allow.Value), "false") {
 		return ""
 	}
 	name, version, _ := strings.Cut(uses.Value, "@")
-	comment, _, _ := strings.Cut(strings.TrimLeft(uses.LineComment, "# "), " ")
-	switch {
-	case !strings.EqualFold(name, "actions/checkout"):
+	if !strings.EqualFold(name, "actions/checkout") {
 		return ""
-	case refusingTag(version), refusingCommits[strings.ToLower(version)]:
+	}
+	if refuses, _ := refusingTag(version); refuses || refusingCommits[strings.ToLower(version)] {
 		return model.SevMedium
-	case shaRef.MatchString(version) && refusingTag(comment):
+	}
+	comment, _, _ := strings.Cut(strings.TrimLeft(uses.LineComment, "# "), " ")
+	if refuses, unknown := refusingTag(comment); refuses && unknown && shaRef.MatchString(version) {
 		return model.SevHigh
 	}
 	return ""
