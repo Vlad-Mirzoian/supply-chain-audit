@@ -200,24 +200,24 @@ func (md *missingDeps) add(name, rng, from string) {
 	md.seen[name+"@"+rng+" (required by "+from+")"] = true
 }
 
-// checkManifest compares package.json with the lockfile: every dependency that
-// it declares must be locked, optional ones excepted, and inside the declared
-// range. locked returns the version that the lockfile gives the project for a
-// name; an empty version (a link, a folder) is not compared.
+// checkManifest compares a package.json, of the project or of one of its folders,
+// with the lockfile: every dependency that it declares must be locked, optional
+// ones excepted, and inside the declared range. locked returns the version that
+// the lockfile gives this folder for a name; an empty version (a link, a folder) is not compared.
 func (md *missingDeps) checkManifest(m *manifest, includeDev bool, locked func(name string) (version string, ok bool)) {
 	dev := devIf(m.DevDependencies, includeDev)
 	for _, l := range []map[string]string{m.Dependencies, dev} {
 		for _, n := range sortedKeys(l) {
 			_, optional := m.OptionalDependencies[n]
 			if _, ok := locked(n); !ok && !optional {
-				md.add(n, l[n], "package.json")
+				md.add(n, l[n], m.file())
 			}
 		}
 	}
 	for _, l := range []map[string]string{m.Dependencies, m.OptionalDependencies, dev} {
 		for _, n := range sortedKeys(l) {
 			if v, ok := locked(n); ok && v != "" {
-				md.checkRange(n, l[n], v)
+				md.checkRange(n, l[n], v, m.file())
 			}
 		}
 	}
@@ -226,7 +226,7 @@ func (md *missingDeps) checkManifest(m *manifest, includeDev bool, locked func(n
 // checkRange records a direct dependency whose locked version is outside the
 // SemVer range of package.json. Tags, aliases, git, file, link and workspace
 // references, URLs and GitHub shorthands are not ranges and are not checked.
-func (md *missingDeps) checkRange(name, rng, locked string) {
+func (md *missingDeps) checkRange(name, rng, locked, file string) {
 	r := strings.TrimSpace(rng)
 	if r == "" || r == "*" || strings.EqualFold(r, "x") || strings.ContainsAny(r, ":/#") {
 		return
@@ -235,16 +235,14 @@ func (md *missingDeps) checkRange(name, rng, locked string) {
 		return
 	}
 	if !Satisfies(locked, r) {
-		md.wrong[fmt.Sprintf("%s@%s (package.json: %s)", name, locked, r)] = true
+		md.wrong[fmt.Sprintf("%s@%s (%s: %s)", name, locked, file, r)] = true
 	}
 }
 
-// checkSpecifier records a direct dependency whose specifier in the pnpm
-// lockfile differs from package.json.
-func (md *missingDeps) checkSpecifier(name, spec, locked string) {
-	if locked != "" && strings.TrimSpace(spec) != strings.TrimSpace(locked) {
-		md.wrong[fmt.Sprintf("%s (lockfile: %s, package.json: %s)", name, locked, spec)] = true
-	}
+// differs records a direct dependency that the pnpm lockfile describes in another
+// way than package.json: another specifier or another list.
+func (md *missingDeps) differs(name, locked, file, declared string) {
+	md.wrong[fmt.Sprintf("%s (lockfile: %s, %s: %s)", name, locked, file, declared)] = true
 }
 
 func (md *missingDeps) badLink(path, target, name string) {

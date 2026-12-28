@@ -14,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
@@ -261,7 +262,7 @@ func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 	}
 	p := &pnpmGraph{g: model.NewGraph(rootComponent(m)), lf: lf, keys: lf.keys(), md: newMissing("pnpm-lock.yaml"), ids: map[string]string{}, folders: map[string]bool{}}
 	p.g.Inputs = []string{filepath.Base(file)}
-	p.checkImporter(m, includeDev)
+	p.checkImporters(filepath.Dir(file), m, includeDev)
 	for _, name := range sortedKeys(lf.Importers) {
 		imp := lf.Importers[name]
 		if name != "." {
@@ -281,41 +282,80 @@ func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 	return p.g, nil
 }
 
-// refs returns the references of a dependency in the lists of an importer.
-func (i pnpmImporter) refs(name string) []yaml.Node {
-	var out []yaml.Node
-	for _, l := range []map[string]yaml.Node{i.Dependencies, i.DevDependencies, i.OptionalDependencies} {
-		if r, ok := l[name]; ok {
-			out = append(out, r)
-		}
+// checkImporters compares the package.json of the project and of every workspace
+// member with its importer.
+func (p *pnpmGraph) checkImporters(dir string, m *manifest, includeDev bool) {
+	removed := map[string]bool{} // overridden name -> the override removes it
+	for k, v := range p.lf.Overrides {
+		n := overrideTarget(k)
+		removed[n] = removed[n] || strings.TrimSpace(v) == "-"
 	}
-	return out
+	p.checkImporter(m, p.lf.Importers["."], removed, includeDev)
+	root, seen := boundary.Root(dir), map[string]bool{filepath.Clean(dir): true}
+	var folders []string
+	for _, name := range sortedKeys(p.lf.Importers) {
+		folders = append(folders, filepath.Join(dir, filepath.FromSlash(name)))
+	}
+	for _, folder := range append(folders, m.pnpmMembers(root, dir)...) {
+		if seen[folder] {
+			continue
+		}
+		seen[folder] = true
+		f := m.readFolder(root, dir, folder)
+		if f == nil {
+			continue
+		}
+		imp, ok := p.lf.Importers[f.dir]
+		if !ok && common.Exists(folder, "pnpm-lock.yaml") {
+			continue // a project of its own (shared-workspace-lockfile=false)
+		}
+		p.checkImporter(f, imp, removed, includeDev)
+	}
+	p.g.Incomplete = append(p.g.Incomplete, m.unread...)
 }
 
-// checkImporter compares package.json with the importer of the project. pnpm
-// writes the specifier of an override ("overrides" of package.json or
-// pnpm-workspace.yaml) and records the overrides in the lockfile, which keeps
-// it in sync.
-func (p *pnpmGraph) checkImporter(m *manifest, includeDev bool) {
-	root, ok := p.lf.Importers["."]
-	if !ok {
-		return
+// depList is one of the dependency lists of a package.json and its importer.
+type depList struct {
+	name     string
+	declared map[string]string
+	locked   map[string]yaml.Node
+}
+
+// checkImporter compares a package.json with its importer. pnpm writes the
+// specifier of an override ("overrides" of package.json or pnpm-workspace.yaml)
+// and records the overrides in the lockfile, which keeps it in sync. A name in
+// two lists counts for one: optionalDependencies before dependencies before
+// devDependencies. A link: can be left out of the lockfile by a setting.
+func (p *pnpmGraph) checkImporter(m *manifest, imp pnpmImporter, removed map[string]bool, includeDev bool) {
+	lists := []depList{
+		{"optionalDependencies", m.OptionalDependencies, imp.OptionalDependencies},
+		{"dependencies", m.Dependencies, imp.Dependencies},
+		{"devDependencies", m.DevDependencies, imp.DevDependencies},
 	}
-	overridden := map[string]bool{}
-	for k := range p.lf.Overrides {
-		overridden[overrideTarget(k)] = true
-	}
-	for _, l := range []map[string]string{m.Dependencies, devIf(m.DevDependencies, includeDev)} {
-		for _, n := range sortedKeys(l) {
-			refs := root.refs(n)
-			if _, optional := m.OptionalDependencies[n]; len(refs) == 0 && !optional {
-				p.md.add(n, l[n], "package.json")
-			}
-			if overridden[n] {
+	seen := map[string]bool{}
+	for _, l := range lists {
+		for _, n := range sortedKeys(l.declared) {
+			spec := l.declared[n]
+			if seen[n] || l.name == "devDependencies" && !includeDev {
 				continue
 			}
-			for _, r := range refs {
-				p.md.checkSpecifier(n, l[n], depSpecifier(r))
+			seen[n] = true
+			if ref, ok := l.locked[n]; ok {
+				locked := depSpecifier(ref)
+				if _, overridden := removed[n]; !overridden && locked != "" && strings.TrimSpace(spec) != strings.TrimSpace(locked) {
+					p.md.differs(n, locked, m.file(), spec)
+				}
+				continue
+			}
+			in := slices.IndexFunc(lists, func(o depList) bool {
+				_, ok := o.locked[n]
+				return ok
+			})
+			switch {
+			case in >= 0:
+				p.md.differs(n, lists[in].name, m.file(), l.name)
+			case !removed[n] && !strings.HasPrefix(spec, "link:"):
+				p.md.add(n, spec, m.file())
 			}
 		}
 	}

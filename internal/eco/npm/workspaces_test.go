@@ -37,7 +37,7 @@ func TestMemberDirs(t *testing.T) {
 		"":                              ".",
 	} {
 		var got []string
-		dirs, unread := memberDirs(dir, dir, strings.Split(patterns, "|"))
+		dirs, unread := memberDirs(dir, dir, "package.json: the field workspaces", strings.Split(patterns, "|"))
 		if len(unread) > 0 {
 			t.Errorf("%s: %q", patterns, unread)
 		}
@@ -56,7 +56,7 @@ func TestMemberDirs(t *testing.T) {
 	}
 	many := strings.Repeat("{a,b}", 40)
 	for patterns, want := range map[string]string{many: "too many folders", "../*": "..: the workspace member cannot be read", strings.Repeat("**/", 50) + "a": ""} {
-		if _, unread := memberDirs(dir, dir, []string{patterns}); strings.Join(unread, "") != want && (want == "" || !strings.Contains(strings.Join(unread, ""), want)) {
+		if _, unread := memberDirs(dir, dir, "package.json: the field workspaces", []string{patterns}); strings.Join(unread, "") != want && (want == "" || !strings.Contains(strings.Join(unread, ""), want)) {
 			t.Errorf("%.20s: %q", patterns, unread)
 		}
 	}
