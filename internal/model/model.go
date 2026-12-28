@@ -455,6 +455,7 @@ func MakePURL(eco, namespace, name, version string) string {
 
 // NewComponent creates a component with its purl filled in.
 func NewComponent(eco, namespace, name, version string) *Component {
+	version = HideUser(version) // of a git dependency it can be the address
 	return &Component{
 		PURL: MakePURL(eco, namespace, name, version), Ecosystem: eco,
 		Namespace: namespace, Name: name, Version: version, Scope: ScopeRuntime,

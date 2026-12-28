@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"path"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -125,12 +124,8 @@ func indexNotes(g *model.Graph) []string {
 // pypiSimple is the address of PyPI in Component.Sources.
 const pypiSimple = "https://pypi.org/simple"
 
-// userInfo matches the credentials in the address of a private index, also an
-// address with a variable that is no valid URL.
-var userInfo = regexp.MustCompile(`://[^/?#\\]*@`)
-
 // withoutUser returns an address as the report can show it.
-func withoutUser(u string) string { return userInfo.ReplaceAllString(u, "://") }
+func withoutUser(u string) string { return model.WithoutUser(u) }
 
 // IsPyPIIndex reports whether an index URL from a lockfile is PyPI itself.
 func IsPyPIIndex(u string) bool {

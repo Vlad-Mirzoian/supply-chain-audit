@@ -14,6 +14,12 @@ import (
 // stderrOf runs the command line and returns its standard error.
 func stderrOf(t *testing.T, args ...string) string {
 	t.Helper()
+	return stderrDuring(t, func() { stdout(t, args...) })
+}
+
+// stderrDuring returns what f writes to the standard error.
+func stderrDuring(t *testing.T, f func()) string {
+	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -22,7 +28,7 @@ func stderrOf(t *testing.T, args ...string) string {
 	os.Stderr = w
 	done := make(chan []byte)
 	go func() { b, _ := io.ReadAll(r); done <- b }()
-	stdout(t, args...)
+	f()
 	w.Close()
 	os.Stderr = old
 	return string(<-done)

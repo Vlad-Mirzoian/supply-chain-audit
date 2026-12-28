@@ -97,6 +97,7 @@ func combine(dir string, parts []part) (*model.Graph, []string) {
 	}
 	sccs := graph.Tarjan(g)
 	g.Cycles = graph.Cycles(g, sccs)
+	g.HideUsers()
 	return g, ecos
 }
 
