@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -180,7 +181,7 @@ func (v *Verifier) pypiSource(c *model.Component) (from string, accepted bool) {
 // acceptedMirror reports whether an HTTPS repository is a mirror named in the
 // policy or the organisation's registry.
 func (v *Verifier) acceptedMirror(u string) bool {
-	if !strings.HasPrefix(strings.ToLower(u), "https://") {
+	if !strings.HasPrefix(strings.ToLower(u), "https://") || strings.Contains(u, model.HiddenUser) {
 		return false
 	}
 	for _, b := range append(append([]string{}, v.Registries...), v.Internal) {
@@ -423,6 +424,9 @@ func (v *Verifier) npmOrigin(resolved string) int {
 // underURL reports whether u lies below base; http and https are treated
 // alike, because the lockfile hash protects the download either way.
 func underURL(u, base string) bool {
+	if strings.Contains(u, model.HiddenUser) {
+		return false
+	}
 	strip := func(s string) string {
 		s = strings.ToLower(s)
 		for _, p := range []string{"https://", "http://"} {
@@ -523,8 +527,9 @@ func (v *Verifier) npmTarball(c *model.Component, entries []model.Copy, tarball 
 // has the SHA-512 value of the registry, an installer accepts only the file that
 // the registry has: the address is a mirror (ok) and no violation.
 func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.Copy) (f *model.Finding, ok bool) {
-	why, accept, differs := "", npmRegistries(c.FullName(), e.From, len(e.Integrity) > 0), false
-	if lock, odd := sriDigests(e.Integrity...); npm.IsTarball(e.From) && len(lock["sha512"]) > 0 {
+	lock, odd := sriDigests(e.Integrity...)
+	why, accept, differs := "", npmRegistries(c.FullName(), e.From, hashed(e.Integrity)), false
+	if npm.IsTarball(e.From) && len(lock["sha512"]) > 0 {
 		doc, err := npm.NewRegistry(v.Net).Version(ctx, c.FullName(), c.Version)
 		switch {
 		case errors.Is(err, netx.ErrNotFound):
@@ -564,11 +569,20 @@ func source(from string, accept []string) map[string]any {
 
 // offer adds the lines for "registries" of the policy that accept the source.
 func offer(ev map[string]any, accept ...string) map[string]any {
-	https := func(u string) bool { return strings.HasPrefix(strings.ToLower(u), "https://") }
+	https := func(u string) bool {
+		return strings.HasPrefix(strings.ToLower(u), "https://") && !strings.Contains(u, model.HiddenUser)
+	}
 	if len(accept) > 0 && !slices.ContainsFunc(accept, func(u string) bool { return !https(u) }) {
 		ev["registries"] = accept
 	}
 	return ev
+}
+
+// hashed reports whether an installer can compare a file with the values: only
+// complete SHA-512 values, and no other text.
+func hashed(integrity []string) bool {
+	digests, odd := sriDigests(integrity...)
+	return !odd && len(digests["sha512"]) > 0 && !slices.ContainsFunc(digests["sha512"], func(b []byte) bool { return len(b) != sha512.Size })
 }
 
 // npmRegistries returns the registry of a download address: what is before the name

@@ -26,7 +26,8 @@ func TestHideUser(t *testing.T) {
 func TestHideUsersKeepsDoubt(t *testing.T) {
 	const central = "repo.maven.apache.org/maven2"
 	for in, want := range map[string]string{
-		"https://" + central: "https://" + central, "https://${x}@" + central: "https://***@" + central, "https://bob:pw@" + central: "https://***@" + central,
+		"https://" + central: "https://" + central, "https://${x}@" + central: "https://***@" + central,
+		"https://bob:pw@" + central: "https://" + central, "https://bob@evil.example@" + central: "https://***@" + central,
 	} {
 		g := NewGraph(NewComponent(Maven, "g", "a", "1"))
 		g.Repositories = []Repository{{URL: in}}

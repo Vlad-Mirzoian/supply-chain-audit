@@ -9,6 +9,10 @@ import (
 // of a sentence or has a variable and is no valid URL.
 var userInfo = regexp.MustCompile(`://[^/?#\\\s]*@`)
 
+// HiddenUser stands for a user and password. No address with it is trusted: what it
+// hides is not known any more.
+const HiddenUser = "***@"
+
 // WithoutUser returns an address without user and password.
 func WithoutUser(u string) string { return userInfo.ReplaceAllString(u, "://") }
 
@@ -23,7 +27,7 @@ func HideUser(s string) string {
 		if m == "://git@" {
 			return m
 		}
-		return "://***@"
+		return "://" + HiddenUser
 	})
 }
 
@@ -47,9 +51,7 @@ func (g *Graph) HideUsers() {
 		hideAll(c.Sources)
 	}
 	for i := range g.Repositories {
-		// not WithoutUser: Maven fills in "https://${x}@repo.maven.apache.org/maven2",
-		// and x can name another server
-		g.Repositories[i].URL = HideUser(g.Repositories[i].URL)
+		g.Repositories[i].URL = repositoryURL(g.Repositories[i].URL)
 	}
 	for _, es := range g.Out {
 		for i := range es {
@@ -61,6 +63,17 @@ func (g *Graph) HideUsers() {
 	}
 	hideAll(g.Incomplete)
 	hideAll(g.Notes)
+}
+
+// repositoryURL returns the address of a repository without credentials. A user
+// with a variable leaves a mark: Maven fills in "https://${x}@repo.example/maven",
+// and x can name another server. So does a second "@", which not every client reads
+// in the same way.
+func repositoryURL(s string) string {
+	if u := userInfo.FindString(s); strings.ContainsAny(u, "$%{") || strings.Count(u, "@") > 1 {
+		return HideUser(s)
+	}
+	return WithoutUser(s)
 }
 
 func hideAll(ss []string) {

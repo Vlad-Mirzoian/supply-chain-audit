@@ -2,6 +2,7 @@ package integrity
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
@@ -66,5 +67,31 @@ func TestOfferedRegistries(t *testing.T) {
 	c.Downloads = []string{"https://storage.example/bucket/x.whl"}
 	if got := pypiRegistries(c, c.Downloads[0]); !slices.Equal(got, []string{"https://storage.example/bucket"}) {
 		t.Errorf("file outside PyPI: %q", got)
+	}
+}
+
+// An address whose user was removed is not trusted, even if the policy names it like
+// that, and it is not offered for the policy.
+func TestHiddenUserIsNotTrusted(t *testing.T) {
+	const repo = "https://***@repo.example/maven"
+	v := &Verifier{Registries: []string{repo, "https://***@npm.example"}}
+	fs := v.Repositories("pkg:maven/a/b@1", []model.Repository{{URL: repo, DeclaredIn: "a:b:1"}})
+	if len(fs) != 1 || fs[0].Evidence["registries"] != nil {
+		t.Errorf("repository: %+v", fs)
+	}
+	if o := v.npmOrigin("https://***@npm.example/ms/-/ms-2.0.0.tgz"); o != originForeign {
+		t.Errorf("npm: origin %d", o)
+	}
+}
+
+// Only a hash that npm would check counts as one.
+func TestOfferNeedsHash(t *testing.T) {
+	c := model.NewComponent(model.NPM, "", "ms", "2.0.0")
+	sum := "sha512-" + strings.Repeat("A", 86) + "=="
+	for integrity, want := range map[string]string{sum: "https://npm.example", "": "https://npm.example/ms/-", "x": "https://npm.example/ms/-", "sha512-x": "https://npm.example/ms/-", "SHA512-" + sum[7:]: "https://npm.example/ms/-"} {
+		e := model.Copy{From: "https://npm.example/ms/-/ms-2.0.0.tgz", Integrity: strings.Fields(integrity)}
+		if got := npmRegistries(c.FullName(), e.From, hashed(e.Integrity)); len(got) != 1 || got[0] != want {
+			t.Errorf("%q: %q, want %q", integrity, got, want)
+		}
 	}
 }
