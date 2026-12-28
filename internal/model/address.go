@@ -66,19 +66,33 @@ func (g *Graph) HideUsers() {
 	hideAll(g.Notes)
 }
 
-// chosen matches the variables of CI systems whose value the author of a pull request
-// chooses: the name of a branch or a tag, a title, a message.
-var chosen = regexp.MustCompile(`\$\{?(\w*_)?(REF|BRANCH|TAG|TITLE|MESSAGE|DESCRIPTION|AUTHOR|SLUG)(_\w*)?\b`)
+// variable matches a variable of a shell or a CI system in an address.
+var variable = regexp.MustCompile(`\$\{?(\w+)\}?`)
+
+// credential matches the names of variables that hold a user or a password. Any other
+// variable can have a value that the author of a pull request chooses, such as the
+// name of a branch or a title.
+var credential = regexp.MustCompile(`(?i)(^|_)(TOKEN|PASS|PASSWD|PASSWORD|PWD|PW|SECRET|KEY|APIKEY|PAT|CREDENTIALS?|AUTH|USER|USERNAME|LOGIN|ACTOR)\d*$`)
+
+// credentialsOnly reports whether every variable in the text holds a credential.
+func credentialsOnly(s string) bool {
+	for _, m := range variable.FindAllStringSubmatch(s, -1) {
+		if !credential.MatchString(m[1]) {
+			return false
+		}
+	}
+	return !strings.ContainsAny(variable.ReplaceAllString(s, ""), "${}")
+}
 
 // SourceURL returns the address of a package source without credentials. If they can
 // change the server, a mark (HiddenUser) stays, and the address is not trusted: an
 // installer fills in "https://${x}@pypi.org/simple", and x can be "evil.example/".
-// A variable for the password of a private server is usual. It is in doubt if an
-// outsider chooses its value, or if the server is public and needs no password. So
-// is a second "@", which not every client reads in the same way.
+// A variable with the password of a private server is usual. In doubt are one with
+// another name, any of them for a public server, which needs no password, and a
+// second "@", which not every client reads in the same way.
 func SourceURL(s string, public func(address string) bool) string {
 	u, plain := userInfo.FindString(s), WithoutUser(s)
-	if strings.HasSuffix(u, HiddenUser) || strings.Count(u, "@") > 1 || chosen.MatchString(u) || strings.ContainsAny(u, "$%{") && public(plain) {
+	if strings.HasSuffix(u, HiddenUser) || strings.Count(u, "@") > 1 || !credentialsOnly(u) || strings.ContainsAny(u, "$%{") && public(plain) {
 		return HideUser(s)
 	}
 	return plain
