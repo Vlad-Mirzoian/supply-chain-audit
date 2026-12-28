@@ -472,7 +472,8 @@ of sync and the analysis is incomplete:
   and for a `link` entry that points to a folder the lockfile does not
   describe. A package-lock.json entry without a version makes the analysis
   incomplete. In a workspace the package.json of every member is compared in the
-  same way, as `npm ci` and `pnpm install --frozen-lockfile` do it.
+  same way, as `npm ci` and `pnpm install --frozen-lockfile` do it. For npm this
+  also holds for the folder of a `file:` dependency, if it is in the project.
   The project's own dependencies come from package.json; a missing
   or different root entry of package-lock.json is a note. A yarn.lock that is
   not a lockfile is an error.

@@ -680,7 +680,9 @@ func projectFromManifest(g *model.Graph, pk map[string]lockPkg, m *manifest) {
 
 // folders returns the package.json files of the folders that the lockfile or
 // package.json names: the workspace members and the folders of file:
-// dependencies. npm reads them all and does not trust their entries.
+// dependencies. npm reads them all and does not trust their entries. A folder
+// outside the project is an exception: npm ci neither compares it nor installs
+// its dependencies, so its entry is used.
 func (m *manifest) folders(dir string, pk map[string]lockPkg) []*manifest {
 	out, have := []*manifest{}, map[string]bool{"": true, ".": true}
 	for _, wm := range m.members {
@@ -692,7 +694,7 @@ func (m *manifest) folders(dir string, pk map[string]lockPkg) []*manifest {
 	}
 	root := boundary.Root(dir)
 	for _, p := range sortedKeys(pk) {
-		if have[p] || strings.Contains(p, "node_modules/") || pk[p].Link {
+		if have[p] || strings.Contains(p, "node_modules/") || pk[p].Link || strings.HasPrefix(path.Clean(p)+"/", "../") {
 			continue
 		}
 		if f := m.readFolder(root, dir, filepath.Join(dir, filepath.FromSlash(p))); f != nil {

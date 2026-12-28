@@ -640,6 +640,8 @@ snapshots:
 		{"npm member that is gone", npmLock(entry + `,"packages/old":{"version":"1.0.0","dependencies":{"ms":"2.1.3"}}`), `"dependencies":{"ms":"2.1.3"}`, nil, ""},
 		{"npm folder that is no member", npmLock(entry + `,"node_modules/l":{"resolved":"local/l","link":true},"local/l":{"version":"1.0.0"}`), `"dependencies":{"ms":"2.1.3"}`,
 			map[string]string{"local/l/package.json": `{"name":"l","version":"1.0.0","dependencies":{"qs":"6"}}`}, "qs@6 (required by local/l/package.json)"},
+		{"npm folder that is no member, other range", npmLock(entry + `,"node_modules/l":{"resolved":"local/l","link":true},"local/l":{"version":"1.0.0","dependencies":{"ms":"2.1.3"}}`), `"dependencies":{"ms":"2.1.3"}`,
+			map[string]string{"local/l/package.json": `{"name":"l","version":"1.0.0","dependencies":{"ms":"2.0.0"}}`}, "ms@2.1.3 (local/l/package.json: 2.0.0)"},
 		{"npm member that cannot be read", npmLock(entry), `"dependencies":[`, nil, "packages/a/package.json: the workspace member cannot be read"},
 		{"npm lockfile version 1", `{"lockfileVersion":1,"dependencies":{"a":{"version":"file:packages/a"}}}`, `"dependencies":{"ms":"2.1.3"}`, nil, "ms@2.1.3 (required by packages/a/package.json)"},
 		{"npm lockfile version 1 in sync", `{"lockfileVersion":1,"dependencies":{"a":{"version":"file:packages/a","requires":{"ms":"2.1.3"}},"ms":{"version":"2.1.3"}}}`, `"dependencies":{"ms":"2.1.3"}`, nil, ""},
@@ -684,6 +686,13 @@ snapshots:
 		if got := strings.Join(g.Incomplete, "; "); tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: incomplete %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	// npm ci does not compare a folder outside the project
+	outside, err := project(t, map[string]string{"../lib/package.json": `{"name":"lib","version":"1.0.0","dependencies":{"ms":"2.0.0"}}`,
+		"package.json":      `{"name":"x","version":"1.0.0","dependencies":{"lib":"file:../lib","ms":"2.1.3"}}`,
+		"package-lock.json": `{"lockfileVersion":3,"packages":{"../lib":{"version":"1.0.0","dependencies":{"ms":"2.1.3"}},"node_modules/lib":{"resolved":"../lib","link":true},"node_modules/ms":{"version":"2.1.3"}}}`}, true)
+	if err != nil || len(outside.Incomplete) > 0 {
+		t.Errorf("folder outside the project: %+v, %v", outside, err)
 	}
 	// version 1 has no entries for folders, only packages of the members
 	g, err := project(t, map[string]string{"package.json": root, "packages/a/package.json": `{"name":"a","version":"1.0.0","dependencies":{"ms":"2.1.3"},"devDependencies":{"qs":"6.0.0"}}`,
