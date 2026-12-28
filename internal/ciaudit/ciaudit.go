@@ -193,10 +193,15 @@ func deref(n *yaml.Node) *yaml.Node {
 // mapGet returns the value of key in a mapping, following aliases and merge
 // keys ("<<: *defaults"); an explicit key wins over a merged one.
 func mapGet(n *yaml.Node, key string) *yaml.Node {
-	return mapGetDepth(n, key, 0)
+	return mapGetDepth(n, func(k string) bool { return k == key }, 0)
 }
 
-func mapGetDepth(n *yaml.Node, key string, depth int) *yaml.Node {
+// input returns an input of an action; GitHub does not look at the case of its name.
+func input(with *yaml.Node, name string) *yaml.Node {
+	return mapGetDepth(with, func(k string) bool { return strings.EqualFold(k, name) }, 0)
+}
+
+func mapGetDepth(n *yaml.Node, is func(key string) bool, depth int) *yaml.Node {
 	n = deref(n)
 	if n == nil || n.Kind != yaml.MappingNode || depth > 10 {
 		return nil
@@ -204,7 +209,7 @@ func mapGetDepth(n *yaml.Node, key string, depth int) *yaml.Node {
 	var merged []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
-		if k.Value == key && k.Tag != "!!merge" {
+		if is(k.Value) && k.Tag != "!!merge" {
 			return deref(v)
 		}
 		if k.Tag == "!!merge" {
@@ -216,7 +221,7 @@ func mapGetDepth(n *yaml.Node, key string, depth int) *yaml.Node {
 		}
 	}
 	for _, m := range merged {
-		if v := mapGetDepth(m, key, depth+1); v != nil {
+		if v := mapGetDepth(m, is, depth+1); v != nil {
 			return v
 		}
 	}
@@ -265,6 +270,7 @@ func scriptLine(n *yaml.Node) int {
 type flags struct {
 	privileged  bool // pull_request_target, workflow_run or issue_comment: secrets and a write token
 	workflowRun bool // artifacts of another run are those of the triggering run
+	fork        fork // code of a fork that can get there
 }
 
 // local returns the path of an action or reusable workflow of the same
@@ -303,6 +309,10 @@ func auditGitHub(dir, file string) ([]*model.Finding, []localRef, error) {
 	// requests from forks
 	tr := triggers(on)
 	fl := flags{privileged: tr["pull_request_target"] || tr["workflow_run"] || tr["issue_comment"], workflowRun: tr["workflow_run"]}
+	fl.fork = fork{pr: fl.privileged, run: fl.privileged}
+	for event := range tr {
+		fl.fork.unchecked = fl.fork.unchecked || !checkedEvents[event]
+	}
 	c.checkPermissions(root)
 	var refs []localRef
 	for _, j := range jobs(root) {
@@ -316,7 +326,9 @@ func auditGitHub(dir, file string) ([]*model.Finding, []localRef, error) {
 			}
 		}
 		c.checkJobImages(j)
-		refs = append(refs, c.auditSteps(items(mapGet(j.node, "steps")), fl)...)
+		in := fl
+		in.fork = fl.fork.behind(mapGet(j.node, "if"))
+		refs = append(refs, c.auditSteps(items(mapGet(j.node, "steps")), in)...)
 	}
 	if fl.privileged {
 		c.add("privileged-trigger", model.SevMedium, triggerLine(on, "pull_request_target", "workflow_run", "issue_comment"),
@@ -391,6 +403,8 @@ func (c *ctx) auditSteps(steps []*yaml.Node, fl flags) []localRef {
 	download, use := 0, 0 // of an artifact of the triggering run: the first line that fetches one and the first later line that runs commands
 	for _, st := range steps {
 		var s step
+		fl := fl
+		fl.fork = fl.fork.behind(mapGet(st, "if"))
 		if u := mapGet(st, "uses"); u != nil {
 			if _, ok := local(u.Value); ok {
 				refs = append(refs, localRef{path: u.Value, from: c.file, line: u.Line, fl: fl})
@@ -434,12 +448,9 @@ func (c *ctx) auditUses(u, with *yaml.Node, fl flags) step {
 	var s step
 	c.checkUses(u.Value, u.Line)
 	_, s.executes = local(u.Value)
-	if fl.privileged && strings.HasPrefix(u.Value, "actions/checkout") {
-		for _, key := range []string{"ref", "repository"} {
-			if r := mapGet(with, key); r != nil && headCheckout.MatchString(r.Value) {
-				c.untrustedCheckout(r.Line, r.Value)
-				break
-			}
+	if fl.privileged && strings.HasPrefix(strings.ToLower(u.Value), "actions/checkout") {
+		if line, what, own := fl.fork.checkout(with); line > 0 {
+			c.untrustedCheckout(line, what, own, fl.fork.refusal(u, with))
 		}
 	}
 	// actions/github-script evaluates its script input as JavaScript
@@ -485,9 +496,24 @@ func downloadsForeignArtifact(uses string, with *yaml.Node) bool {
 	return false
 }
 
-func (c *ctx) untrustedCheckout(line int, what string) {
-	c.add("untrusted-checkout", model.SevCritical, line,
-		"Privileged trigger checks out untrusted pull-request code",
+// untrustedCheckout reports a command or an action that gets the code of a pull
+// request or of the triggering run. It is critical unless a condition admits only code
+// of this repository (own) or actions/checkout refuses that of a fork (refusal: the
+// severity that is left, see fork.refusal).
+func (c *ctx) untrustedCheckout(line int, what string, own bool, refusal string) {
+	sev, title := model.SevCritical, "Privileged trigger checks out untrusted pull-request code"
+	switch {
+	case own:
+		sev, title = model.SevMedium, "Privileged trigger checks out the code of a pull request or run of this repository"
+		what += " (the condition admits only code of this repository)"
+	case refusal != "":
+		sev, title = refusal, "Privileged trigger asks for untrusted pull-request code, which actions/checkout refuses"
+		what += " (this release of actions/checkout fails for a fork; do not set allow-unsafe-pr-checkout)"
+		if refusal == model.SevHigh {
+			what += "; the release is known only from the comment behind the commit"
+		}
+	}
+	c.add("untrusted-checkout", sev, line, title,
 		"pull_request_target, workflow_run and issue_comment run with secrets; checking out the code of the pull request or of the triggering run lets an attacker run code with them (T-05, T-07): "+what)
 }
 
@@ -507,7 +533,7 @@ func auditActions(dir string, refs []localRef) (findings []*model.Finding, files
 			continue
 		}
 		old, seen := actions[f]
-		merged := flags{old.privileged || r.fl.privileged, old.workflowRun || r.fl.workflowRun}
+		merged := flags{old.privileged || r.fl.privileged, old.workflowRun || r.fl.workflowRun, old.fork.or(r.fl.fork)}
 		if seen && merged == old {
 			continue // already audited in this context
 		}
@@ -657,7 +683,7 @@ func (c *ctx) checkRun(run string, first int, fl flags) {
 		ln := first + i
 		t := strings.TrimSpace(l)
 		if fl.privileged && (ghPRCheckout.MatchString(t) || gitFetchCmd.MatchString(t) && (pullRef.MatchString(t) || headCheckout.MatchString(t))) {
-			c.untrustedCheckout(ln, t)
+			c.untrustedCheckout(ln, t, false, "")
 		}
 		if installCmd.MatchString(t) && !strings.Contains(t, "--ignore-scripts") {
 			c.add("install-scripts", model.SevMedium, ln, "Package installation runs install-time scripts",

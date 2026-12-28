@@ -7,8 +7,9 @@ ends with a verdict for the build:
 
 - **`FAIL`**: something breaks the policy, for example a package known to be
   malicious, a hash or a download address that does not match the registry, signs
-  of dependency confusion, or a critical or actively exploited vulnerability in
-  production code.
+  of dependency confusion, a critical or actively exploited vulnerability in
+  production code, or a CI workflow that lets a pull request run code with the
+  secrets of the repository.
 - **`INCOMPLETE`**: something could not be checked, for example a lockfile that
   was not read or a data source that did not answer. It is not reported as a pass.
 - **`PASS`**: nothing breaks the policy and the analysis has no known gap.
@@ -29,26 +30,28 @@ npm package that was published by an attacker in July 2025:
     ssca scan supply-chain-audit-demo-npm
 
 Without Go, take a ready-made program for Linux, macOS or Windows, see
-[Installation](#installation). The scan takes about five seconds and prints (shortened):
+[Installation](#installation). The scan takes about five seconds and prints:
 
 ```
-## ❌ ssca supply-chain audit: FAIL
+FAIL acme-orders-api 1.4.0 (npm, 103 packages)
 
-Project `pkg:npm/acme-orders-api@1.4.0` (npm), 103 components (5 direct, max depth 6), scanned in 4.6 s.
+Stops the build (1 package)
+  eslint-config-prettier 10.1.7 (direct, development)
+    known malicious release (MAL-2025-6022)
+    risk score 100 of 100; no fixed version is named
+
+Warnings (2)
+  qs 6.13.0 (brought in by express 4.21.2): 5 vulnerabilities, the worst is medium; risk score 59 of 100; fixed in 6.16.1
+  Version is not on the public registry: eslint-config-prettier 10.1.7
 
 Lockfile hashes: 102 of 103 components verified against the registry; 1 version not on the registry.
-
-### Policy violations (build blocked)
-
-| Rule | Component / file | Finding | Message |
-|---|---|---|---|
-| band-critical | `pkg:npm/eslint-config-prettier@10.1.7` |  | CRS 100.0 (critical) |
-| known-malicious | `pkg:npm/eslint-config-prettier@10.1.7` | MAL-2025-6022 | Malicious code in eslint-config-prettier (npm) |
+Policy: .ssca/policy.yaml (found in the project, extends the built-in policy).
+Full report: ssca-out/report.html (exit code 1)
 ```
 
 Do not run `npm install` in that branch. The full reports (HTML, Markdown, JSON,
-SARIF) and the SBOMs are in `ssca-out/`. CRS is the risk score of a component,
-from 0 to 100.
+SARIF) and the SBOMs are in `ssca-out/`; `--verbose` prints every vulnerability
+with a link.
 
 ## Audit your project
 
@@ -65,6 +68,24 @@ On GitHub the repository is an action, one step in a workflow:
 
 The complete workflow and the GitLab template are in [Use in CI](#use-in-ci),
 what blocks a build is set in the [policy](#policy).
+
+## First scan of an existing project
+
+Most projects have known vulnerabilities, so the first scan often ends with
+`FAIL`. To use it in CI from the first day:
+
+1. `ssca scan .` shows what stops the build, the most urgent first, and the version
+   that fixes it. Add `ssca-out/` to `.gitignore`.
+2. Update what is easy to update, and scan again.
+3. `ssca accept .` writes an exception for each known vulnerability that is left to
+   `.ssca/policy.yaml`. It holds for this version of the package and for 90 days.
+4. Look through the file, commit it and add the scan to [CI](#use-in-ci). A new
+   vulnerability, or one that is still there after 90 days, stops the build.
+
+`ssca accept` does not accept what is more than a known vulnerability: malicious
+releases, vulnerabilities that attackers use already, packages with another hash
+or from another source than expected, dependency confusion and dangerous
+workflows. It lists them, and you decide.
 
 ## Features
 
@@ -111,6 +132,7 @@ attached to the release.
 | Command | Purpose |
 |---|---|
 | `scan [dir]` | full audit with a verdict |
+| `accept [dir]` | write policy exceptions for the known vulnerabilities of the last scan |
 | `graph [dir]` | dependency graph summary, `--tree`, `--json` |
 | `sbom [dir]` | write SBOMs with suppliers, licenses and hashes from the registries (`--no-enrich`: lockfile data only, no network); `--validate FILE` scores an SBOM against the CISA minimum elements |
 | `diff A B` | compare two SBOMs; `release-vs-release` rates a newly added package with less than 7 days of release history as high |
@@ -128,8 +150,8 @@ Examples:
     ssca diff --mode release-vs-release old.cdx.json new.cdx.json
     ssca typosquat loadsh crossenv         # -> lodash, cross-env
 
-Main `scan` flags: `--recursive`, `--out`, `--policy`, `--vex`, `--offline`, `--now`,
-`--include-dev`, `--runtime-only`, `--reachability`. Every command prints its
+Main `scan` flags: `--recursive`, `--verbose`, `--out`, `--policy`, `--vex`, `--offline`,
+`--now`, `--include-dev`, `--runtime-only`, `--reachability`. Every command prints its
 flags with `-h` (or `ssca help COMMAND`); all details are in
 [docs/USAGE.md](docs/USAGE.md).
 

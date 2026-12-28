@@ -117,7 +117,7 @@
  ],
  "notes": [
   "4 lockfile entries are not reachable from the selected dependency groups",
-  "uv.lock: the hashes of packages from https://download.example/whl are not compared with PyPI: cext 1.0.0"
+  "uv.lock: packages from https://download.example/whl, not from PyPI: cext 1.0.0"
  ],
  "repositories": null,
  "root": {

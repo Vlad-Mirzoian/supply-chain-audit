@@ -1,13 +1,16 @@
 package npm
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
@@ -91,11 +94,12 @@ func parsePackageLock(file string, m *manifest, includeDev bool) (*model.Graph, 
 	g.Inputs = []string{filepath.Base(file)}
 	md := newMissing(filepath.Base(file))
 	if len(lf.Packages) > 0 {
-		parseLockV2(g, lf.Packages, m, includeDev, md)
+		parseLockV2(g, lf.Packages, m, m.folders(filepath.Dir(file), lf.Packages), includeDev, md)
 	} else {
 		parseLockV1(g, lf.Dependencies, m, includeDev, md)
 	}
 	md.report(g)
+	g.Incomplete = append(g.Incomplete, m.unread...)
 	g.ComputeDepths()
 	pruneUnreachable(g)
 	return g, nil
@@ -187,11 +191,16 @@ type lockV2 struct {
 	derived    map[string]reached // path -> scope derived from the dependency lists
 	required   map[string]bool    // paths that some dependency list requires
 	ids        map[string]string  // path -> purl
+	compared   map[string]bool    // projects whose package.json checkManifest compares
 }
 
-func parseLockV2(g *model.Graph, pk map[string]lockPkg, m *manifest, includeDev bool, md *missingDeps) {
+func parseLockV2(g *model.Graph, pk map[string]lockPkg, m *manifest, folders []*manifest, includeDev bool, md *missingDeps) {
 	projectFromManifest(g, pk, m)
-	l := &lockV2{g: g, pk: pk, includeDev: includeDev, md: md, ids: map[string]string{}}
+	foldersFromManifests(g, pk, folders, md)
+	l := &lockV2{g: g, pk: pk, includeDev: includeDev, md: md, ids: map[string]string{}, compared: map[string]bool{"": true}}
+	for _, f := range folders {
+		l.compared[f.dir] = true
+	}
 	// the project and the workspace members are the start entries
 	starts := slices.DeleteFunc(sortedKeys(pk), func(p string) bool { return !l.isProject(p) })
 	for _, p := range starts {
@@ -201,7 +210,9 @@ func parseLockV2(g *model.Graph, pk map[string]lockPkg, m *manifest, includeDev 
 	}
 	l.derived = prodScopes(starts, l.prodEdges)
 	l.required = requiredFrom(starts, l.requires)
-	md.checkManifest(m, includeDev, l.locked)
+	for _, f := range append([]*manifest{m}, folders...) {
+		md.checkManifest(f, includeDev, func(name string) (string, bool) { return l.locked(f.dir, name) })
+	}
 	l.checkLinks()
 	l.addNodes()
 	for _, p := range sortedKeys(pk) {
@@ -293,9 +304,10 @@ func (l *lockV2) requires(p string) []string {
 	return out
 }
 
-// locked returns the version of a direct dependency of the project.
-func (l *lockV2) locked(name string) (string, bool) {
-	p, ok := l.resolve("", name)
+// locked returns the version of a direct dependency of the project ("") or of
+// one of its folders.
+func (l *lockV2) locked(folder, name string) (string, bool) {
+	p, ok := l.resolve(folder, name)
 	if e := l.pk[p]; !e.Link && strings.Contains(p, "node_modules/") {
 		return e.Version, ok
 	}
@@ -352,15 +364,15 @@ func (l *lockV2) addNodes() {
 }
 
 // addEdges adds the dependencies of the entry at path p to the node id. Its
-// regular dependencies must have an entry; those of the project itself are
-// the list of package.json, which checkManifest compares.
+// regular dependencies must have an entry; those of the project and its folders
+// are the lists of package.json, which checkManifest compares.
 func (l *lockV2) addEdges(p, id string) {
 	e := l.pk[p]
 	add := func(deps map[string]string, s model.Scope, mustExist bool) {
 		for _, n := range sortedKeys(deps) {
 			to, ok := l.resolve(p, n)
 			if !ok {
-				if _, optional := e.OptionalDependencies[n]; mustExist && !optional && p != "" {
+				if _, optional := e.OptionalDependencies[n]; mustExist && !optional && !l.compared[p] {
 					l.md.add(n, deps[n], l.label(p))
 				}
 				continue
@@ -437,7 +449,7 @@ func attachExtraneous(g *model.Graph) {
 // of its parent.
 type lockV1 struct {
 	g          *model.Graph
-	m          *manifest
+	projects   map[string]*manifest // "" is the project, the others are the workspace members by name
 	includeDev bool
 	md         *missingDeps
 	inst       map[string]instance
@@ -453,17 +465,38 @@ type instance struct {
 }
 
 func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, includeDev bool, md *missingDeps) {
-	l := &lockV1{g: g, m: m, includeDev: includeDev, md: md, inst: map[string]instance{}, ids: map[string]string{}}
+	l := &lockV1{g: g, projects: map[string]*manifest{"": m}, includeDev: includeDev, md: md, inst: map[string]instance{}, ids: map[string]string{}}
 	l.addInstances(deps, "")
-	l.derived = prodScopes([]string{""}, l.prodEdges)
-	l.required = requiredFrom([]string{""}, l.requires)
+	for _, wm := range m.members {
+		if !l.isMember(wm.Name, wm) {
+			md.add(cmp.Or(wm.Name, wm.dir), cmp.Or(wm.Version, "*"), "the workspaces of package.json")
+		} else if wm.dir != "." {
+			g.Covers = append(g.Covers, wm.dir)
+		}
+		if wm.Name != "" && wm.dir != "." {
+			l.projects[wm.Name] = wm
+		}
+	}
+	starts := sortedKeys(l.projects)
+	l.derived = prodScopes(starts, l.prodEdges)
+	l.required = requiredFrom(starts, l.requires)
 	l.addNodes()
 	l.addEdges()
 	attachExtraneous(g)
-	md.checkManifest(m, includeDev, func(name string) (string, bool) {
-		d, ok := deps[name]
-		return d.Version, ok
-	})
+	for _, p := range starts {
+		md.checkManifest(l.projects[p], includeDev, func(name string) (string, bool) {
+			to, ok := l.resolve(p, name)
+			return l.inst[to].Version, ok
+		})
+	}
+}
+
+// isMember reports whether the entry p is the folder of a workspace member. Another
+// entry with the name of a member is a package that npm installs.
+func (l *lockV1) isMember(p string, m *manifest) bool {
+	d, ok := l.inst[p]
+	folder, local := strings.CutPrefix(d.Version, "file:")
+	return ok && p != "" && local && path.Clean(folder) == m.dir && d.Resolved == ""
 }
 
 func (l *lockV1) addInstances(deps map[string]lockV1Dep, parent string) {
@@ -494,8 +527,8 @@ func (l *lockV1) resolve(from, name string) (string, bool) {
 	}
 }
 
-// prodEdges lists the dependencies that decide the scope of an instance; "" is
-// the project with the lists of package.json.
+// prodEdges lists the dependencies that decide the scope of an instance; those
+// of the project and its members are the lists of package.json.
 func (l *lockV1) prodEdges(p string) []scopedEdge {
 	var out []scopedEdge
 	add := func(deps map[string]string, s model.Scope) {
@@ -505,9 +538,9 @@ func (l *lockV1) prodEdges(p string) []scopedEdge {
 			}
 		}
 	}
-	if p == "" {
-		add(l.m.Dependencies, model.ScopeRuntime)
-		add(l.m.OptionalDependencies, model.ScopeOptional)
+	if m := l.projects[p]; m != nil {
+		add(m.Dependencies, model.ScopeRuntime)
+		add(m.OptionalDependencies, model.ScopeOptional)
 	} else {
 		add(l.inst[p].Requires, model.ScopeRuntime)
 	}
@@ -517,8 +550,8 @@ func (l *lockV1) prodEdges(p string) []scopedEdge {
 // requires lists the instances that an instance needs in any scope.
 func (l *lockV1) requires(p string) []string {
 	lists := []map[string]string{l.inst[p].Requires}
-	if p == "" {
-		lists = []map[string]string{l.m.Dependencies, l.m.OptionalDependencies, l.m.DevDependencies}
+	if m := l.projects[p]; m != nil {
+		lists = []map[string]string{m.Dependencies, m.OptionalDependencies, m.DevDependencies}
 	}
 	var out []string
 	for _, deps := range lists {
@@ -554,10 +587,16 @@ func (i instance) identity() (name, version string) {
 
 // addNodes adds the instances of the selected scopes.
 func (l *lockV1) addNodes() {
-	hasDeps := len(l.m.Dependencies)+len(l.m.OptionalDependencies)+len(l.m.DevDependencies) > 0
+	hasDeps := false
+	for _, m := range l.projects {
+		hasDeps = hasDeps || len(m.Dependencies)+len(m.OptionalDependencies)+len(m.DevDependencies) > 0
+	}
 	skipped := map[string]bool{} // instances outside the selected scopes
 	var noVersion []string
 	for _, p := range sortedKeys(l.inst) {
+		if m := l.projects[p]; m != nil && l.isMember(p, m) {
+			continue
+		}
 		d := l.inst[p]
 		name, version := d.identity()
 		c := npmComponent(name, version)
@@ -600,10 +639,13 @@ func (l *lockV1) addEdges() {
 		}
 		l.link(p, l.ids[p], deps, "")
 	}
-	l.link("", l.g.Root, l.m.Dependencies, model.ScopeRuntime)
-	l.link("", l.g.Root, l.m.OptionalDependencies, model.ScopeOptional)
-	if l.includeDev {
-		l.link("", l.g.Root, l.m.DevDependencies, model.ScopeDev)
+	for _, p := range sortedKeys(l.projects) {
+		m := l.projects[p]
+		l.link(p, l.g.Root, m.Dependencies, model.ScopeRuntime)
+		l.link(p, l.g.Root, m.OptionalDependencies, model.ScopeOptional)
+		if l.includeDev {
+			l.link(p, l.g.Root, m.DevDependencies, model.ScopeDev)
+		}
 	}
 }
 
@@ -628,18 +670,91 @@ func projectFromManifest(g *model.Graph, pk map[string]lockPkg, m *manifest) {
 	if m == nil {
 		return
 	}
-	old, had := pk[""]
-	root := old
-	root.Dependencies, root.DevDependencies = m.Dependencies, m.DevDependencies
-	root.OptionalDependencies, root.PeerDependencies = m.OptionalDependencies, m.PeerDependencies
-	pk[""] = root
-	if !had {
+	switch diff, had := entryFromManifest(pk, "", m); {
+	case !had:
 		g.Notes = append(g.Notes, "package-lock.json has no entry for the project; the dependencies of package.json were used")
-		return
+	case len(diff) > 0:
+		g.Notes = append(g.Notes, "the root entry of package-lock.json lists other dependencies than package.json, which was used (as by npm): "+strings.Join(diff, " "))
 	}
-	var diff []string
-	for _, l := range [][2]map[string]string{{old.Dependencies, root.Dependencies}, {old.DevDependencies, root.DevDependencies},
-		{old.OptionalDependencies, root.OptionalDependencies}, {old.PeerDependencies, root.PeerDependencies}} {
+}
+
+// folders returns the package.json files of the folders that the lockfile or
+// package.json names: the workspace members and the folders of file:
+// dependencies. npm reads them all and does not trust their entries. A folder
+// outside the project is an exception: npm ci neither compares it nor installs
+// its dependencies, so its entry is used.
+func (m *manifest) folders(dir string, pk map[string]lockPkg) []*manifest {
+	out, have := []*manifest{}, map[string]bool{"": true, ".": true}
+	for _, wm := range m.members {
+		if strings.Contains(wm.dir+"/", "node_modules/") { // its entry is the one of an installed package
+			m.unread = append(m.unread, wm.file()+": a workspace member in node_modules cannot be compared with the lockfile")
+		} else if !have[wm.dir] {
+			out, have[wm.dir] = append(out, wm), true
+		}
+	}
+	root := boundary.Root(dir)
+	for _, p := range sortedKeys(pk) {
+		if have[p] || strings.Contains(p, "node_modules/") || pk[p].Link || outside(dir, p) {
+			continue
+		}
+		if f := m.readFolder(root, dir, filepath.Join(dir, filepath.FromSlash(p))); f != nil {
+			f.dir = p
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// outside reports whether a folder is outside the project by its path and by its
+// real place: "../app/lib" and a link can lead back into the project, and a link in
+// the project that leads out of it is read like any other folder.
+func outside(dir, folder string) bool {
+	if !strings.HasPrefix(path.Clean(folder)+"/", "../") {
+		return false
+	}
+	project, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(project, filepath.FromSlash(folder)))
+	if err != nil { // there is no such folder
+		return false
+	}
+	if project, err = filepath.EvalSymlinks(project); err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(project, real)
+	return err != nil || !filepath.IsLocal(rel)
+}
+
+// foldersFromManifests does the same as projectFromManifest for the folders of
+// the project. npm ci refuses a lockfile without an entry for a member.
+func foldersFromManifests(g *model.Graph, pk map[string]lockPkg, folders []*manifest, md *missingDeps) {
+	var other []string
+	for _, f := range folders {
+		diff, had := entryFromManifest(pk, f.dir, f)
+		if !had {
+			md.add(cmp.Or(f.Name, f.dir), cmp.Or(f.Version, "*"), "the workspaces of package.json")
+		} else if len(diff) > 0 {
+			other = append(other, f.dir+" ("+strings.Join(diff, " ")+")")
+		}
+	}
+	if len(other) > 0 {
+		g.Notes = append(g.Notes, "entries of package-lock.json list other dependencies than the package.json of their folder, which was used (as by npm): "+common.List(other))
+	}
+}
+
+// entryFromManifest puts the dependency lists of a package.json into the entry p.
+// It returns the names that were added or removed, and whether there was an entry.
+func entryFromManifest(pk map[string]lockPkg, p string, m *manifest) (diff []string, had bool) {
+	old, had := pk[p]
+	e := old
+	e.Link, e.Resolved = false, "" // a folder is no link, whatever the entry says
+	e.Dependencies, e.DevDependencies = m.Dependencies, m.DevDependencies
+	e.OptionalDependencies, e.PeerDependencies = m.OptionalDependencies, m.PeerDependencies
+	pk[p] = e
+	for _, l := range [][2]map[string]string{{old.Dependencies, e.Dependencies}, {old.DevDependencies, e.DevDependencies},
+		{old.OptionalDependencies, e.OptionalDependencies}, {old.PeerDependencies, e.PeerDependencies}} {
 		for _, n := range sortedKeys(l[1]) {
 			if _, ok := l[0][n]; !ok {
 				diff = append(diff, "+"+n)
@@ -651,9 +766,7 @@ func projectFromManifest(g *model.Graph, pk map[string]lockPkg, m *manifest) {
 			}
 		}
 	}
-	if len(diff) > 0 {
-		g.Notes = append(g.Notes, "the root entry of package-lock.json lists other dependencies than package.json, which was used (as by npm): "+strings.Join(diff, " "))
-	}
+	return diff, had
 }
 
 func licenseList(v any) []string {

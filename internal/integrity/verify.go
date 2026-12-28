@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -36,6 +38,9 @@ type Verifier struct {
 	// "registries"); Internal is the organisation's own registry.
 	Registries []string
 	Internal   string
+	// IsInternal reports whether the policy names a package as one of the
+	// organisation; the public registry does not know these.
+	IsInternal func(name string) bool
 	// TrustedBuilders are the accepted SLSA builder IDs (policy
 	// "trusted_builders"; DefaultTrustedBuilders when empty).
 	TrustedBuilders []string
@@ -82,7 +87,7 @@ func (v *Verifier) Repositories(root string, repos []model.Repository) []*model.
 		default:
 			out = append(out, &model.Finding{
 				ID: "SSCA-REPOSITORY-SOURCE", Kind: model.KindIntegrity, Rule: "repository-source", Component: root,
-				Severity: model.SevHigh, Module: "M3", Evidence: ev,
+				Severity: model.SevHigh, Module: "M3", Evidence: offer(ev, u),
 				Title:  "Maven " + what + " outside Maven Central",
 				Detail: fmt.Sprintf("%s declares the %s %s; Maven looks up artifacts there before Maven Central, so it can replace any dependency; add the mirror to the policy (registries), name the organisation's repository (internal.registry) or add an exception if this source is intended", r.DeclaredIn, what, r.URL),
 			})
@@ -108,7 +113,7 @@ func (v *Verifier) pythonIndex(root string, r model.Repository) *model.Finding {
 	lu := strings.ToLower(u)
 	mirror := false
 	for _, b := range v.Registries {
-		if b != "" && strings.HasPrefix(lu, "https://") && (strings.EqualFold(strings.TrimSuffix(b, "/"), u) || underURL(u+"/", b)) {
+		if b != "" && strings.HasPrefix(lu, "https://") && !strings.Contains(u, model.HiddenUser) && (strings.EqualFold(strings.TrimSuffix(b, "/"), u) || underURL(u+"/", b)) {
 			mirror = true
 		}
 	}
@@ -131,12 +136,12 @@ func (v *Verifier) pythonIndex(root string, r model.Repository) *model.Finding {
 	case r.Kind == "index-url" && v.acceptedMirror(u), r.Kind == "explicit" && v.acceptedIndex(u):
 		return nil
 	case r.Kind == "index-url":
-		f.Title = "Python package index outside PyPI"
+		f.Title, f.Evidence = "Python package index outside PyPI", offer(f.Evidence, u)
 		f.Detail = fmt.Sprintf("%s replaces PyPI with %s (%s): every package is downloaded from there, while ssca analysed the packages of PyPI; add the mirror to the policy (registries), name the organisation's index (internal.registry) or add an exception if this source is intended", r.DeclaredIn, r.URL, option)
 	case mirror:
 		return nil
 	case r.Kind == "explicit":
-		f.Title = "Python package index outside PyPI"
+		f.Title, f.Evidence = "Python package index outside PyPI", offer(f.Evidence, u)
 		f.Detail = fmt.Sprintf("%s takes some packages from %s (%s), while ssca analysed the packages of PyPI under these names; add the mirror to the policy (registries), name the organisation's index (internal.registry) or add an exception if this source is intended", r.DeclaredIn, r.URL, option)
 	default:
 		f.Title = "Additional Python package source"
@@ -176,7 +181,7 @@ func (v *Verifier) pypiSource(c *model.Component) (from string, accepted bool) {
 // acceptedMirror reports whether an HTTPS repository is a mirror named in the
 // policy or the organisation's registry.
 func (v *Verifier) acceptedMirror(u string) bool {
-	if !strings.HasPrefix(strings.ToLower(u), "https://") {
+	if !strings.HasPrefix(strings.ToLower(u), "https://") || strings.Contains(u, model.HiddenUser) {
 		return false
 	}
 	for _, b := range append(append([]string{}, v.Registries...), v.Internal) {
@@ -419,6 +424,9 @@ func (v *Verifier) npmOrigin(resolved string) int {
 // underURL reports whether u lies below base; http and https are treated
 // alike, because the lockfile hash protects the download either way.
 func underURL(u, base string) bool {
+	if strings.Contains(u, model.HiddenUser) {
+		return false
+	}
 	strip := func(s string) string {
 		s = strings.ToLower(s)
 		for _, p := range []string{"https://", "http://"} {
@@ -444,86 +452,280 @@ func underURL(u, base string) bool {
 // dist.shasum, so that an old or edited lockfile with only a sha1 value is
 // checked as well.
 func (v *Verifier) npmHash(ctx context.Context, c *model.Component) ([]*model.Finding, HashResult) {
-	switch v.npmOrigin(c.Resolved) {
-	case originInternal:
+	copies := slices.SortedFunc(slices.Values(c.Entries()), func(a, b model.Copy) int { return strings.Compare(a.From, b.From) })
+	var out []*model.Finding
+	for _, e := range copies {
+		if v.npmOrigin(e.From) != originForeign {
+			continue
+		}
+		f, ok := v.npmForeign(ctx, c, e)
+		if !ok {
+			return []*model.Finding{f}, HashResult{Status: HashOtherSource}
+		}
+		if len(out) == 0 {
+			out = append(out, f)
+		}
+	}
+	// the registry of the organisation has its own file for its own entries only
+	copies = slices.DeleteFunc(copies, func(e model.Copy) bool { return v.npmOrigin(e.From) == originInternal })
+	if len(copies) == 0 {
 		return nil, HashResult{Status: HashOtherSource}
-	case originForeign:
-		return []*model.Finding{{
-			ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
-			Severity: model.SevHigh, Module: "M3",
-			Title:  "Lockfile installs the package from outside the registry",
-			Detail: fmt.Sprintf("%s is downloaded from %s, not from the npm registry; add the mirror to the policy (registries) or an exception if this source is intended", c.FullName(), c.Resolved),
-		}}, HashResult{Status: HashOtherSource}
+	}
+	var integrity []string
+	for _, e := range copies {
+		integrity = append(integrity, e.Integrity...)
 	}
 	doc, err := npm.NewRegistry(v.Net).Version(ctx, c.FullName(), c.Version)
 	if errors.Is(err, netx.ErrNotFound) {
-		return nil, HashResult{Status: HashNotFound}
+		version, _, _ := strings.Cut(c.Version, "+")
+		out = append(out, v.npmTarball(c, copies, npm.Registry+"/"+c.FullName()+"/-/"+c.Name+"-"+version+".tgz")...)
+		return append(out, v.notFound(c, "the npm registry")...), HashResult{Status: HashNotFound}
 	}
 	if err != nil {
-		return nil, HashResult{Status: HashUnavailable, Error: err.Error()}
+		return out, HashResult{Status: HashUnavailable, Error: err.Error()}
 	}
-	var out []*model.Finding
-	if want := tarballSuffix(c.FullName(), doc.Dist.Tarball); c.Resolved != "" && want != "" && !strings.HasSuffix(urlPath(c.Resolved), want) {
-		// the URL is on the registry but names another package or version;
-		// without a lockfile hash npm would install it unchecked
-		out = append(out, &model.Finding{
-			ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
-			Severity: model.SevCritical, Module: "M3",
-			Title:  "Lockfile download URL is not the registry tarball of this version",
-			Detail: fmt.Sprintf("lockfile %s, registry %s", c.Resolved, doc.Dist.Tarball),
-		})
+	if doc.Dist.Integrity == "" && doc.Dist.Shasum == "" { // the registry has a hash of every file, so this answer is damaged
+		return out, HashResult{Status: HashUnavailable, Error: "the answer of the registry for " + c.FullName() + "@" + c.Version + " has no hash of the package"}
 	}
-	lock := sriDigests(c.Integrity...)
-	if len(lock) == 0 {
+	out = append(out, v.npmTarball(c, copies, doc.Dist.Tarball)...)
+	if lock, _ := sriDigests(integrity...); len(lock) == 0 {
 		return out, HashResult{Status: HashNoLockfile}
 	}
-	reg := sriDigests(doc.Dist.Integrity)
-	if b, err := hex.DecodeString(doc.Dist.Shasum); err == nil && len(b) == sha1.Size {
-		reg["sha1"] = b
-	}
-	compared := false
-	for _, alg := range []string{"sha512", "sha384", "sha256", "sha1"} {
-		l, ok1 := lock[alg]
-		r, ok2 := reg[alg]
-		if !ok1 || !ok2 {
-			continue
-		}
-		compared = true
-		if !bytes.Equal(l, r) {
-			return append(out, &model.Finding{
-				ID: "SSCA-HASH-MISMATCH", Kind: model.KindIntegrity, Rule: "hash-mismatch", Component: c.PURL,
-				Severity: model.SevCritical, Module: "M3",
-				Title:  "Lockfile integrity value differs from the registry",
-				Detail: fmt.Sprintf("%s: lockfile %s, registry %s", alg, short(sriText(l)), short(sriText(r))),
-			}), HashResult{Status: HashMismatch}
-		}
-	}
-	if !compared {
+	algs, diff := compareSRI(integrity, doc)
+	switch {
+	case diff != "":
+		return append(out, &model.Finding{
+			ID: "SSCA-HASH-MISMATCH", Kind: model.KindIntegrity, Rule: "hash-mismatch", Component: c.PURL,
+			Severity: model.SevCritical, Module: "M3",
+			Title:  "Lockfile integrity value differs from the registry",
+			Detail: diff,
+		}), HashResult{Status: HashMismatch}
+	case len(algs) == 0:
 		return out, HashResult{Status: HashNoReference}
 	}
 	return out, HashResult{Status: HashVerified}
 }
 
+// npmTarball finds an entry whose URL is on the registry but names another
+// package or version than tarball; without a lockfile hash npm would install it
+// unchecked.
+func (v *Verifier) npmTarball(c *model.Component, entries []model.Copy, tarball string) []*model.Finding {
+	want := tarballSuffix(c.FullName(), tarball)
+	for _, e := range entries {
+		if e.From == "" || want == "" || v.npmOrigin(e.From) != originPublic || strings.HasSuffix(urlPath(e.From), want) {
+			continue
+		}
+		return []*model.Finding{{
+			ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
+			Severity: model.SevCritical, Module: "M3",
+			Title:  "Lockfile download URL is not the registry tarball of this version",
+			Detail: fmt.Sprintf("lockfile %s, registry %s", e.From, tarball),
+		}}
+	}
+	return nil
+}
+
+// npmForeign judges a lockfile entry that downloads the package from an address
+// that is neither the registry nor accepted by the policy. If the entry itself
+// has the SHA-512 value of the registry, an installer accepts only the file that
+// the registry has: the address is a mirror (ok) and no violation.
+func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.Copy) (f *model.Finding, ok bool) {
+	lock, odd := sriDigests(e.Integrity...)
+	why, accept, differs := "", npmRegistries(c.FullName(), e.From, hashed(e.Integrity)), false
+	if npm.IsTarball(e.From) && len(lock["sha512"]) > 0 {
+		doc, err := npm.NewRegistry(v.Net).Version(ctx, c.FullName(), c.Version)
+		switch {
+		case errors.Is(err, netx.ErrNotFound):
+			why = ", which does not have this version"
+		case err != nil:
+			why, accept = fmt.Sprintf(" (its hash could not be compared with the registry: %v)", err), nil
+		default:
+			algs, diff := compareSRI(e.Integrity, doc)
+			if diff == "" && !odd && slices.Contains(algs, "sha512") {
+				return mirror(c, e.From, accept, "the npm registry"), true
+			}
+			why, accept, differs = ", and its hash is not the one of the registry", nil, true
+		}
+	}
+	ev := source(e.From, accept)
+	if differs {
+		ev["hash_differs"] = true
+	}
+	return &model.Finding{
+		ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
+		Severity: model.SevHigh, Module: "M3", Evidence: ev,
+		Title:  "Lockfile installs the package from outside the registry",
+		Detail: fmt.Sprintf("%s is downloaded from %s, not from the npm registry%s; add the mirror to the policy (registries) or an exception if this source is intended", c.FullName(), e.From, why),
+	}, false
+}
+
+// isWeb reports whether the address is a web address, not a folder or git.
+func isWeb(u string) bool {
+	u = strings.ToLower(u)
+	return strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")
+}
+
+// source is the evidence of a finding about an address outside the registry.
+func source(from string, accept []string) map[string]any {
+	return offer(map[string]any{"url": from}, accept...)
+}
+
+// offer adds the lines for "registries" of the policy that accept the source.
+func offer(ev map[string]any, accept ...string) map[string]any {
+	https := func(u string) bool {
+		return strings.HasPrefix(strings.ToLower(u), "https://") && !strings.Contains(u, model.HiddenUser)
+	}
+	if len(accept) > 0 && !slices.ContainsFunc(accept, func(u string) bool { return !https(u) }) {
+		ev["registries"] = accept
+	}
+	return ev
+}
+
+// hashed reports whether an installer can compare a file with the values: only
+// complete SHA-512 values, and no other text.
+func hashed(integrity []string) bool {
+	digests, odd := sriDigests(integrity...)
+	for _, f := range strings.Fields(strings.Join(integrity, " ")) {
+		if text, ok := strings.CutPrefix(f, "sha512-"); ok {
+			b, err := base64.StdEncoding.DecodeString(text)
+			odd = odd || err != nil || len(b) != sha512.Size
+		}
+	}
+	return !odd && len(digests["sha512"]) > 0
+}
+
+// npmRegistries returns the registry of a download address: what is before the name
+// of the package. For an address without the name it is the folder of the file. A
+// whole server is offered only if the lockfile has a hash (hashed), and the printed
+// line says what it means.
+func npmRegistries(name, from string, hashed bool) []string {
+	u, err := url.Parse(from)
+	if err != nil || !npm.IsTarball(from) || u.RawQuery != "" || u.Fragment != "" {
+		return nil
+	}
+	p, server := u.EscapedPath(), u.Scheme+"://"+u.Host
+	i := strings.LastIndex(p, "/"+name+"/-/")
+	if i < 0 {
+		i = strings.LastIndex(p, "/"+name+"/")
+	} else if i == 0 && hashed {
+		return []string{server}
+	}
+	if i > 0 {
+		return []string{server + p[:i]}
+	}
+	if dir := path.Dir(p); dir != "/" {
+		return []string{server + dir}
+	}
+	return nil
+}
+
+// pypiRegistries returns the index and the folders that have its files, nil if one
+// of them is a whole server.
+func pypiRegistries(c *model.Component, from string) []string {
+	var out []string
+	if !slices.Contains(c.Downloads, from) {
+		out = append(out, strings.TrimSuffix(from, "/"))
+	}
+	folders := map[string][]string{} // server -> the common folder of its files
+	for _, file := range c.Downloads {
+		u, err := url.Parse(file)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return nil
+		}
+		dir := strings.Split(strings.Trim(path.Dir(u.EscapedPath()), "/"), "/")
+		if old, ok := folders[u.Host]; ok {
+			n := 0
+			for n < min(len(old), len(dir)) && old[n] == dir[n] {
+				n++
+			}
+			dir = dir[:n]
+		}
+		folders[u.Host] = dir
+	}
+	for _, host := range slices.Sorted(maps.Keys(folders)) {
+		dir := strings.Join(folders[host], "/")
+		if dir == "" {
+			return nil
+		}
+		out = append(out, "https://"+host+"/"+dir)
+	}
+	return out
+}
+
+// mirror names a package that comes from another address with the hash of the
+// registry. It is no violation: only the file of the registry can be installed.
+func mirror(c *model.Component, from string, accept []string, registry string) *model.Finding {
+	return &model.Finding{
+		ID: "SSCA-LOCKFILE-MIRROR", Kind: model.KindSignal, Rule: "lockfile-mirror", Component: c.PURL,
+		Severity: model.SevMedium, Module: "M3", Evidence: source(from, accept),
+		Title: "Lockfile downloads the package from a mirror; the hash is the one of the registry",
+		Detail: fmt.Sprintf("%s is downloaded from %s, and an installer accepts only the file that %s has; name the mirror in the policy (registries) if it is intended",
+			c.FullName(), from, registry),
+	}
+}
+
+// notFound names a package version that the public registry does not have: a
+// release that was withdrawn, or a package of the organisation that the policy
+// does not name.
+func (v *Verifier) notFound(c *model.Component, registry string) []*model.Finding {
+	if v.IsInternal != nil && v.IsInternal(c.FullName()) {
+		return nil
+	}
+	return []*model.Finding{{
+		ID: "SSCA-VERSION-NOT-FOUND", Kind: model.KindSignal, Rule: "version-not-found", Component: c.PURL,
+		Severity: model.SevMedium, Module: "M3",
+		Title:  "Version is not on the public registry",
+		Detail: fmt.Sprintf("%s does not have %s %s: the release was withdrawn, or it is a package of your organisation; name such packages in the policy (internal)", registry, c.FullName(), c.Version),
+	}}
+}
+
+// compareSRI compares the integrity values of the lockfile with those of the
+// registry. It returns the algorithms that both sides record and, if a value
+// differs, the first difference. npm accepts a file that matches any value of
+// the strongest algorithm, so every value must be the one of the registry.
+func compareSRI(integrity []string, doc *npm.VersionDoc) (algs []string, diff string) {
+	lock, _ := sriDigests(integrity...)
+	reg, _ := sriDigests(doc.Dist.Integrity)
+	if b, err := hex.DecodeString(doc.Dist.Shasum); err == nil && len(b) == sha1.Size {
+		reg["sha1"] = [][]byte{b}
+	}
+	for _, alg := range []string{"sha512", "sha384", "sha256", "sha1"} {
+		if len(lock[alg]) == 0 || len(reg[alg]) == 0 {
+			continue
+		}
+		algs = append(algs, alg)
+		for _, l := range lock[alg] {
+			if !slices.ContainsFunc(reg[alg], func(r []byte) bool { return bytes.Equal(l, r) }) {
+				return algs, fmt.Sprintf("%s: lockfile %s, registry %s", alg, short(sriText(l)), short(sriText(reg[alg][0])))
+			}
+		}
+	}
+	return algs, ""
+}
+
 // sriDigests decodes Subresource Integrity values ("sha512-<base64>", several
 // separated by spaces) into digests by algorithm. A value that is not valid
 // base64 is kept as text, so that it is still compared (and differs from any
-// real digest) instead of counting as no hash.
-func sriDigests(vals ...string) map[string][]byte {
-	out := map[string][]byte{}
+// real digest) instead of counting as no hash. Installers ignore a value that
+// they do not understand, such as "SHA512-..."; odd reports that there is one.
+func sriDigests(vals ...string) (digests map[string][][]byte, odd bool) {
+	digests = map[string][][]byte{}
 	for _, v := range vals {
 		for _, f := range strings.Fields(v) {
-			alg, b64, ok := strings.Cut(f, "-")
-			if !ok || b64 == "" {
+			alg, b64, _ := strings.Cut(f, "-")
+			if b64 == "" || !slices.Contains([]string{"sha512", "sha384", "sha256", "sha1"}, alg) {
+				odd = true
 				continue
 			}
 			b, err := base64.StdEncoding.DecodeString(b64)
 			if err != nil {
 				b = []byte("text:" + b64)
 			}
-			out[strings.ToLower(alg)] = b
+			digests[alg] = append(digests[alg], b)
 		}
+		odd = odd || strings.ContainsFunc(v, func(r rune) bool { return r != ' ' && (r < '!' || r > '~') })
 	}
-	return out
+	return digests, odd
 }
 
 // sriText prints a digest of sriDigests as it appears in the lockfile.
@@ -629,29 +831,34 @@ func sriDigest(c *model.Component) ([]byte, string) {
 // pypiCheck compares lockfile hashes with the hashes published by PyPI and
 // verifies PEP 740 attestations for the matching file.
 func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.Finding, *Result, HashResult) {
-	var foreign []*model.Finding
-	if from, accepted := v.pypiSource(c); !accepted {
-		foreign = append(foreign, &model.Finding{
-			ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
-			Severity: model.SevHigh, Module: "M3",
-			Title:  "Lockfile installs the package from outside PyPI",
-			Detail: fmt.Sprintf("%s is downloaded from %s, not from PyPI; add the index to the policy (registries) or an exception if this source is intended", c.FullName(), from),
-		})
-	}
-	if !pypi.IsPyPIIndex(c.Resolved) { // recorded as a graph note
-		return foreign, nil, HashResult{Status: HashOtherSource}
+	from, accepted := v.pypiSource(c)
+	if vals, _ := sha256Values(c.Integrity); !pypi.IsPyPIIndex(c.Resolved) {
+		switch {
+		case accepted: // recorded as a graph note
+			return nil, nil, HashResult{Status: HashOtherSource}
+		case len(vals) == 0: // nothing to compare with PyPI
+			return v.pypiForeign(c, from, nil, nil)
+		}
 	}
 	cl := &pypi.Client{Net: v.Net}
 	sp, err := cl.Simple(ctx, c.Name)
-	if errors.Is(err, netx.ErrNotFound) {
-		return foreign, nil, HashResult{Status: HashNotFound}
+	var out []*model.Finding
+	switch {
+	case !accepted && isWeb(from) && err == nil && allPublished(c, sp): // only files of PyPI can be installed
+		out = append(out, mirror(c, from, pypiRegistries(c, from), "PyPI"))
+	case !accepted:
+		return v.pypiForeign(c, from, sp, err)
+	case errors.Is(err, netx.ErrNotFound):
+		return v.notFound(c, "PyPI"), nil, HashResult{Status: HashNotFound}
+	case err != nil:
+		return nil, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
 	}
-	if err != nil {
-		return foreign, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
+	found, h, file := pypiHashes(c, sp)
+	if h.Status == HashNoReference && !hasFile(c, sp) {
+		found = v.notFound(c, "PyPI")
 	}
-	out, h, file := pypiHashes(c, sp)
-	out = append(foreign, out...)
-	if !v.Provenance || len(foreign) > 0 { // an attestation of PyPI says nothing about a file from elsewhere
+	out = append(out, found...)
+	if !v.Provenance {
 		return out, nil, h
 	}
 	if file == nil {
@@ -662,6 +869,73 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 	}
 	r := v.pep740(ctx, *file)
 	return out, &r, h
+}
+
+// pypiForeign is the result for a package that the lockfile installs from an
+// address that is not accepted. The attestations of PyPI say nothing about it.
+func (v *Verifier) pypiForeign(c *model.Component, from string, sp *pypi.SimpleProject, err error) ([]*model.Finding, *Result, HashResult) {
+	why, ev := "", source(from, pypiRegistries(c, from))
+	switch {
+	case err != nil && !errors.Is(err, netx.ErrNotFound):
+		why, ev = " (its hashes could not be compared with PyPI)", source(from, nil)
+	case sp != nil && len(c.Integrity) > 0 && hasFile(c, sp) && !allPublished(c, sp):
+		// other files of a version that PyPI has too: nothing to accept without a look
+		why, ev = ", and not all of its hashes are the ones of PyPI", source(from, nil)
+		ev["hash_differs"] = true
+	}
+	out := []*model.Finding{{
+		ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
+		Severity: model.SevHigh, Module: "M3", Evidence: ev,
+		Title:  "Lockfile installs the package from outside PyPI",
+		Detail: fmt.Sprintf("%s is downloaded from %s, not from PyPI%s; add the index to the policy (registries) or an exception if this source is intended", c.FullName(), from, why),
+	}}
+	switch {
+	case !pypi.IsPyPIIndex(c.Resolved):
+		return out, nil, HashResult{Status: HashOtherSource}
+	case errors.Is(err, netx.ErrNotFound):
+		return out, nil, HashResult{Status: HashNotFound}
+	case err != nil:
+		return out, nil, HashResult{Status: HashUnavailable, Error: err.Error()}
+	}
+	found, h, _ := pypiHashes(c, sp)
+	return append(out, found...), nil, h
+}
+
+// sha256Values are the SHA-256 values of a lockfile entry; other is true if it
+// has a value of another kind, which PyPI does not publish.
+func sha256Values(integrity []string) (vals []string, other bool) {
+	for _, lh := range integrity {
+		if alg, val, ok := strings.Cut(lh, ":"); ok && alg == "sha256" {
+			vals = append(vals, strings.ToLower(val))
+		} else {
+			other = true
+		}
+	}
+	return vals, other
+}
+
+// allPublished reports whether every hash of every lockfile entry is the one of
+// a file that PyPI lists for this version.
+func allPublished(c *model.Component, sp *pypi.SimpleProject) bool {
+	unknown := func(val string) bool {
+		return !slices.ContainsFunc(sp.Files, func(f pypi.SimpleFile) bool {
+			return strings.EqualFold(f.Hashes["sha256"], val) && pypi.VersionFromFilename(sp.Name, f.Filename) == c.Version
+		})
+	}
+	return !slices.ContainsFunc(c.Entries(), func(e model.Copy) bool {
+		vals, other := sha256Values(e.Integrity)
+		return other || len(vals) == 0 || slices.ContainsFunc(vals, unknown)
+	})
+}
+
+// hasFile reports whether PyPI lists a file of this version, or one with a hash
+// of the lockfile entry: some old file names do not say which version they
+// belong to.
+func hasFile(c *model.Component, sp *pypi.SimpleProject) bool {
+	vals, _ := sha256Values(c.Integrity)
+	return slices.ContainsFunc(sp.Files, func(f pypi.SimpleFile) bool {
+		return pypi.VersionFromFilename(sp.Name, f.Filename) == c.Version || slices.Contains(vals, strings.ToLower(f.Hashes["sha256"]))
+	})
 }
 
 // pypiHashes compares the hashes of the lockfile with those of the files that

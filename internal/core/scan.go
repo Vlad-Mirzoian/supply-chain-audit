@@ -48,6 +48,14 @@ type Options struct {
 	NoMetadata   bool // skip M4 registry metadata (faster, fewer signals)
 	Now          time.Time
 	Version      string
+	// Progress is called at the beginning of every long step (may be nil).
+	Progress func(step string)
+}
+
+func (o Options) progress(format string, a ...any) {
+	if o.Progress != nil {
+		o.Progress(fmt.Sprintf(format, a...))
+	}
 }
 
 // SelfCheckError signals exit code 4.
@@ -106,15 +114,20 @@ func run(ctx context.Context, o Options, p *project) (*report.Report, *sbom.Doc,
 	start := time.Now()
 	s := &scan{Options: o, project: p, r: &report.Report{Tool: "ssca", Version: o.Version, Started: start.UTC(), EvaluatedAt: o.Now.UTC(),
 		Stages: map[string]float64{}, Counters: map[string]int{}}}
+	s.progress("reading the dependencies")
 	if err := s.buildGraph(ctx); err != nil {
 		return nil, nil, fmt.Errorf("graph construction: %w", err)
 	}
 	s.describeInput()
+	s.progress("%d packages: vulnerabilities and release data", len(s.comps))
 	vulnFs, ciFs := s.collect(ctx)
+	s.progress("%d packages: hashes and signatures", len(s.comps))
 	intFs := s.checkIntegrity(ctx)
+	s.progress("%d packages: signs of malicious releases", len(s.comps))
 	sigFs := s.checkSignals(ctx)
 	s.findings = append(append(append(append([]*model.Finding{}, vulnFs...), intFs...), ciFs...), sigFs...)
 	if o.Reachability {
+		s.progress("which vulnerable packages the code uses")
 		s.analyseReachability(ctx)
 	}
 	if err := s.applyVEX(); err != nil {
@@ -280,7 +293,7 @@ func (s *scan) checkIntegrity(ctx context.Context) []*model.Finding {
 	trust := &integrity.Trust{CacheDir: s.CacheDir, Offline: s.Offline}
 	ver := &integrity.Verifier{Net: s.Net, Trust: trust,
 		Provenance: s.Provenance, Expect: s.Policy.RequireProvenance,
-		Registries: s.Policy.Registries, Internal: s.Policy.Internal.Registry,
+		Registries: s.Policy.Registries, Internal: s.Policy.Internal.Registry, IsInternal: s.Policy.Internal.IsInternal,
 		TrustedBuilders: s.Policy.TrustedBuilders}
 	fs, provenance, hashUnavailable := ver.Check(ctx, s.comps)
 	fs = append(fs, ver.Repositories(s.g.Root, s.g.Repositories)...)
@@ -322,26 +335,31 @@ func (s *scan) countProvenance(results map[string]integrity.Result) {
 	s.r.Counters["provenance_not_served"] = notServed
 }
 
+var nameIndexes sync.Map // *risk.Index by ecosystem and internal names
+
+// nameIndex returns the index of popular and internal names, nil if there is no
+// dictionary for the ecosystem. It takes a second to build, so the projects of a
+// recursive scan share it.
+func nameIndex(eco string, internal []string) *risk.Index {
+	key := strings.Join(append([]string{eco}, internal...), "\n")
+	if ix, ok := nameIndexes.Load(key); ok {
+		return ix.(*risk.Index)
+	}
+	var ix *risk.Index
+	if corpus, _, err := data.Corpus(eco, 0); err == nil && len(corpus) > 0 {
+		ix = risk.NewIndex(eco, corpus, internal)
+	}
+	nameIndexes.Store(key, ix)
+	return ix
+}
+
 // checkSignals computes the malicious-package signals of M4.
 func (s *scan) checkSignals(ctx context.Context) []*model.Finding {
 	defer s.lap("m4_signals")()
-	indexes := map[string]*risk.Index{} // typosquat index per ecosystem
-	if s.project != nil {
-		indexes = s.project.indexes
-	}
-	for _, c := range s.heurComps {
-		if _, ok := indexes[c.Ecosystem]; ok {
-			continue
-		}
-		indexes[c.Ecosystem] = nil
-		if corpus, _, err := data.Corpus(c.Ecosystem, 0); err == nil && len(corpus) > 0 {
-			indexes[c.Ecosystem] = risk.NewIndex(c.Ecosystem, corpus, s.Policy.Internal.Names)
-		}
-	}
 	s.signals = map[string][]model.Signal{}
 	var fs []*model.Finding
 	for _, c := range s.heurComps {
-		sigs, squats := risk.Signals(c, indexes[c.Ecosystem], s.Policy.Weights, s.Policy.Internal, s.Now)
+		sigs, squats := risk.Signals(c, nameIndex(c.Ecosystem, s.Policy.Internal.Names), s.Policy.Weights, s.Policy.Internal, s.Now)
 		if len(squats) > 0 && s.dismissSquat(ctx, c, squats[0]) {
 			sigs, squats = withoutTyposquat(sigs), nil
 		}
@@ -483,6 +501,7 @@ func (s *scan) decide() {
 		}
 		return a.PURL < b.PURL
 	})
+	s.r.BroughtInBy = s.broughtInBy()
 	// after the VEX statements and in the order of the scores
 	s.r.FixedVersions = s.fixedVersions(scores)
 	s.r.TopDirect = risk.TopDirect(s.g, scores)
@@ -494,22 +513,31 @@ func (s *scan) decide() {
 	s.countFindings()
 }
 
+// broughtInBy returns a function that names the direct dependencies through which
+// a component comes into the project. A shipped component is traced to the direct
+// dependencies of the shipped application only.
+func (s *scan) broughtInBy() func(purl string) []string {
+	prod := s.g.ProductionView()
+	return func(purl string) []string {
+		switch c := s.g.Nodes[purl]; {
+		case c == nil:
+			return nil
+		case c.Scope.Production():
+			return prod.BroughtInBy(purl)
+		}
+		return s.g.BroughtInBy(purl)
+	}
+}
+
 // fixedVersions names the fixed version of every component with reported
-// advisories, the highest score first. A shipped component is traced to the
-// direct dependencies of the shipped application only.
+// advisories, the highest score first.
 func (s *scan) fixedVersions(scores map[string]*model.Score) []model.FixedVersion {
 	fixed := s.matcher.FixedVersions(s.comps, s.findings)
 	sort.SliceStable(fixed, func(i, j int) bool { return scores[fixed[i].PURL].CRS > scores[fixed[j].PURL].CRS })
-	prod := s.g.ProductionView()
 	for i, f := range fixed {
-		if f.Direct {
-			continue
+		if !f.Direct {
+			fixed[i].BroughtInBy = s.r.BroughtInBy(f.PURL)
 		}
-		g := s.g
-		if g.Nodes[f.PURL].Scope.Production() {
-			g = prod
-		}
-		fixed[i].BroughtInBy = g.BroughtInBy(f.PURL)
 	}
 	return fixed
 }

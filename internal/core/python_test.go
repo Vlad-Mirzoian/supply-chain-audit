@@ -45,9 +45,17 @@ func TestPythonLockfileHashes(t *testing.T) {
 		t.Fatal(err)
 	}
 	const py = "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"demo\"]\n"
-	uv := func(index, url, hash string) map[string]string {
+	// more is another entry of the same version: its index and hash ("" for no file)
+	uv := func(index, url, hash string, more ...string) map[string]string {
+		second := ""
+		if len(more) > 0 {
+			second = "\n[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { registry = \"" + more[0] + "\" }\n"
+			if more[1] != "" {
+				second += "wheels = [{ url = \"" + files + "demo-1.0-py3-none-any.whl\", hash = \"sha256:" + more[1] + "\" }]\n"
+			}
+		}
 		return map[string]string{"pyproject.toml": py, "uv.lock": "version = 1\n[[package]]\nname = \"app\"\nversion = \"1\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"demo\" }]\n\n" +
-			"[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { registry = \"" + index + "\" }\nwheels = [{ url = \"" + url + "demo-1.0-py3-none-any.whl\", hash = \"sha256:" + hash + "\" }]\n"}
+			"[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { registry = \"" + index + "\" }\nwheels = [{ url = \"" + url + "demo-1.0-py3-none-any.whl\", hash = \"sha256:" + hash + "\" }]\n" + second}
 	}
 	poetry := func(source, hash string) map[string]string {
 		return map[string]string{"pyproject.toml": py, "poetry.lock": "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ngroups = [\"main\"]\nfiles = [{ file = \"demo-1.0-py3-none-any.whl\", hash = \"sha256:" + hash + "\" }]\n" + source}
@@ -55,22 +63,26 @@ func TestPythonLockfileHashes(t *testing.T) {
 	pipenv := func(index, hash string) map[string]string {
 		return map[string]string{"Pipfile": "[packages]\ndemo = \"*\"\n", "Pipfile.lock": `{"_meta":{"sources":[{"name":"x","url":"` + index + `"}]},"default":{"demo":{"version":"==1.0","index":"x","hashes":["sha256:` + hash + `"]}},"develop":{}}`}
 	}
-	const simple, evil = "https://pypi.org/simple", "https://evil.example/simple"
+	const simple, evil, mirror = "https://pypi.org/simple", "https://evil.example/simple", "SSCA-LOCKFILE-MIRROR"
 	for name, c := range map[string]struct {
 		files map[string]string
 		id    string
 	}{
 		"uv":               {uv(simple, files, good), ""},
 		"uv, hash":         {uv(simple, files, bad), "SSCA-HASH-MISMATCH"},
-		"uv, index":        {uv(evil, files, good), "SSCA-LOCKFILE-SOURCE"},
-		"uv, file address": {uv(simple, "https://evil.example/", good), "SSCA-LOCKFILE-SOURCE"},
+		"uv, index":        {uv(evil, files, bad), "SSCA-LOCKFILE-SOURCE"},
+		"uv, mirror":       {uv(evil, "https://evil.example/", good), mirror},
+		"uv, file address": {uv(simple, "https://evil.example/", good), mirror},
+		"uv, two indexes":  {uv(simple, files, good, evil, bad), "SSCA-LOCKFILE-SOURCE"},
+		"uv, no files":     {uv(evil, files, good, "https://other.example/simple", ""), "SSCA-LOCKFILE-SOURCE"},
 		"uv, both":         {uv(simple, "https://evil.example/", bad), "SSCA-HASH-MISMATCH SSCA-LOCKFILE-SOURCE"},
 		"poetry":           {poetry("", good), ""},
 		"poetry, hash":     {poetry("", bad), "SSCA-HASH-MISMATCH"},
-		"poetry, index":    {poetry("[package.source]\ntype = \"legacy\"\nurl = \""+evil+"\"\nreference = \"x\"\n", good), "SSCA-LOCKFILE-SOURCE"},
+		"poetry, index":    {poetry("[package.source]\ntype = \"legacy\"\nurl = \""+evil+"\"\nreference = \"x\"\n", bad), "SSCA-LOCKFILE-SOURCE"},
 		"pipenv":           {pipenv(simple, good), ""},
 		"pipenv, hash":     {pipenv(simple, bad), "SSCA-HASH-MISMATCH"},
-		"pipenv, index":    {pipenv(evil, good), "SSCA-LOCKFILE-SOURCE"},
+		"pipenv, index":    {pipenv(evil, bad), "SSCA-LOCKFILE-SOURCE"},
+		"pipenv, mirror":   {pipenv(evil, good), mirror},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel() // a scan builds the index of popular names, which takes a second
@@ -91,6 +103,11 @@ func TestPythonLockfileHashes(t *testing.T) {
 			want, code := []string(nil), 0
 			if c.id != "" {
 				want, code = strings.Fields(c.id), 1
+			}
+			if c.id == mirror { // the file of PyPI from another address: a warning
+				if code = 0; len(r.Decision.Warnings) != 1 || r.Decision.Warnings[0].Rule != "lockfile-notes" {
+					t.Errorf("warnings %+v", r.Decision.Warnings)
+				}
 			}
 			slices.Sort(ids)
 			if !slices.Equal(ids, want) || r.Decision.ExitCode != code || len(r.Incomplete) > 0 {

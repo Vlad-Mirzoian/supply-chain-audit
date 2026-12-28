@@ -484,6 +484,14 @@
       ]
      },
      "reason": "packages of uv.lock that come from a package index of the project are reported (SSCA-LOCKFILE-SOURCE); a policy of the project would name this index under registries"
+    },
+    {
+     "since": "1.7.0",
+     "expected": {
+      "incomplete": 31,
+      "data_snapshot": "sha256:fc310c578d4bf452373edabb8cce0489"
+     },
+     "reason": "the packages of the index are the files of PyPI, so most of them are warnings now (SSCA-LOCKFILE-MIRROR) and their provenance is checked; 31 of the attestations are not in the snapshot"
     }
    ]
   },
@@ -1112,6 +1120,14 @@
       ]
      },
      "reason": "packages of uv.lock that come from a package index of the project are reported (SSCA-LOCKFILE-SOURCE); a policy of the project would name this index under registries"
+    },
+    {
+     "since": "1.7.0",
+     "expected": {
+      "incomplete": 22,
+      "data_snapshot": "sha256:6cf0e10e807ebd3a93f89776f731fa33"
+     },
+     "reason": "the packages of the index are the files of PyPI, so most of them are warnings now (SSCA-LOCKFILE-MIRROR) and their provenance is checked; 22 of the attestations are not in the snapshot"
     }
    ]
   },
@@ -2312,6 +2328,13 @@
       "data_snapshot": "sha256:65449516de7835b08b7c55dc20dfc9bf"
      },
      "reason": "yarn 4 installs every entry of its lockfile, so the entries that no dependency leads to are analysed as well; the run also reads the fourth supplement of the snapshot"
+    },
+    {
+     "since": "1.7.0",
+     "expected": {
+      "findings": 312
+     },
+     "reason": "a version that the public registry does not have is named (SSCA-VERSION-NOT-FOUND)"
     }
    ]
   },
@@ -2345,7 +2368,16 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:0fe74bb43d593217182ee6f8af974950"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.7.0",
+     "expected": {
+      "findings": 216
+     },
+     "reason": "a version that the public registry does not have is named (SSCA-VERSION-NOT-FOUND)"
+    }
+   ]
   },
   {
    "run": "c1/mal-pypi",
@@ -2395,6 +2427,13 @@
       "data_snapshot": "sha256:c4faf405fb48104d257b5eeb26790c96"
      },
      "reason": "a final release is preferred to a prerelease, as in pip (protobuf), so the run also reads the fourth supplement of the snapshot"
+    },
+    {
+     "since": "1.7.0",
+     "expected": {
+      "findings": 218
+     },
+     "reason": "a version that the public registry does not have is named (SSCA-VERSION-NOT-FOUND)"
     }
    ]
   },
@@ -2457,7 +2496,16 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:0fe74bb43d593217182ee6f8af974950"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.7.0",
+     "expected": {
+      "findings": 216
+     },
+     "reason": "a version that the public registry does not have is named (SSCA-VERSION-NOT-FOUND)"
+    }
+   ]
   },
   {
    "run": "c3/npm",
@@ -3164,7 +3212,16 @@
     ],
     "incomplete": 0,
     "data_snapshot": "sha256:c108db8300b9fcc2cc55e8221352dbef"
-   }
+   },
+   "known_differences": [
+    {
+     "since": "1.7.0",
+     "expected": {
+      "findings": 10
+     },
+     "reason": "a version that the public registry does not have is named (SSCA-VERSION-NOT-FOUND)"
+    }
+   ]
   },
   {
    "run": "casestudy/s6-tampered-lockfile",

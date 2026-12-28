@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 )
@@ -33,29 +35,81 @@ func (m *manifest) readMembers(dir string) {
 		patterns = obj.Packages
 	}
 	root := boundary.Root(dir)
-	dirs, unread := memberDirs(root, dir, patterns)
+	dirs, unread := memberDirs(root, dir, "package.json: the field workspaces", patterns)
 	m.unread = append(m.unread, unread...)
 	for _, d := range dirs {
-		rel, err := filepath.Rel(dir, d)
-		if err != nil || !common.Exists(d, "package.json") {
-			continue
+		if wm := m.readFolder(root, dir, d); wm != nil {
+			m.members = append(m.members, wm)
 		}
-		file, wm := filepath.ToSlash(filepath.Join(rel, "package.json")), manifest{dir: filepath.ToSlash(rel)}
-		if err = boundary.Check(root, filepath.Join(d, "package.json")); err == nil {
-			var b []byte
-			if b, err = os.ReadFile(filepath.Join(d, "package.json")); err == nil {
-				var odd []string
-				if odd, err = common.DecodeJSON(b, &wm); len(odd) > 0 {
-					m.notes = append(m.notes, common.KeyNote(file, odd))
-				}
+	}
+}
+
+// readFolder reads the package.json of a folder of the project in dir. It returns
+// nil if there is none, or if it cannot be read, which is recorded in unread.
+func (m *manifest) readFolder(root, dir, folder string) *manifest {
+	rel, err := filepath.Rel(dir, folder)
+	if err != nil || !common.Exists(folder, "package.json") {
+		return nil
+	}
+	wm := &manifest{dir: filepath.ToSlash(rel)}
+	if err = boundary.Check(root, filepath.Join(folder, "package.json")); err == nil {
+		var b []byte
+		if b, err = os.ReadFile(filepath.Join(folder, "package.json")); err == nil {
+			var odd []string
+			if odd, err = common.DecodeJSON(b, wm); len(odd) > 0 {
+				m.notes = append(m.notes, common.KeyNote(wm.file(), odd))
 			}
 		}
-		if err != nil {
-			m.unread = append(m.unread, fmt.Sprintf("%s: the workspace member cannot be read, so its dependencies are not known: %s", file, strings.ReplaceAll(err.Error(), d+string(filepath.Separator), "")))
-			continue
-		}
-		m.members = append(m.members, &wm)
 	}
+	if err != nil {
+		m.unread = append(m.unread, fmt.Sprintf("%s: the workspace member cannot be read, so its dependencies are not known: %s", wm.file(), strings.ReplaceAll(err.Error(), folder+string(filepath.Separator), "")))
+		return nil
+	}
+	return wm
+}
+
+// file names the package.json in a message, relative to the project.
+func (m *manifest) file() string { return path.Join(m.dir, "package.json") }
+
+// pnpmWorkspace returns the folders of the members and the overrides that
+// pnpm-workspace.yaml names. Unlike npm, pnpm applies the patterns with ! after
+// all others.
+func (m *manifest) pnpmWorkspace(root, dir string) (members []string, overrides map[string]string) {
+	const file = "pnpm-workspace.yaml"
+	if !common.Exists(dir, file) {
+		return nil, map[string]string{}
+	}
+	var ws struct {
+		Packages  []string          `yaml:"packages"`
+		Overrides map[string]string `yaml:"overrides"`
+	}
+	err := boundary.Check(root, filepath.Join(dir, file))
+	if err == nil {
+		var b []byte
+		if b, err = os.ReadFile(filepath.Join(dir, file)); err == nil {
+			err = yaml.Unmarshal(b, &ws)
+		}
+	}
+	if err != nil {
+		m.unread = append(m.unread, fmt.Sprintf("%s cannot be read, so the workspace members are not known: %s", file, strings.ReplaceAll(err.Error(), dir+string(filepath.Separator), "")))
+		return nil, map[string]string{}
+	}
+	not := func(p string) bool { return strings.HasPrefix(strings.TrimSpace(p), "!") }
+	slices.SortStableFunc(ws.Packages, func(a, b string) int {
+		switch {
+		case not(a) == not(b):
+			return 0
+		case not(b):
+			return -1
+		}
+		return 1
+	})
+	members, unread := memberDirs(root, dir, file, ws.Packages)
+	m.unread = append(m.unread, unread...)
+	if ws.Overrides == nil {
+		ws.Overrides = map[string]string{}
+	}
+	return members, ws.Overrides
 }
 
 // The patterns of a project may not be more, or lead to more folders, than this.
@@ -69,10 +123,10 @@ type folders struct {
 }
 
 // memberDirs returns the folders that the patterns name and what is not known
-// about them. As in the package managers, * and ? stay inside a name, ** is any
+// about them; field says where the patterns are. As in the package managers, * and ? stay inside a name, ** is any
 // number of folders, {a,b} is one of the texts, and a pattern with ! takes
 // folders out again; node_modules and hidden folders are only found by name.
-func memberDirs(root, dir string, patterns []string) (dirs, unread []string) {
+func memberDirs(root, dir, field string, patterns []string) (dirs, unread []string) {
 	f := folders{root: root, seen: map[string]bool{}}
 	have := map[string]bool{}
 	for i, p := range patterns {
@@ -86,7 +140,7 @@ func memberDirs(root, dir string, patterns []string) (dirs, unread []string) {
 			}
 		}
 		if len(f.seen) > maxFolders || len(alternatives) > maxPatterns {
-			unread = append(unread, "package.json: the field workspaces leads to too many folders, so not all of them were read")
+			unread = append(unread, field+" leads to too many folders, so not all of them were read")
 			break
 		}
 	}

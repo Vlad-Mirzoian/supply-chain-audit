@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -499,5 +500,129 @@ func TestYarnV1Syntax(t *testing.T) {
 		if es, err := parseYarnV1(s); err == nil {
 			t.Errorf("%q: %+v, want an error", s, es)
 		}
+	}
+}
+
+// The type of a pnpm entry says how pnpm fetches the package, so a git entry with
+// a tarball and the hash of the registry must not look like that tarball.
+func TestPnpmSource(t *testing.T) {
+	const tarball, node = "integrity: sha512-AA==, tarball: https://cdn.example/a-1.0.0.tgz", "{resolution: {type: binary, url: 'https://nodejs.org/a.tgz'}}"
+	for _, tc := range []struct{ version, resolution, want string }{
+		{"1.0.0", "integrity: sha512-AA==", ""},
+		{"1.0.0", tarball, "https://cdn.example/a-1.0.0.tgz"},
+		{"1.0.0", tarball + ", type: git, repo: https://x.example, commit: c", "git+https://x.example#c"},
+		{"1.0.0", tarball + ", repo: https://x.example, commit: c", "git+https://x.example#c"},
+		{"1.0.0", tarball + ", type: directory, directory: ../a", "file:../a"},
+		{"1.0.0", tarball + ", type: other", `a source of the type "other"`},
+		{"1.0.0", "integrity: sha512-AA==, type: git", "git+#"},
+		{"1.0.0", "type: binary, url: 'https://nodejs.org/a.tgz'", `a source of the type "binary" (https://nodejs.org/a.tgz)`},
+		{"runtime:1.0.0", "type: binary, url: 'https://nodejs.org/a.tgz'", ""},
+		{"runtime:1.0.0", "type: binary, url: 'https://nodejs.org.evil.example/a.tgz'", `a source of the type "binary" (https://nodejs.org.evil.example/a.tgz)`},
+		{"runtime:1.0.0", "type: binary", `a source of the type "binary"`},
+		{"runtime:1.0.0", "type: variations, variants: [" + node + ", {resolution: {type: binary, url: 'https://unofficial-builds.nodejs.org/download/a-musl.tgz'}}]", ""},
+		{"runtime:1.0.0", "type: variations, variants: [" + node + ", {resolution: {type: binary, url: 'https://evil.example/b.tgz'}}]", `a source of the type "variations" (https://evil.example/b.tgz)`},
+		{"runtime:1.0.0", "type: variations, variants: [" + node + ", {resolution: {tarball: 'https://evil.example/b.tgz'}}]", `a source of the type "variations" (https://evil.example/b.tgz)`},
+		{"runtime:1.0.0", "type: variations, variants: [{resolution: {tarball: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz'}}, {resolution: {tarball: 'https://evil.example/b.tgz'}}]", `a source of the type "variations" (https://registry.npmjs.org/a/-/a-1.0.0.tgz)`},
+		{"runtime:1.0.0", "type: variations, variants: [" + node + ", {resolution: {type: git, repo: 'https://x.example', commit: c}}]", `a source of the type "variations" (git+https://x.example#c)`},
+		{"runtime:1.0.0", "type: variations, variants: [" + node + ", {resolution: {integrity: sha512-AA==}}]", `a source of the type "variations"`},
+		{"runtime:1.0.0", "type: variations, url: 'https://nodejs.org/a.tgz'", `a source of the type "variations"`},
+	} {
+		g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"node":"` + tc.version + `"}}`,
+			"pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      node: {specifier: '" + tc.version + "', version: '" + tc.version + "'}\npackages:\n  'node@" + tc.version + "': {resolution: {" + tc.resolution + "}}\nsnapshots:\n  'node@" + tc.version + "': {}\n"}, true)
+		if err != nil {
+			t.Fatal(tc.resolution, err)
+		}
+		if cs := g.Components(); len(cs) != 1 || cs[0].Resolved != tc.want {
+			t.Errorf("%s: %s: %+v, want the source %q", tc.version, tc.resolution, cs, tc.want)
+		}
+	}
+}
+
+// yarn 1 clones an entry with a git key and does not compare its hash, so the
+// entry must not look like the file under "resolved".
+func TestYarnKeyDecidesSource(t *testing.T) {
+	const file = "https://cdn.example/a-1.0.0.tgz"
+	for spec, want := range map[string]string{
+		"^1": file, "latest": file, "npm:b@^1": file, "https://cdn.example/a-1.0.0.tgz": file, ">=1 <3": file,
+		"git+https://x.example/a.git": "git+https://x.example/a.git", "https://x.example/a.git": "https://x.example/a.git",
+		"git+ssh://git@x.example/a.git": "git+ssh://git@x.example/a.git", "user/a": "user/a", "github:user/a#1": "github:user/a#1",
+		"https://github.com/user/a": "https://github.com/user/a", "file:../a": "file:../a",
+	} {
+		g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"` + spec + `"}}`,
+			"yarn.lock": "# yarn lockfile v1\n\n\"a@" + spec + "\":\n  version \"1.0.0\"\n  resolved \"" + file + "\"\n  integrity sha512-AA==\n"}, true)
+		if err != nil {
+			t.Fatal(spec, err)
+		}
+		if cs := g.Components(); len(cs) != 1 || cs[0].Resolved != want {
+			t.Errorf("%s: %+v, want the source %q", spec, cs, want)
+		}
+	}
+	// without an address yarn takes the one of the key; a folder is no package, but
+	// what it needs belongs to the project
+	for _, tc := range []struct{ spec, more, want string }{
+		{"^1", "", ""}, {"npm:b@^1", "", ""},
+		{"git+https://x.example/a.git", "", "git+https://x.example/a.git"}, {"user/a", "", "user/a"},
+		{file, "", file}, {"file:./a.tgz", "", "file:./a.tgz"},
+		{"file:../a", "  integrity sha512-AA==\n", "file:../a"},
+	} {
+		g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"` + tc.spec + `"}}`,
+			"yarn.lock": "# yarn lockfile v1\n\n\"a@" + tc.spec + "\":\n  version \"1.0.0\"\n" + tc.more}, true)
+		if err != nil {
+			t.Fatal(tc.spec, err)
+		}
+		if cs := g.Components(); len(cs) != 1 || cs[0].Resolved != tc.want {
+			t.Errorf("%s without an address: %+v, want the source %q", tc.spec, cs, tc.want)
+		}
+	}
+	// several keys: the one that yarn clones counts, and one that names a version
+	// of the registry makes the entry a package
+	dep := map[string]string{`"a@file:../a", a@^1`: "^1", `"a@https://x.example/a.tgz", "a@git+https://x.example/a.git"`: "https://x.example/a.tgz"}
+	for keys, want := range map[string]string{
+		`"a@https://x.example/a.tgz", "a@git+https://x.example/a.git"`: "git+https://x.example/a.git",
+		`"a@file:../a", a@^1`: "file:../a",
+	} {
+		g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"` + dep[keys] + `"}}`,
+			"yarn.lock": "# yarn lockfile v1\n\n" + keys + ":\n  version \"1.0.0\"\n"}, true)
+		if err != nil {
+			t.Fatal(keys, err)
+		}
+		if cs := g.Components(); len(cs) != 1 || cs[0].Resolved != want {
+			t.Errorf("%s: %+v, want the source %q", keys, cs, want)
+		}
+	}
+	g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"file:../a"}}`,
+		"yarn.lock": "# yarn lockfile v1\n\n\"a@file:../a\":\n  version \"1.0.0\"\n  dependencies:\n    b \"^1\"\n\nb@^1:\n  version \"1.0.0\"\n"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs := g.Components(); len(cs) != 1 || cs[0].Name != "b" || len(g.Incomplete) != 0 {
+		t.Errorf("folder: %+v, incomplete %v; want b only", cs, g.Incomplete)
+	}
+}
+
+// The address after a name can have an "@" too; it does not belong to the name.
+func TestNameBeforeAddress(t *testing.T) {
+	for spec, want := range map[string]string{
+		"a@^1": "a", "@a/b@^1": "@a/b", "a": "a", "@a/b": "@a/b", "x@npm:y@^1": "x", "x@patch:x@npm%3A1.0.0#./p.patch": "x",
+		"a@git+ssh://git@github.com/a/a.git#v1": "a", "@a/b@https://u:p@x.example/b.tgz": "@a/b",
+	} {
+		if got := yarnName(spec); got != want {
+			t.Errorf("%s: name %q, want %q", spec, got, want)
+		}
+	}
+	const git = "git+ssh://git@github.com/x/a.git#0123456"
+	g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"git+ssh://git@github.com/x/a.git","c":"npm:@s/b@^1"}}`,
+		"pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a:\n        specifier: git+ssh://git@github.com/x/a.git\n        version: " + git +
+			"\n      c:\n        specifier: npm:@s/b@^1\n        version: '@s/b@1.0.0'\npackages:\n  a@" + git + ":\n    resolution: {commit: '0123456', repo: git@github.com:x/a.git, type: git}\n    version: 2.0.0\n" +
+			"  '@s/b@1.0.0':\n    resolution: {integrity: sha512-AA==}\nsnapshots:\n  a@" + git + ": {}\n  '@s/b@1.0.0': {}\n"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range g.Components() {
+		got = append(got, c.FullName()+"@"+c.Version)
+	}
+	if want := []string{"@s/b@1.0.0", "a@2.0.0"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) || len(g.Incomplete) != 0 {
+		t.Errorf("packages %v, want %v; incomplete %v", got, want, g.Incomplete)
 	}
 }

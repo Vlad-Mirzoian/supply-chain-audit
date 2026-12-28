@@ -700,6 +700,7 @@ func TestScanSignalsAndVEX(t *testing.T) {
 	want := []string{
 		"SSCA-DEP-CONFUSION pkg:npm/%40acme/billing@1.0.0 critical false",
 		"GHSA-test-0001 pkg:npm/a@1.2.0 critical true",
+		"SSCA-VERSION-NOT-FOUND pkg:npm/a@1.2.0 medium false", // the test server has no document of the version
 	}
 	if fmt.Sprint(ids) != fmt.Sprint(want) {
 		t.Errorf("findings\n%q\nwant\n%q", ids, want)

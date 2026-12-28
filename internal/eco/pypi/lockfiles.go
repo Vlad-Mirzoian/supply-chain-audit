@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"path"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -79,6 +78,7 @@ func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, n
 		}
 	}
 	index = withoutUser(index)
+	c.Copies = append(c.Copies, model.Copy{From: index, Integrity: hashes})
 	fromPyPI := slices.Contains(c.Sources, pypiSimple)
 	switch {
 	case source != "":
@@ -115,7 +115,7 @@ func indexNotes(g *model.Graph) []string {
 	}
 	var out []string
 	for k, names := range from {
-		out = append(out, fmt.Sprintf("%s: the hashes of packages from %s are not compared with PyPI: %s", k[0], k[1], common.List(names)))
+		out = append(out, fmt.Sprintf("%s: packages from %s, not from PyPI: %s", k[0], k[1], common.List(names)))
 	}
 	slices.Sort(out)
 	return out
@@ -124,12 +124,15 @@ func indexNotes(g *model.Graph) []string {
 // pypiSimple is the address of PyPI in Component.Sources.
 const pypiSimple = "https://pypi.org/simple"
 
-// userInfo matches the credentials in the address of a private index, also an
-// address with a variable that is no valid URL.
-var userInfo = regexp.MustCompile(`://[^/?#\\]*@`)
+// withoutUser returns an address as the report can show it, with a mark if the user
+// can lead to another server.
+func withoutUser(u string) string { return model.SourceURL(u, publicServer) }
 
-// withoutUser returns an address as the report can show it.
-func withoutUser(u string) string { return userInfo.ReplaceAllString(u, "://") }
+// publicServer reports whether everybody can read a package source: PyPI and PyTorch.
+func publicServer(address string) bool {
+	u, err := url.Parse(strings.TrimSpace(address))
+	return err != nil || slices.Contains([]string{"pypi.org", "pypi.python.org", "files.pythonhosted.org", "download.pytorch.org", "download-r2.pytorch.org"}, strings.ToLower(u.Hostname()))
+}
 
 // IsPyPIIndex reports whether an index URL from a lockfile is PyPI itself.
 func IsPyPIIndex(u string) bool {
@@ -151,6 +154,9 @@ func foreignFile(index, file string) bool {
 	}
 	u, err := url.Parse(file)
 	if err != nil || path.Clean(u.Path) != u.Path || strings.Contains(u.Path, `\`) {
+		return true
+	}
+	if strings.Contains(withoutUser(file), model.HiddenUser) {
 		return true
 	}
 	if u.Scheme == "https" && (u.Host == "files.pythonhosted.org" || u.Host == "pypi.org") {

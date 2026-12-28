@@ -2,8 +2,12 @@ package npm
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -112,6 +116,8 @@ importers:
       a: {specifier: ^1, version: 1.0.0}
     devDependencies:
       d: {specifier: ^1, version: 1.0.0}
+    optionalDependencies:
+      o: {specifier: ^1, version: 1.0.0}
 packages:
   a@1.0.0: {resolution: {integrity: sha512-AA==}}
   b@1.0.0: {resolution: {integrity: sha512-BB==}}
@@ -439,7 +445,7 @@ snapshots:
 			"pnpm-lock.yaml": `lockfileVersion: '9.0'
 overrides:
   a: ^2.0.0
-  x@1>@s/b@<2: ^2.0.0
+  '@s/b@<2': ^2.0.0
 importers:
   .:
     dependencies:
@@ -576,5 +582,161 @@ func TestUnalias(t *testing.T) {
 		if d := dependency("x", in); d.Name+" "+d.Range != want || d.As != wantAs {
 			t.Errorf("%s: %+v, want %s installed as %q", in, d, want, wantAs)
 		}
+	}
+}
+
+// The entries of one version keep their own addresses and hashes: the hash of
+// one copy does not protect the download of another one.
+func TestCopiesKeepAddressAndHash(t *testing.T) {
+	const good, evil = "https://registry.npmjs.org/b/-/b-1.0.0.tgz", "https://evil.example/b-1.0.0.tgz"
+	want := []model.Copy{{From: evil}, {From: good, Integrity: []string{"sha512-BB=="}}}
+	for name, files := range map[string]map[string]string{
+		"npm": {"package-lock.json": `{"lockfileVersion":3,"packages":{"":{"dependencies":{"a":"1","b":"1"}},
+"node_modules/a":{"version":"1.0.0","dependencies":{"b":"1"}},"node_modules/a/node_modules/b":{"version":"1.0.0","resolved":"` + evil + `"},
+"node_modules/b":{"version":"1.0.0","resolved":"` + good + `","integrity":"sha512-BB=="}}}`},
+		"yarn": {"yarn.lock": "# yarn lockfile v1\n\na@1:\n  version \"1.0.0\"\n  dependencies:\n    b \"1.0\"\n\nb@1:\n  version \"1.0.0\"\n  resolved \"" + good + "\"\n  integrity sha512-BB==\n\nb@1.0:\n  version \"1.0.0\"\n  resolved \"" + evil + "\"\n"},
+	} {
+		files["package.json"] = `{"name":"app","version":"1.0.0","dependencies":{"a":"1","b":"1"}}`
+		g, err := project(t, files, true)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		got := g.Nodes["pkg:npm/b@1.0.0"].Entries()
+		slices.SortFunc(got, func(a, b model.Copy) int { return strings.Compare(a.From, b.From) })
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
+	}
+}
+
+// npm and pnpm read the package.json of every workspace member, so a member that
+// the lockfile does not know as it is makes the analysis incomplete. What the two
+// accept (checked with npm 10 and pnpm 9) is in sync.
+func TestMembersOutOfSync(t *testing.T) {
+	npmLock := func(entries string) string {
+		return `{"lockfileVersion":3,"packages":{"":{"workspaces":["packages/*"]},"node_modules/a":{"resolved":"packages/a","link":true},` + entries + `}}`
+	}
+	pnpmLock := func(head, a string) string {
+		return "lockfileVersion: '9.0'\n" + head + "importers:\n  .: {}\n  packages/a: {" + a + `}
+packages:
+  ms@2.1.3: {resolution: {integrity: sha512-AA==}}
+snapshots:
+  ms@2.1.3: {}
+`
+	}
+	const root, workspace, ms = `{"name":"x","version":"1.0.0","workspaces":["packages/*"]}`, "packages: ['!packages/old', 'packages/*']\n", "{ms: {specifier: 2.1.3, version: 2.1.3}}"
+	const entry, dev = `"packages/a":{"version":"1.0.0","dependencies":{"ms":"2.1.3"}},"node_modules/ms":{"version":"2.1.3"}`, `"packages/a":{"version":"1.0.0","devDependencies":{"ms":"2.1.3"}},"node_modules/ms":{"version":"2.1.3","dev":true}`
+	for _, tc := range []struct {
+		name, lock string // lock is a package-lock.json if it begins with {
+		a          string // the lists of packages/a/package.json
+		files      map[string]string
+		want       string // part of the incomplete note, "" = in sync
+	}{
+		{"npm in sync", npmLock(entry), `"dependencies":{"ms":"2.1.3"}`, nil, ""},
+		{"npm new dependency", npmLock(`"packages/a":{"version":"1.0.0"}`), `"dependencies":{"ms":"2.1.3"}`, nil, "ms@2.1.3 (required by packages/a/package.json)"},
+		{"npm other range", npmLock(entry), `"dependencies":{"ms":"2.0.0"}`, nil, "ms@2.1.3 (packages/a/package.json: 2.0.0)"},
+		{"npm own version of the member", npmLock(entry + `,"packages/a/node_modules/ms":{"version":"2.0.0"}`), `"dependencies":{"ms":"2.0.0"}`, nil, ""},
+		{"npm optional dependency", npmLock(`"packages/a":{"version":"1.0.0"}`), `"optionalDependencies":{"ms":"2.1.3"}`, nil, ""},
+		{"npm new member", npmLock(entry), `"dependencies":{"ms":"2.1.3"}`, map[string]string{"packages/b/package.json": `{"name":"b","version":"1.0.0"}`}, "b@1.0.0 (required by the workspaces of package.json)"},
+		{"npm member that is gone", npmLock(entry + `,"packages/old":{"version":"1.0.0","dependencies":{"ms":"2.1.3"}}`), `"dependencies":{"ms":"2.1.3"}`, nil, ""},
+		{"npm folder that is no member", npmLock(entry + `,"node_modules/l":{"resolved":"local/l","link":true},"local/l":{"version":"1.0.0"}`), `"dependencies":{"ms":"2.1.3"}`,
+			map[string]string{"local/l/package.json": `{"name":"l","version":"1.0.0","dependencies":{"qs":"6"}}`}, "qs@6 (required by local/l/package.json)"},
+		{"npm folder that is no member, other range", npmLock(entry + `,"node_modules/l":{"resolved":"local/l","link":true},"local/l":{"version":"1.0.0","dependencies":{"ms":"2.1.3"}}`), `"dependencies":{"ms":"2.1.3"}`,
+			map[string]string{"local/l/package.json": `{"name":"l","version":"1.0.0","dependencies":{"ms":"2.0.0"}}`}, "ms@2.1.3 (local/l/package.json: 2.0.0)"},
+		{"npm member that cannot be read", npmLock(entry), `"dependencies":[`, nil, "packages/a/package.json: the workspace member cannot be read"},
+		{"npm lockfile version 1", `{"lockfileVersion":1,"dependencies":{"a":{"version":"file:packages/a"}}}`, `"dependencies":{"ms":"2.1.3"}`, nil, "ms@2.1.3 (required by packages/a/package.json)"},
+		{"npm lockfile version 1 in sync", `{"lockfileVersion":1,"dependencies":{"a":{"version":"file:packages/a","requires":{"ms":"2.1.3"}},"ms":{"version":"2.1.3"}}}`, `"dependencies":{"ms":"2.1.3"}`, nil, ""},
+		{"npm lockfile version 1, package with the name of a member", `{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0"},"ms":{"version":"2.1.3"}}}`, `"dependencies":{"ms":"2.1.3"}`, nil, "a@1.0.0 (required by the workspaces of package.json)"},
+		{"npm lockfile version 1, another folder", `{"lockfileVersion":1,"dependencies":{"a":{"version":"file:other/a"},"ms":{"version":"2.1.3"}}}`, `"dependencies":{"ms":"2.1.3"}`, nil, "a@1.0.0 (required by the workspaces of package.json)"},
+		{"npm member in node_modules", npmLock(entry), `"dependencies":{"ms":"2.1.3"}`, map[string]string{"package.json": `{"name":"x","workspaces":["packages/*","node_modules/q"]}`, "node_modules/q/package.json": `{"name":"q"}`}, "node_modules/q/package.json: a workspace member in node_modules"},
+		{"npm lockfile version 1, new member", `{"lockfileVersion":1,"dependencies":{"ms":{"version":"2.1.3"}}}`, `"dependencies":{"ms":"2.1.3"}`, nil, "a@1.0.0 (required by the workspaces of package.json)"},
+		{"npm member marked as a link", npmLock(`"packages/a":{"resolved":"packages/b","link":true},"node_modules/ms":{"version":"2.1.3"}`), `"dependencies":{"ms":"2.0.0"}`, nil, "ms@2.1.3 (packages/a/package.json: 2.0.0)"},
+
+		{"pnpm in sync", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3"}`, nil, ""},
+		{"pnpm new dependency", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3","qs":"6"}`, nil, "qs@6 (required by packages/a/package.json)"},
+		{"pnpm new optional dependency", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3"},"optionalDependencies":{"qs":"6"}`, nil, "qs@6 (required by packages/a/package.json)"},
+		{"pnpm other specifier", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"^2"}`, nil, "ms (lockfile: 2.1.3, packages/a/package.json: ^2)"},
+		{"pnpm other list", pnpmLock("", "devDependencies: "+ms), `"dependencies":{"ms":"2.1.3"}`, nil, "ms (lockfile: devDependencies, packages/a/package.json: dependencies)"},
+		{"pnpm two lists", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3"},"devDependencies":{"ms":"2.1.3"}`, nil, ""},
+		{"pnpm optional and regular", pnpmLock("", "optionalDependencies: "+ms), `"dependencies":{"ms":"2.1.3"},"optionalDependencies":{"ms":"2.1.3"}`, nil, ""},
+		{"pnpm link", pnpmLock("settings: {excludeLinksFromLockfile: true}\n", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3","l":"link:../../l"}`, nil, ""},
+		{"pnpm override that removes", pnpmLock("overrides: {qs: '-'}\n", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3","qs":"6"}`, map[string]string{"package.json": `{"name":"x","pnpm":{"overrides":{"qs":"-"}}}`}, ""},
+		{"pnpm override that removes, workspace file", pnpmLock("overrides: {qs: '-'}\n", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3","qs":"6"}`, map[string]string{"pnpm-workspace.yaml": workspace + "overrides: {qs: '-'}\n"}, ""},
+		{"pnpm override that is only in the lockfile", pnpmLock("overrides: {qs: '-'}\n", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3","qs":"6"}`, nil, "qs@6 (required by packages/a/package.json)"},
+		{"pnpm override below another package", pnpmLock("overrides: {'x>qs': '-', 'b>ms': 2.1.3}\n", "dependencies: "+ms), `"dependencies":{"ms":"^2","qs":"6"}`, map[string]string{"package.json": `{"name":"x","pnpm":{"overrides":{"x>qs":"-"}}}`}, "ms (lockfile: 2.1.3, packages/a/package.json: ^2)"},
+		{"pnpm override below this package", pnpmLock("overrides: {'a@1>ms': 2.1.3}\n", "dependencies: "+ms), `"dependencies":{"ms":"^2"}`, nil, ""},
+		{"pnpm override", pnpmLock("overrides: {ms: 2.1.3}\n", "dependencies: "+ms), `"dependencies":{"ms":"^1"}`, nil, ""},
+		{"pnpm new member", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3"}`, map[string]string{"packages/b/package.json": `{"name":"b","dependencies":{"ms":"2.1.3"}}`}, "ms@2.1.3 (required by packages/b/package.json)"},
+		{"pnpm new member without dependencies", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3"}`, map[string]string{"packages/b/package.json": `{"name":"b"}`}, ""},
+		{"pnpm excluded folder", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3"}`, map[string]string{"packages/old/package.json": `{"dependencies":{"ms":"2.1.3"}}`}, ""},
+		{"pnpm member with its own lockfile", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3"}`, map[string]string{"packages/b/package.json": `{"dependencies":{"ms":"2.1.3"}}`, "packages/b/pnpm-lock.yaml": "lockfileVersion: '9.0'\n"}, ""},
+		{"pnpm workspace file that cannot be read", pnpmLock("", "dependencies: "+ms), `"dependencies":{"ms":"2.1.3"}`, map[string]string{"pnpm-workspace.yaml": "packages: {"}, "pnpm-workspace.yaml cannot be read"},
+	} {
+		files := map[string]string{"package.json": root, "packages/a/package.json": `{"name":"a","version":"1.0.0",` + tc.a + `}`}
+		if strings.HasPrefix(tc.lock, "{") {
+			files["package-lock.json"] = tc.lock
+		} else {
+			files["pnpm-lock.yaml"], files["pnpm-workspace.yaml"] = tc.lock, workspace
+		}
+		maps.Copy(files, tc.files)
+		g, err := project(t, files, true)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if got := strings.Join(g.Incomplete, "; "); tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: incomplete %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// npm ci does not compare a folder outside the project
+	outside, err := project(t, map[string]string{"../lib/package.json": `{"name":"lib","version":"1.0.0","dependencies":{"ms":"2.0.0"}}`,
+		"package.json":      `{"name":"x","version":"1.0.0","dependencies":{"lib":"file:../lib","ms":"2.1.3"}}`,
+		"package-lock.json": `{"lockfileVersion":3,"packages":{"../lib":{"version":"1.0.0","dependencies":{"ms":"2.1.3"}},"node_modules/lib":{"resolved":"../lib","link":true},"node_modules/ms":{"version":"2.1.3"}}}`}, true)
+	if err != nil || len(outside.Incomplete) > 0 {
+		t.Errorf("folder outside the project: %+v, %v", outside, err)
+	}
+	// a path that leads out of the project and back is one in the project, and so is a
+	// link in the project that leads out of it
+	for _, link := range []bool{false, true} {
+		top := t.TempDir()
+		dir, lib, key := filepath.Join(top, "app"), filepath.Join(top, "app", "lib"), "../app/lib"
+		if link {
+			lib, key = filepath.Join(top, "lib"), "lib"
+		}
+		for name, s := range map[string]string{filepath.Join(lib, "package.json"): `{"name":"lib","version":"1.0.0","dependencies":{"ms":"2.0.0"}}`,
+			filepath.Join(dir, "package.json"):      `{"name":"x","version":"1.0.0","dependencies":{"lib":"file:lib","ms":"2.1.3"}}`,
+			filepath.Join(dir, "package-lock.json"): `{"lockfileVersion":3,"packages":{"` + key + `":{"version":"1.0.0"},"node_modules/lib":{"resolved":"` + key + `","link":true},"node_modules/ms":{"version":"2.1.3"}}}`} {
+			if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, []byte(s), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if link {
+			if err := os.Symlink(lib, filepath.Join(dir, "lib")); err != nil {
+				t.Logf("no symbolic links here: %v", err)
+				continue
+			}
+		}
+		g, err := Plugin{}.Load(context.Background(), dir, common.Options{IncludeDev: true})
+		if err != nil || !strings.Contains(strings.Join(g.Incomplete, ";"), "lib/package.json") {
+			t.Errorf("folder in the project, link %v: %+v, %v", link, g, err)
+		}
+	}
+	// version 1 has no entries for folders, only packages of the members
+	g, err := project(t, map[string]string{"package.json": root, "packages/a/package.json": `{"name":"a","version":"1.0.0","dependencies":{"ms":"2.1.3"},"devDependencies":{"qs":"6.0.0"}}`,
+		"package-lock.json": `{"lockfileVersion":1,"dependencies":{"a":{"version":"file:packages/a","requires":{"ms":"2.1.3","qs":"6.0.0"}},"ms":{"version":"2.1.3","dev":true},"qs":{"version":"6.0.0","dev":true}}}`}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, q := g.Nodes["pkg:npm/ms@2.1.3"], g.Nodes["pkg:npm/qs@6.0.0"]; len(g.Components()) != 2 || m.Scope != model.ScopeRuntime || !m.Direct || q.Scope != model.ScopeDev || q.Extraneous {
+		t.Errorf("version 1: %+v", g.Components())
+	}
+	// a dependency that the member moved to its runtime list is a runtime
+	// dependency, whatever the lockfile says
+	g, err = project(t, map[string]string{"package.json": root, "packages/a/package.json": `{"name":"a","version":"1.0.0","dependencies":{"ms":"2.1.3"}}`, "package-lock.json": npmLock(dev)}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := g.Nodes["pkg:npm/ms@2.1.3"]; c == nil || c.Scope != model.ScopeRuntime || !strings.Contains(strings.Join(g.Notes, "\n"), "packages/a (+ms -ms)") {
+		t.Errorf("moved to runtime: %+v, notes %q", c, g.Notes)
 	}
 }

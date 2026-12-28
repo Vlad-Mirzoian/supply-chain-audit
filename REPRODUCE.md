@@ -124,6 +124,8 @@ A later version may change a run on purpose. `expected.json` lists such a change
 | 1.6.0 | `a-prime/ComfyUI`, `c1/mal-pypi`, `netbox` (2 runs) | the first two need the fourth supplement; a final release is preferred to a prerelease; only the ID differs |
 | 1.6.0 | `sentry` (2 runs) | `FAIL`: the packages of its uv.lock come from an index of the project, which its policy would have to name |
 | 1.6.0 | `excalidraw` (2 runs) | one reason of incompleteness: 21 lockfile entries belong to an example that the corpus does not contain |
+| 1.7.0 | `a-prime/storybook`, `c1/mal-npm`, `c1/mal-npm-dev`, `c1/mal-pypi`, `s4-compromised-dev-tool` | one finding more for each version that the registry does not have; most of the malicious releases were removed there |
+| 1.7.0 | `sentry` (2 runs) | the packages of the index have the hashes of PyPI, so they are warnings; their provenance is checked, and 31 and 22 attestations are not in the snapshot. The verdict stays `FAIL`: 23 and 18 packages of the index have hashes that PyPI does not have |
 
 The supplements hold data that the thesis versions did not read: 1.3.0 also compares a Maven release with its previous
 version, and 1.5.0 compares a prerelease with the version before it of any kind. This data was downloaded after the

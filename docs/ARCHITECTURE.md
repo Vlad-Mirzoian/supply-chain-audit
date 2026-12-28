@@ -25,6 +25,9 @@ the steps of a scan:
 | 6 | `risk`, `policy` | compute the risk scores and evaluate the policy |
 | 7 | `report`, `sbom` | write the reports and the SBOMs |
 
+`ssca accept` only reads the reports of a scan again (`report`) and writes the policy
+file; the rest of `ssca` never writes into the project, except for the output directory.
+
 With `--recursive`, `core` first finds the projects of the repository and runs
 these steps for each of them.
 
@@ -70,10 +73,11 @@ all its files, and the packages it depends on.
 | A pull request changes the policy so that it passes | three baseline rules cannot be removed: known malware, failed integrity, exploited vulnerabilities; the report names the policy file and its hash | other rules can be relaxed: review changes of the policy, or give it with `--policy` from outside the pull request |
 | A pull request brings a vulnerable package and a VEX document that calls it harmless | a document named by the policy of the project cannot suppress an exploited vulnerability (CISA KEV) | other vulnerabilities can be suppressed this way: review changes of the VEX documents, or name them with `--vex` |
 | A lockfile or manifest is written so that `ssca` reads less than the package manager installs | the formats are read as the package managers read them; an entry that is not analysed is named, and the result is incomplete | a difference that nobody knows of |
-| A lockfile takes a package from another server | a violation for npm and PyPI, unless the policy names the server; for Maven the repositories of the POMs are checked | `settings.xml` and other settings outside of the project are not seen |
+| A lockfile takes a package from another server | a violation for npm and PyPI, unless the policy names the server or the lockfile has the complete hash of the registry, so that an installer accepts no other file; for Maven the repositories of the POMs are checked | `settings.xml` and other settings outside of the project are not seen |
 | A service does not answer or sends an empty answer | the result is incomplete, not a pass | a wrong answer gives a wrong result |
 | Someone changes the stored answers | `ssca cache seal`: a changed file stops an offline run with exit code 4 | an unsealed cache is not protected |
 | A project names a file of the computer, for example `-r ../../secret`, or holds a link to one, so that its content appears in the report | lockfiles, requirements, CI files and the policy are read only if they belong to the git repository (without one: to the scanned folder), and `.git` is left out (`boundary`); lines of a requirements file that are no requirements are not quoted | parent POMs, Maven modules and VEX documents that the policy names are read outside of it too; the report can then list their packages |
+| An address in the project has a password or token, which then appears in a report that others see | it is replaced by `***` in reports, SBOMs and messages | the files of the project itself are not checked for secrets |
 | The lockfile names an address of the internal network | archives come from the package registry only; other addresses are compared, not requested | |
 | A package name or an advisory text inserts HTML into a report, controls the terminal or gives a command to GitHub Actions | the reports escape such text; control characters and command prefixes are replaced in every output | `report.json` and SARIF keep the names as they are, escaped as JSON |
 | A forged release of `ssca` | checksums, signed build provenance, a build that can be repeated; the GitHub action checks the checksum of the program | whoever takes over the repository can publish a release |

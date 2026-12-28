@@ -50,6 +50,9 @@ func (c *Client) Simple(ctx context.Context, name string) (*SimpleProject, error
 	if err := json.Unmarshal(b, &p); err != nil {
 		return nil, fmt.Errorf("simple %s: %w", name, err)
 	}
+	if p.Files == nil { // a project without files has an empty list
+		return nil, fmt.Errorf("simple %s: the answer has no list of files", name)
+	}
 	return &p, nil
 }
 

@@ -75,19 +75,71 @@ func (e *yarnEntry) name() string {
 	return name
 }
 
+// address returns the address in the keys of the entry, "" if they name only
+// versions of the registry: "a@git+https://...", "a@user/project", "a@file:x",
+// "a@https://.../a.tgz". Of several, one that is no file on a web server counts.
+func (e *yarnEntry) address() (from string) {
+	for _, s := range e.specs {
+		r := keyRange(s)
+		if !strings.ContainsAny(r, ":/") || strings.HasPrefix(r, "npm:") {
+			continue
+		}
+		if !IsTarball(r) {
+			return r
+		}
+		from = cmp.Or(from, r)
+	}
+	return from
+}
+
+// keyRange returns what follows the name in a key: "^1" in "@a/b@^1".
+func keyRange(spec string) string {
+	if at := nameEnd(spec); at > 0 {
+		return spec[at+1:]
+	}
+	return ""
+}
+
+// source returns the address from which yarn 1 takes the package ("" for the
+// registry). The key decides how: yarn clones a git repository from the address
+// under "resolved" and does not compare its hash, whatever the address looks like.
+// Without "resolved" it takes the address of the key.
+func (e *yarnEntry) source() string {
+	from := e.address()
+	if from == "" || e.resolved != "" && (IsTarball(from) || !OnRegistry(e.resolved) && !IsTarball(e.resolved)) {
+		return e.resolved
+	}
+	return from
+}
+
+// folder reports whether an entry of yarn 1 is a folder of the project, which is
+// no package: every key names a folder, and it has neither an address nor a hash.
+func (e *yarnEntry) folder() bool {
+	return e.resolved+e.integrity == "" && len(e.specs) > 0 && !slices.ContainsFunc(e.specs, func(s string) bool {
+		r := keyRange(s)
+		archive := strings.HasSuffix(r, ".tgz") || strings.HasSuffix(r, ".tar.gz") || strings.HasSuffix(r, ".tar")
+		return archive || !strings.HasPrefix(r, "file:") && !strings.HasPrefix(r, "link:") && !strings.HasPrefix(r, "./") && !strings.HasPrefix(r, "../")
+	})
+}
+
 // yarnName returns the package name of a key: an alias
 // ("codemirror5@npm:codemirror@^5.65") is named by its alias, a patched
-// package ("x@patch:x@npm%3A1.0.0#./p.patch") by the package.
+// package ("x@patch:x@npm%3A1.0.0#./p.patch") by the package. The address after
+// the name can have an "@" too ("x@git+ssh://git@github.com/x/x.git").
 func yarnName(spec string) string {
-	for _, proto := range []string{"@npm:", "@patch:"} {
-		if j := strings.Index(spec, proto); j > 0 {
-			return spec[:j]
-		}
-	}
-	if i := strings.LastIndex(spec, "@"); i > 0 {
-		return spec[:i]
+	if at := nameEnd(spec); at > 0 {
+		return spec[:at]
 	}
 	return spec
+}
+
+// nameEnd returns the place of the "@" after the name in "@a/b@^1", -1 if there is
+// none.
+func nameEnd(spec string) int {
+	if at := strings.Index(spec[min(1, len(spec)):], "@"); at >= 0 {
+		return at + 1
+	}
+	return -1
 }
 
 // yarnLock is a yarn.lock with the parts of the project that decide which
@@ -105,6 +157,7 @@ type yarnLock struct {
 	q        []*yarnEntry        // entries whose dependencies are not read yet
 	done     map[*yarnEntry]bool // those that were read
 	folders  map[string]bool     // node and folder (portal:) whose dependencies it has
+	berry    bool                // yarn 2 or later
 }
 
 // parseYarnLock reads yarn v1 lockfiles and yarn berry (v2+) YAML lockfiles.
@@ -117,14 +170,17 @@ func parseYarnLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 		catalogs: yarnCatalogs(filepath.Dir(file)), bySpec: map[string]*yarnEntry{}, byName: map[string][]*yarnEntry{}, ids: map[*yarnEntry]string{},
 		done: map[*yarnEntry]bool{}, folders: map[string]bool{}}
 	var entries []*yarnEntry
-	berry := strings.Contains(string(b), "__metadata:")
-	if berry {
+	l.berry = strings.Contains(string(b), "__metadata:")
+	if l.berry {
 		entries, err = parseYarnBerry(b, l.soft)
 	} else {
 		entries, err = parseYarnV1(string(b))
 	}
 	if err != nil {
 		return nil, err
+	}
+	for _, e := range entries {
+		e.local = e.local || !l.berry && e.folder()
 	}
 	l.g.Inputs = []string{filepath.Base(file)}
 	l.index(entries)
@@ -142,7 +198,7 @@ func parseYarnLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 		}
 	}
 	l.walk()
-	l.addLeftOver(l.leftOver(entries), berry)
+	l.addLeftOver(l.leftOver(entries), l.berry)
 	l.md.report(l.g)
 	l.g.Incomplete = append(l.g.Incomplete, m.unread...)
 	// yarn.lock records no scopes: a package is runtime if a runtime
@@ -225,6 +281,9 @@ func (l *yarnLock) node(e *yarnEntry) string {
 	}
 	c := npmComponent(e.name(), e.version)
 	c.Resolved, c.Source = e.resolved, "yarn.lock"
+	if !l.berry {
+		c.Resolved = e.source()
+	}
 	if h := cmp.Or(e.integrity, yarnSHA1(e.resolved)); h != "" {
 		c.Integrity = []string{h}
 	}
@@ -440,7 +499,7 @@ func parseYarnV1(src string) ([]*yarnEntry, error) {
 			continue
 		}
 		if err := p.line(line); err != nil {
-			return nil, fmt.Errorf("yarn.lock: line %d: %w: %.60q", n, err, strings.TrimSpace(line))
+			return nil, fmt.Errorf("yarn.lock: line %d: %w: %.60q", n, err, model.HideUser(strings.TrimSpace(line))) // before it is cut
 		}
 	}
 	if err := p.end(); err != nil {

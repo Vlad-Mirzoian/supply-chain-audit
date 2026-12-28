@@ -86,6 +86,10 @@ type Component struct {
 	// or "sha256:..." (PyPI). Empty for Maven, which has no lockfile.
 	Integrity []string `json:"integrity,omitempty"`
 	Resolved  string   `json:"resolved,omitempty"` // download URL recorded in the lockfile
+	// Copies are the lockfile entries that were merged into this component, each
+	// with its own address and hashes: the hash of one says nothing about the
+	// download of another one.
+	Copies []Copy `json:"-"`
 	// Downloads are the files of a Python package that the lockfile takes from
 	// another server than the index and PyPI.
 	Downloads []string `json:"-"`
@@ -107,6 +111,20 @@ type Component struct {
 	Evicted []string `json:"evicted,omitempty"`
 	// Meta holds registry metadata collected by M4 (may be nil).
 	Meta *PackageMeta `json:"meta,omitempty"`
+}
+
+// Copy is one lockfile entry of a component.
+type Copy struct {
+	From      string // download URL (npm) or package index (Python)
+	Integrity []string
+}
+
+// Entries returns the lockfile entries of the component.
+func (c *Component) Entries() []Copy {
+	if len(c.Copies) == 0 {
+		return []Copy{{From: c.Resolved, Integrity: c.Integrity}}
+	}
+	return c.Copies
 }
 
 // FullName returns the ecosystem-native package name (npm "@scope/name",
@@ -437,6 +455,7 @@ func MakePURL(eco, namespace, name, version string) string {
 
 // NewComponent creates a component with its purl filled in.
 func NewComponent(eco, namespace, name, version string) *Component {
+	version = HideUser(version) // of a git dependency it can be the address
 	return &Component{
 		PURL: MakePURL(eco, namespace, name, version), Ecosystem: eco,
 		Namespace: namespace, Name: name, Version: version, Scope: ScopeRuntime,

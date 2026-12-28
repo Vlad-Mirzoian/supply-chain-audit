@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -36,13 +37,19 @@ type Rule struct {
 	roots  map[string]bool
 }
 
-// Exception suppresses a rule result for one component until it expires.
+// Exception suppresses a rule result for one component or file until it expires.
 type Exception struct {
 	Component string `yaml:"component"`
 	Finding   string `yaml:"finding"`
 	Rule      string `yaml:"rule"`
-	Reason    string `yaml:"reason"`
-	Expires   string `yaml:"expires"`
+	File      string `yaml:"file"` // of a CI finding: path of the workflow in the repository
+	// Known limits an exception to what was known about the component: it holds
+	// while the component has no other vulnerabilities and signs of a malicious
+	// release than these (IDs and names of signals). The score alone does not say
+	// what it comes from.
+	Known   []string `yaml:"known"`
+	Reason  string   `yaml:"reason"`
+	Expires string   `yaml:"expires"`
 }
 
 // Policy is the parsed policy file.
@@ -124,9 +131,10 @@ const Baseline = `- id: known-malicious
 // Default is used when no policy file is given. It contains the rules of
 // the example policy of the thesis (thresholds, known-malicious,
 // exploited-in-runtime, provenance-regression, provenance-missing, cooldown,
-// unpinned-ci-action) and six more: critical-reachable-cve,
-// integrity-failure, unsigned-artifact, dependency-confusion (fail),
-// untrusted-builder and provenance-unavailable (warn).
+// unpinned-ci-action) and nine more: critical-reachable-cve,
+// integrity-failure, unsigned-artifact, dependency-confusion, critical-ci-finding
+// (fail), lockfile-notes, untrusted-builder, provenance-unavailable and
+// serious-ci-finding (warn).
 const Default = `thresholds:
   fail_on_band: critical
   warn_on_band: high
@@ -145,6 +153,9 @@ rules:
   - id: integrity-failure
     when: finding.kind == 'integrity' or finding.rule == 'provenance-invalid'
     action: fail
+  - id: lockfile-notes
+    when: finding.rule == 'lockfile-mirror' or finding.rule == 'version-not-found' or finding.rule == 'unknown-hash'
+    action: warn
   - id: unsigned-artifact
     when: finding.rule == 'unsigned-artifact' or finding.rule == 'unexpected-source'
     action: fail
@@ -168,6 +179,12 @@ rules:
     action: warn
   - id: unpinned-ci-action
     when: ci.action_ref_type != 'sha'
+    action: warn
+  - id: critical-ci-finding
+    when: finding.kind == 'ci' and finding.severity == 'critical'
+    action: fail
+  - id: serious-ci-finding
+    when: finding.kind == 'ci' and finding.severity == 'high' and not (finding.rule startswith 'unpinned-')
     action: warn
 `
 
@@ -358,15 +375,21 @@ func (p *Policy) setDefaults() {
 
 func (p *Policy) checkExceptions() error {
 	for _, e := range p.Exceptions {
-		if strings.TrimSpace(e.Component+e.Finding+e.Rule) == "" {
+		if e.File != "" && e.Component != "" {
+			return fmt.Errorf("policy: an exception names a component or a file, not both (%s, %s)", e.Component, e.File)
+		}
+		if len(e.Known) > 0 && e.Component == "" {
+			return fmt.Errorf("policy: an exception with known must name a component (reason %q)", e.Reason)
+		}
+		if strings.TrimSpace(e.Component+e.Finding+e.Rule+e.File) == "" {
 			// it would suppress every violation of every rule
-			return fmt.Errorf("policy: an exception must name a component, a finding or a rule (reason %q)", e.Reason)
+			return fmt.Errorf("policy: an exception must name a component, a file, a finding or a rule (reason %q)", e.Reason)
 		}
 		if strings.TrimSpace(e.Reason) == "" {
-			return fmt.Errorf("policy: exception for %s has no reason", e.Component)
+			return fmt.Errorf("policy: exception for %s has no reason", e.Component+e.File)
 		}
 		if _, err := time.Parse("2006-01-02", e.Expires); err != nil {
-			return fmt.Errorf("policy: exception for %s needs an expiry date (YYYY-MM-DD)", e.Component)
+			return fmt.Errorf("policy: exception for %s needs an expiry date (YYYY-MM-DD)", e.Component+e.File)
 		}
 	}
 	return nil
@@ -636,7 +659,7 @@ func (e *evaluation) holds(r *Rule, env map[string]any, subject string) bool {
 // settled (a violation or an exception).
 func (e *evaluation) record(r *Rule, v Violation) bool {
 	v.Rule, v.Action = r.ID, r.Action
-	if ex := e.p.exception(v.Component, v.Finding, r.ID, e.sub.Now); ex != "" {
+	if ex := e.exception(v, r.ID); ex != "" {
 		v.Excepted = ex
 		e.d.Excepted = append(e.d.Excepted, v)
 		return true
@@ -733,7 +756,7 @@ func (e *evaluation) expiredExceptions() {
 		if x.Rule != "" {
 			what = "rule " + x.Rule
 		}
-		e.d.Warnings = append(e.d.Warnings, Violation{Rule: "exception-expired", Action: "warn", Component: x.Component, Finding: x.Finding,
+		e.d.Warnings = append(e.d.Warnings, Violation{Rule: "exception-expired", Action: "warn", Component: x.Component, Finding: x.Finding, File: x.File,
 			Message: fmt.Sprintf("exception for %s expired on %s (%s)", what, x.Expires, x.Reason)})
 	}
 }
@@ -756,24 +779,44 @@ func onlyComponent(roots map[string]bool) bool {
 	return len(roots) > 0
 }
 
-func (p *Policy) exception(comp, finding, rule string, now time.Time) string {
-	for _, e := range p.Exceptions {
-		exp, _ := time.Parse("2006-01-02", e.Expires)
-		if now.After(exp.Add(24 * time.Hour)) {
+func (e *evaluation) exception(v Violation, rule string) string {
+	comp, finding := v.Component, v.Finding
+	for _, x := range e.p.Exceptions {
+		exp, _ := time.Parse("2006-01-02", x.Expires)
+		if e.sub.Now.After(exp.Add(24 * time.Hour)) {
 			continue // expired exceptions no longer apply
 		}
-		if e.Component != "" && !(comp == e.Component || strings.HasPrefix(comp, e.Component+"@")) {
+		if x.Component != "" && !(comp == x.Component || strings.HasPrefix(comp, x.Component+"@")) {
 			continue
 		}
-		if e.Finding != "" && e.Finding != finding {
+		if x.File != "" && path.Clean(x.File) != v.File {
 			continue
 		}
-		if e.Rule != "" && e.Rule != rule {
+		if x.Finding != "" && x.Finding != finding {
 			continue
 		}
-		return e.Reason + " (until " + e.Expires + ")"
+		if x.Rule != "" && x.Rule != rule {
+			continue
+		}
+		if len(x.Known) > 0 && !e.nothingBut(comp, x.Known) {
+			continue
+		}
+		return x.Reason + " (until " + x.Expires + ")"
 	}
 	return ""
+}
+
+// nothingBut reports whether the score of a component comes from known
+// vulnerabilities and signals only.
+func (e *evaluation) nothingBut(purl string, known []string) bool {
+	for _, f := range e.sub.Findings {
+		if f.Component == purl && f.Vuln != nil && !f.Suppressed && !slices.Contains(known, f.ID) &&
+			!slices.ContainsFunc(f.Vuln.Aliases, func(id string) bool { return slices.Contains(known, id) }) {
+			return false
+		}
+	}
+	s := e.sub.Scores[purl]
+	return s == nil || !slices.ContainsFunc(s.Signals, func(x model.Signal) bool { return !slices.Contains(known, x.Name) })
 }
 
 // Expired lists exceptions whose expiry date has passed.

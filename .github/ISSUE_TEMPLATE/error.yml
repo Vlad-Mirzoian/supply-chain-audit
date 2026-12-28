@@ -24,7 +24,7 @@ body:
     attributes:
       label: Version
       description: The output of `ssca version`, or the version of the GitHub action
-      placeholder: ssca 1.6.0
+      placeholder: ssca 1.7.0
     validations:
       required: true
   - type: dropdown
