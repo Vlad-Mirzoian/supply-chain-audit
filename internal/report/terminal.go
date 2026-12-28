@@ -157,7 +157,7 @@ func (t *terminal) projects(ps []*ProjectReport, open int) {
 }
 
 func (t *terminal) body() {
-	blocked := t.violations()
+	blocked := t.stops("Stops the build")
 	t.sources(func(r *Report) []policy.Violation { return r.Decision.Violations })
 	t.warnings(blocked)
 	t.workflows()
@@ -272,8 +272,8 @@ type item struct {
 	file     bool
 }
 
-// violations shows what stops the build and returns the names of the packages.
-func (t *terminal) violations() (blocked map[string]bool) {
+// stops shows the violations under a heading and returns the names of the packages.
+func (t *terminal) stops(title string) (blocked map[string]bool) {
 	items, blocked, files := t.blocked()
 	if len(items) == 0 {
 		return blocked
@@ -285,7 +285,7 @@ func (t *terminal) violations() (blocked map[string]bool) {
 	if files > 0 {
 		count = append(count, fmt.Sprintf("%d %s", files, plural(files, "file", "files")))
 	}
-	t.heading("Stops the build (%s)", strings.Join(count, ", "))
+	t.heading("%s (%s)", title, strings.Join(count, ", "))
 	for n, i := range items {
 		if n == t.limits.items {
 			t.add(PlainLine, "  and %d more, which the report lists", len(items)-t.limits.items)
@@ -585,11 +585,29 @@ func (r part) reason(v policy.Violation, f *model.Finding) (text string, rank in
 	return text, rank
 }
 
+// registries returns the sources that a finding offers for the policy; in a report
+// that was read from a file they have another type.
+func registries(f *model.Finding) []string {
+	switch v := f.Evidence["registries"].(type) {
+	case []string:
+		return v
+	case []any:
+		var out []string
+		for _, x := range v {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 // address is the source that a finding is about. Packages of one registry have
 // the same text, so that hundreds of them are one item.
 func address(f *model.Finding) string {
 	u, _ := f.Evidence["url"].(string)
-	if regs, ok := f.Evidence["registries"].([]string); ok {
+	if regs := registries(f); len(regs) > 0 {
 		u = regs[0]
 	}
 	if u == "" {
@@ -608,14 +626,17 @@ func (t *terminal) warnings(blocked map[string]bool) {
 	var risks, others []*item
 	at := map[string]*item{}
 	for _, p := range t.parts {
-		total += len(p.Decision.Warnings)
 		find := p.finder()
 		for _, v := range p.Decision.Warnings {
 			f := find(v)
 			name, _ := p.subject(v, f)
+			if strings.HasPrefix(v.Rule, "band-") && blocked[name] {
+				continue // the package is shown above, with its score
+			}
+			total++
 			if !strings.HasPrefix(v.Rule, "band-") {
 				others = warn(others, at, p.reasonOfWarning(v, f), name)
-			} else if where, s := p.where(v.Component), p.score(v.Component).CRS; at[name] == nil && !blocked[name] {
+			} else if where, s := p.where(v.Component), p.score(v.Component).CRS; at[name] == nil {
 				at[name] = &item{names: []string{name}, where: where, why: p.why(v.Component), risk: p.risk(v.Component), score: s,
 					reasons: p.others(v.Component, nil)}
 				risks = append(risks, at[name])
@@ -705,8 +726,7 @@ func (t *terminal) sources(list func(*Report) []policy.Violation) {
 		find := p.finder()
 		for _, v := range list(p.Report) {
 			if f := find(v); f != nil {
-				regs, _ := f.Evidence["registries"].([]string)
-				for _, u := range regs {
+				for _, u := range registries(f) {
 					if !slices.Contains(urls, u) {
 						urls = append(urls, u)
 					}

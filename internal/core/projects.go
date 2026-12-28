@@ -13,7 +13,6 @@ import (
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/report"
-	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/risk"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/sbom"
 )
 
@@ -36,8 +35,6 @@ type project struct {
 	// of all projects together, relative to the repository (root only)
 	files  []string // that were read
 	unread []model.Unread
-
-	indexes map[string]*risk.Index // typosquat indexes, built once for all projects
 }
 
 // projectPart is one ecosystem of a project.
@@ -87,9 +84,7 @@ func ScanAll(ctx context.Context, o Options, progress func(step, folder string))
 		return nil, nil, err
 	}
 	var docs []*sbom.Doc
-	indexes := map[string]*risk.Index{}
 	for i, p := range projects {
-		p.indexes = indexes
 		progress(fmt.Sprintf("scanning project %d of %d", i+1, len(projects)), p.path)
 		po := o
 		po.Dir, po.Net = filepath.Join(o.Dir, filepath.FromSlash(p.path)), p.net

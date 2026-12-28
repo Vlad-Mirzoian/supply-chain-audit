@@ -176,6 +176,10 @@ func HashFile(p string) string {
 	if err != nil {
 		return ""
 	}
+	return hashOf(b)
+}
+
+func hashOf(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
@@ -826,8 +830,7 @@ func writeEvidence(dir string, files map[string][]byte, manifest map[string]any,
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			return err
 		}
-		h := sha256.Sum256(b)
-		hashes[name] = hex.EncodeToString(h[:])
+		hashes[name] = hashOf(b)
 	}
 	manifest["files"] = hashes
 	mb, err := json.MarshalIndent(manifest, "", "  ")

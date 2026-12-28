@@ -36,7 +36,7 @@ func cmdScan(args []string) int {
 	g.addIncludeDev(fs)
 	policyPath := fs.String("policy", "", "policy file (default: .ssca/policy.yaml of the project if present,\nelse the built-in policy; \"builtin\" forces the built-in policy)")
 	recursive := fs.Bool("recursive", false, "scan every project in the directory and its folders, each on its own;\nthe verdict is the worst one, and one policy applies to all")
-	out := fs.String("out", "ssca-out", "output directory for reports and the evidence bundle")
+	out := fs.String("out", defaultOut, "output directory for reports and the evidence bundle")
 	var vex listFlag
 	fs.Var(&vex, "vex", "VEX document (OpenVEX or CycloneDX), repeatable")
 	reachFlag := fs.Bool("reachability", false, "enable package-level reachability analysis (downloads archives)")
@@ -113,7 +113,7 @@ func cmdScan(args []string) int {
 		return exitIncomplete
 	}
 	if *recursive {
-		return scanAll(opts, polInfo, *out, created, *quiet, *verbose, wait)
+		return scanAll(opts, polInfo, summary{*out, *quiet, *verbose, acceptCommand(dir, *out, *policyPath)}, created, wait)
 	}
 	rep, doc, err := core.Scan(context.Background(), opts)
 	wait.stop()
@@ -125,7 +125,7 @@ func cmdScan(args []string) int {
 		fmt.Fprintln(stderr, "error:", err)
 		return exitIncomplete
 	}
-	printSummary(rep, *out, rep.Decision.ExitCode, *quiet, *verbose)
+	summary{*out, *quiet, *verbose, acceptCommand(dir, *out, *policyPath)}.print(rep, rep.Decision.ExitCode)
 	for _, w := range unlockedWarnings(rep.Project.Inputs, rep.Components, "") {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
@@ -134,9 +134,9 @@ func cmdScan(args []string) int {
 
 // scanAll is scan --recursive: the reports of every project go to a folder of
 // out/projects, the overview to out.
-func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.Time, quiet, verbose bool, wait *progress) int {
+func scanAll(opts core.Options, pol report.PolicyInfo, sum summary, created time.Time, wait *progress) int {
 	ov, docs, err := core.ScanAll(context.Background(), opts, func(step, folder string) {
-		if !quiet {
+		if !sum.quiet {
 			wait.clear()
 			fmt.Fprintf(stderr, "%s: %s\n", step, folder)
 		}
@@ -151,16 +151,16 @@ func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.
 		if own, _ := policy.Find(p.Report.Project.Dir, ""); p.Path != "." && own != "" {
 			ov.Notes = append(ov.Notes, fmt.Sprintf("The policy file in %s was not applied: one policy applies to all projects of a recursive scan.", p.Path))
 		}
-		if err := writeReports(p.Report, docs[i], filepath.Join(out, filepath.FromSlash(p.Reports)), created); err != nil {
+		if err := writeReports(p.Report, docs[i], filepath.Join(sum.out, filepath.FromSlash(p.Reports)), created); err != nil {
 			fmt.Fprintf(stderr, "error: %s: %v\n", p.Path, err)
 			return exitIncomplete
 		}
 	}
-	if err := ov.Evidence(out, created); err != nil {
+	if err := ov.Evidence(sum.out, created); err != nil {
 		fmt.Fprintln(stderr, "error writing evidence:", err)
 		return exitIncomplete
 	}
-	printSummary(ov, out, ov.ExitCode, quiet, verbose)
+	sum.print(ov, ov.ExitCode)
 	for _, p := range ov.Projects {
 		for _, w := range unlockedWarnings(p.Report.Project.Inputs, p.Report.Components, "") {
 			fmt.Fprintf(stderr, "warning: %s: %s\n", p.Path, w)
@@ -205,11 +205,19 @@ func writeReports(rep *report.Report, doc *sbom.Doc, out string, created time.Ti
 type result interface {
 	Markdown() string
 	Terminal(verbose bool) []report.Line
+	CanWait() bool
 }
 
-// printSummary prints the summary for a person and appends the one in Markdown to
-// the job summary of GitHub Actions.
-func printSummary(r result, out string, code int, quiet, verbose bool) {
+// summary says how to print the summary of a scan.
+type summary struct {
+	out            string // folder of the reports
+	quiet, verbose bool
+	accept         string // command that accepts the known vulnerabilities, "" for none
+}
+
+// print prints the summary for a person and appends the one in Markdown to the job
+// summary of GitHub Actions.
+func (s summary) print(r result, code int) {
 	if p := os.Getenv("GITHUB_STEP_SUMMARY"); p != "" {
 		if err := appendFile(p, r.Markdown()); err != nil {
 			// the reports are written and the decision stands; only the job
@@ -217,10 +225,18 @@ func printSummary(r result, out string, code int, quiet, verbose bool) {
 			fmt.Fprintln(stderr, "warning: GITHUB_STEP_SUMMARY:", err)
 		}
 	}
-	if !quiet {
-		console.lines(r.Terminal(verbose))
-		fmt.Fprintf(console, "Full report: %s (exit code %d)\n", filepath.Join(out, "report.html"), code)
+	if s.quiet {
+		return
 	}
+	console.lines(r.Terminal(s.verbose))
+	if s.accept != "" && r.CanWait() {
+		how := s.accept
+		if os.Getenv("CI") != "" { // the reports and the files of the job are gone after it
+			how = "run ssca scan and ssca accept in your copy of the project"
+		}
+		fmt.Fprintf(console, "Known vulnerabilities can wait for an update: %s\n", how)
+	}
+	fmt.Fprintf(console, "Full report: %s (exit code %d)\n", filepath.Join(s.out, "report.html"), code)
 }
 
 // appendFile appends text to the file at path, creating it if needed.

@@ -335,26 +335,31 @@ func (s *scan) countProvenance(results map[string]integrity.Result) {
 	s.r.Counters["provenance_not_served"] = notServed
 }
 
+var nameIndexes sync.Map // *risk.Index by ecosystem and internal names
+
+// nameIndex returns the index of popular and internal names, nil if there is no
+// dictionary for the ecosystem. It takes a second to build, so the projects of a
+// recursive scan share it.
+func nameIndex(eco string, internal []string) *risk.Index {
+	key := strings.Join(append([]string{eco}, internal...), "\n")
+	if ix, ok := nameIndexes.Load(key); ok {
+		return ix.(*risk.Index)
+	}
+	var ix *risk.Index
+	if corpus, _, err := data.Corpus(eco, 0); err == nil && len(corpus) > 0 {
+		ix = risk.NewIndex(eco, corpus, internal)
+	}
+	nameIndexes.Store(key, ix)
+	return ix
+}
+
 // checkSignals computes the malicious-package signals of M4.
 func (s *scan) checkSignals(ctx context.Context) []*model.Finding {
 	defer s.lap("m4_signals")()
-	indexes := map[string]*risk.Index{} // typosquat index per ecosystem
-	if s.project != nil {
-		indexes = s.project.indexes
-	}
-	for _, c := range s.heurComps {
-		if _, ok := indexes[c.Ecosystem]; ok {
-			continue
-		}
-		indexes[c.Ecosystem] = nil
-		if corpus, _, err := data.Corpus(c.Ecosystem, 0); err == nil && len(corpus) > 0 {
-			indexes[c.Ecosystem] = risk.NewIndex(c.Ecosystem, corpus, s.Policy.Internal.Names)
-		}
-	}
 	s.signals = map[string][]model.Signal{}
 	var fs []*model.Finding
 	for _, c := range s.heurComps {
-		sigs, squats := risk.Signals(c, indexes[c.Ecosystem], s.Policy.Weights, s.Policy.Internal, s.Now)
+		sigs, squats := risk.Signals(c, nameIndex(c.Ecosystem, s.Policy.Internal.Names), s.Policy.Weights, s.Policy.Internal, s.Now)
 		if len(squats) > 0 && s.dismissSquat(ctx, c, squats[0]) {
 			sigs, squats = withoutTyposquat(sigs), nil
 		}

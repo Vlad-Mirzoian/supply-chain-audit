@@ -28,6 +28,9 @@ const (
 	exitSelfCheck  = 4
 )
 
+// defaultOut is the folder in the current directory to which a scan writes its reports.
+const defaultOut = "ssca-out"
+
 // Version of the suite. "go install" takes it from here; action/build.sh sets it
 // with -ldflags as well and refuses to build a release with another version.
 var Version = "1.6.0"
@@ -182,6 +185,7 @@ func usage() {
 
 Usage:
   ssca scan [flags] [dir]        full audit with policy evaluation (M0-M6)
+  ssca accept [flags] [dir]      write policy exceptions for the known vulnerabilities of the last scan
   ssca graph [flags] [dir]       print the dependency graph (M0)
   ssca sbom [flags] [dir]        write CycloneDX and SPDX SBOMs (M1)
   ssca diff [flags] A B          compare two SBOMs (M1)
@@ -236,10 +240,11 @@ func dispatch(args []string) int {
 }
 
 // commands maps every subcommand to its implementation; each one is in its
-// own file (scan.go, graph.go, sbom.go, diff.go, typosquat.go, ciaudit.go,
+// own file (scan.go, accept.go, graph.go, sbom.go, diff.go, typosquat.go, ciaudit.go,
 // verify.go, cache.go).
 var commands = map[string]func([]string) int{
 	"scan":            cmdScan,
+	"accept":          cmdAccept,
 	"graph":           cmdGraph,
 	"sbom":            cmdSBOM,
 	"diff":            cmdDiff,

@@ -104,7 +104,7 @@ Stops the build (4 packages, 1 file)
       - https://repo.example/a
       - https://repo.example/b
 
-Warnings (4)
+Warnings (3)
   qs 6.0.0 (brought in by @acme/http 4.0.0 and 1 more): 2 vulnerabilities, the worst is high; risk score 59 of 100; fixed in 6.1.0
   released only days ago: axios 1.0.0
   Action referenced by a mutable tag or branch: ci.yml:3
@@ -135,7 +135,7 @@ func TestTerminal(t *testing.T) {
 func TestTerminalIsShort(t *testing.T) {
 	ls := mirrored(395).Terminal(false)
 	got := text(ls)
-	for _, s := range []string{"Stops the build (396 packages)", "  p0 1, p1 1, p2 1 and 392 more\n    from outside the registry\n", "Warnings (790)"} {
+	for _, s := range []string{"Stops the build (396 packages)", "  p0 1, p1 1, p2 1 and 392 more\n    from outside the registry\n", "Warnings (395)"} {
 		if !strings.Contains(got, s) {
 			t.Errorf("no %q in:\n%s", s, got)
 		}
@@ -159,7 +159,7 @@ func TestOverviewTerminal(t *testing.T) {
 	for _, s := range []string{
 		"FAIL 4 projects, 15 packages: 3 FAIL, 1 PASS\n\nProjects that do not pass (3)\n  (root): FAIL (npm, 5 packages)\n  api: FAIL",
 		"Stops the build (4 packages, 1 file)\n  tool 1.0.0 (direct, development)\n    known malicious release (MAL-2026-1)\n    risk score 100 of 100; no fixed version is named\n    in (root), api, web\n",
-		"Warnings (12)\n  qs 6.0.0 (", "  api: pnpm-lock.yaml is out of sync\n", "Lockfile hashes: 9 of 15 components", "\nA note.\n",
+		"Warnings (9)\n  qs 6.0.0 (", "  api: pnpm-lock.yaml is out of sync\n", "Lockfile hashes: 9 of 15 components", "\nA note.\n",
 	} {
 		if !strings.Contains(got, s) {
 			t.Errorf("no %q in:\n%s", s, got)

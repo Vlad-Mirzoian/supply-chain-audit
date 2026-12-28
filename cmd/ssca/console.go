@@ -35,6 +35,8 @@ type messages struct{}
 
 func (messages) Write(b []byte) (int, error) { return len(b), show(os.Stderr, b) }
 
+func (messages) lines(ls []report.Line) { _ = showLines(os.Stderr, ls) }
+
 // GitHub Actions takes "::" at the beginning of a line in the log of a job, and
 // "##[" anywhere, for a command. ssca itself writes neither, but the name of a
 // package can hold a line break and such a text.
@@ -58,14 +60,19 @@ const bold, normal = "\x1b[1m", "\x1b[0m"
 // lines prints a summary, in colour if a person looks at it. The colours are added
 // to the cleaned text, so the name of a package cannot bring its own.
 func (o *output) lines(ls []report.Line) {
-	colour := coloured(os.Stdout)
+	if err := showLines(os.Stdout, ls); err != nil && o.err == nil {
+		o.err = err
+	}
+}
+
+func showLines(f *os.File, ls []report.Line) error {
+	colour := coloured(f)
 	var b strings.Builder
 	for _, l := range ls {
 		b.WriteString(paint(clean(l.Text), l.Kind, colour) + "\n")
 	}
-	if _, err := os.Stdout.WriteString(b.String()); err != nil && o.err == nil {
-		o.err = err
-	}
+	_, err := f.WriteString(b.String())
+	return err
 }
 
 func paint(s string, kind report.LineKind, colour bool) string {
