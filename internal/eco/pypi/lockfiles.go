@@ -79,6 +79,7 @@ func lockNode(g *model.Graph, ix lockIndex, external map[string]string, input, n
 		}
 	}
 	index = withoutUser(index)
+	c.Copies = append(c.Copies, model.Copy{From: index, Integrity: hashes})
 	fromPyPI := slices.Contains(c.Sources, pypiSimple)
 	switch {
 	case source != "":
@@ -115,7 +116,7 @@ func indexNotes(g *model.Graph) []string {
 	}
 	var out []string
 	for k, names := range from {
-		out = append(out, fmt.Sprintf("%s: the hashes of packages from %s are not compared with PyPI: %s", k[0], k[1], common.List(names)))
+		out = append(out, fmt.Sprintf("%s: packages from %s, not from PyPI: %s", k[0], k[1], common.List(names)))
 	}
 	slices.Sort(out)
 	return out

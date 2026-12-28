@@ -165,6 +165,8 @@ func TestNPMHashAndSource(t *testing.T) {
 	s512, s1 := sha512.Sum512(tgz), sha1.Sum(tgz)
 	sri512 := "sha512-" + base64.StdEncoding.EncodeToString(s512[:])
 	sri1 := "sha1-" + base64.StdEncoding.EncodeToString(s1[:])
+	x512 := sha512.Sum512([]byte("another file"))
+	other512 := "sha512-" + base64.StdEncoding.EncodeToString(x512[:])
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/qs/1.0.0" {
@@ -196,11 +198,24 @@ func TestNPMHashAndSource(t *testing.T) {
 		{"mirror", "1.0.0", "https://npm.mirror.example/api/npm/qs/-/qs-1.0.0.tgz", []string{sri512}, HashVerified, ""},
 		{"internal registry", "1.0.0", "https://npm.acme.internal/qs/-/qs-1.0.0.tgz", []string{sri512}, HashOtherSource, ""},
 		{"other host", "1.0.0", "https://evil.example/qs-1.0.0.tgz", []string{sri1}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
-		{"look-alike host", "1.0.0", "https://registry.npmjs.org.evil.example/qs/-/qs-1.0.0.tgz", []string{sri512}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"look-alike host", "1.0.0", "https://registry.npmjs.org.evil.example/qs/-/qs-1.0.0.tgz", []string{other512}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other host, same file", "1.0.0", "https://cdn.mirror.example/packages/qs-1.0.0.tgz", []string{sri512}, HashVerified, "SSCA-LOCKFILE-MIRROR"},
+		{"other host, same file, sha1 too", "1.0.0", "http://cdn.mirror.example/qs-1.0.0.tgz", []string{sri1 + " " + sri512}, HashVerified, "SSCA-LOCKFILE-MIRROR"},
+		{"other host, wrong sha1", "1.0.0", "https://cdn.mirror.example/qs-1.0.0.tgz", []string{sri512, "sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA="}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other host, no hash", "1.0.0", "https://cdn.mirror.example/qs-1.0.0.tgz", nil, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other host, second hash", "1.0.0", "https://cdn.mirror.example/qs-1.0.0.tgz", []string{other512 + " " + sri512}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other host, unknown version", "9.9.9", "https://cdn.mirror.example/qs-9.9.9.tgz", []string{sri512}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"git with the hash", "1.0.0", "git+https://github.com/x/qs.git#0123456", []string{sri512}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other host, algorithm in capitals", "1.0.0", "https://cdn.mirror.example/qs-1.0.0.tgz", []string{strings.Replace(sri512, "sha", "SHA", 1)}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other host, one more value that npm ignores", "1.0.0", "https://cdn.mirror.example/qs-1.0.0.tgz", []string{sri512 + " md5-AAAA"}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other host, separator that npm does not know", "1.0.0", "https://cdn.mirror.example/qs-1.0.0.tgz", []string{"x\u0085" + sri512}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"second hash first", "1.0.0", "", []string{other512 + " " + sri512}, HashMismatch, "SSCA-HASH-MISMATCH"},
+		{"second hash last", "1.0.0", "", []string{sri512, other512}, HashMismatch, "SSCA-HASH-MISMATCH"},
+		{"same hash twice", "1.0.0", "", []string{sri512 + " " + sri512}, HashVerified, ""},
 		{"git", "1.0.0", "git+ssh://git@github.com/x/qs.git#0123456", nil, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
 		{"local path", "1.0.0", "file:vendor/qs", nil, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
 		{"registry URL of another package", "1.0.0", srv.URL + "/evil/-/evil-1.0.0.tgz", nil, HashNoLockfile, "SSCA-LOCKFILE-SOURCE"},
-		{"unknown version", "9.9.9", "", []string{sri512}, HashNotFound, ""},
+		{"unknown version", "9.9.9", "", []string{sri512}, HashNotFound, "SSCA-VERSION-NOT-FOUND"},
 	}
 	for _, tc := range cases {
 		v := &Verifier{Net: netx.New(cache, false), Registries: []string{"https://npm.mirror.example/api/npm"}, Internal: "https://npm.acme.internal/"}
@@ -215,10 +230,51 @@ func TestNPMHashAndSource(t *testing.T) {
 			t.Errorf("%s: status %s, findings %v; want %s, %q", tc.name, h.Status, ids, tc.status, tc.finding)
 		}
 	}
+	// every entry of the package is judged by its own address and hashes
+	const reg, cdn = "https://registry.npmjs.org/qs/-/qs-1.0.0.tgz", "https://cdn.mirror.example/qs-1.0.0.tgz"
+	for _, tc := range []struct {
+		name    string
+		copies  []model.Copy
+		finding string
+	}{
+		{"registry and mirror", []model.Copy{{From: reg, Integrity: []string{sri512}}, {From: cdn, Integrity: []string{sri512}}}, "SSCA-LOCKFILE-MIRROR"},
+		{"other host without a hash", []model.Copy{{From: reg, Integrity: []string{sri512}}, {From: cdn}}, "SSCA-LOCKFILE-SOURCE"},
+		{"other host with sha1 only", []model.Copy{{From: cdn, Integrity: []string{sri1}}, {From: reg, Integrity: []string{sri512}}}, "SSCA-LOCKFILE-SOURCE"},
+		{"two mirrors, one without a hash", []model.Copy{{From: cdn, Integrity: []string{sri512}}, {From: "https://z.example/qs-1.0.0.tgz"}}, "SSCA-LOCKFILE-SOURCE"},
+		{"other host next to an accepted mirror", []model.Copy{{From: "https://npm.mirror.example/api/npm/qs/-/qs-1.0.0.tgz", Integrity: []string{sri512}}, {From: "https://z.example/qs-1.0.0.tgz"}}, "SSCA-LOCKFILE-SOURCE"},
+		{"other host next to the internal registry", []model.Copy{{From: "https://npm.acme.internal/qs/-/qs-1.0.0.tgz"}, {From: "https://z.example/qs-1.0.0.tgz"}}, "SSCA-LOCKFILE-SOURCE"},
+		{"internal registry next to the registry URL of another package", []model.Copy{{From: "https://npm.acme.internal/qs/-/qs-1.0.0.tgz"}, {From: "https://registry.npmjs.org/z/-/z-1.0.0.tgz"}}, "SSCA-LOCKFILE-SOURCE"},
+		{"internal registry next to another hash", []model.Copy{{From: "https://npm.acme.internal/qs/-/qs-1.0.0.tgz"}, {From: reg, Integrity: []string{"sha1-AAAA"}}}, "SSCA-HASH-MISMATCH"},
+		{"registry URL of another package", []model.Copy{{From: reg, Integrity: []string{sri512}}, {From: "https://registry.npmjs.org/z/-/z-1.0.0.tgz"}}, "SSCA-LOCKFILE-SOURCE"},
+	} {
+		v := &Verifier{Net: netx.New(cache, false), Registries: []string{"https://npm.mirror.example/api/npm"}, Internal: "https://npm.acme.internal/"}
+		c := model.NewComponent(model.NPM, "", "qs", "1.0.0")
+		c.Copies, c.Resolved, c.Integrity = tc.copies, tc.copies[0].From, []string{sri512}
+		if fs, _, _ := v.checkOne(context.Background(), c); len(fs) != 1 || fs[0].ID != tc.finding {
+			t.Errorf("%s: findings %+v, want %s", tc.name, fs, tc.finding)
+		}
+	}
+	// a version that the registry does not have, with the file of another package
+	gone := model.NewComponent(model.NPM, "", "qs", "9.9.9")
+	gone.Resolved = "https://registry.npmjs.org/z/-/z-1.0.0.tgz"
+	if fs, _, _ := (&Verifier{Net: netx.New(cache, false)}).checkOne(context.Background(), gone); len(fs) != 2 || fs[0].ID != "SSCA-LOCKFILE-SOURCE" || fs[1].ID != "SSCA-VERSION-NOT-FOUND" {
+		t.Errorf("unknown version with the file of another package: %+v", fs)
+	}
+	// a package of the organisation is not expected on the public registry
+	in := model.NewComponent(model.NPM, "@acme", "billing", "1.0.0")
+	named := &Verifier{Net: netx.New(cache, false), IsInternal: func(name string) bool { return name == "@acme/billing" }}
+	if fs, _, h := named.checkOne(context.Background(), in); len(fs) != 0 || h.Status != HashNotFound {
+		t.Errorf("internal package: findings %v, status %s", fs, h.Status)
+	}
+	// without an answer of the registry a mirror stays a violation
+	c := model.NewComponent(model.NPM, "", "qs", "1.0.0")
+	c.Resolved, c.Integrity = "https://cdn.mirror.example/qs-1.0.0.tgz", []string{sri512}
+	if fs, _, _ := (&Verifier{Net: netx.New(t.TempDir(), true)}).checkOne(context.Background(), c); len(fs) != 1 || fs[0].ID != "SSCA-LOCKFILE-SOURCE" || !strings.Contains(fs[0].Detail, "could not be compared") {
+		t.Errorf("mirror without registry data: %+v", fs)
+	}
 	// registry data missing from the offline snapshot: not checked, reported
 	v := &Verifier{Net: netx.New(t.TempDir(), true)}
-	c := model.NewComponent(model.NPM, "", "qs", "1.0.0")
-	c.Integrity = []string{sri512}
+	c.Resolved = ""
 	fs, _, unavailable := v.Check(context.Background(), []*model.Component{c})
 	if len(fs) != 0 || c.HashCheck != HashUnavailable || unavailable[c.PURL] == "" {
 		t.Errorf("offline without data: findings %v, status %s, unavailable %v", fs, c.HashCheck, unavailable)
@@ -243,25 +299,39 @@ func TestPyPIHashOutcomes(t *testing.T) {
 	defer func() { pypi.Index = old }()
 
 	cache := t.TempDir()
+	const mirror = "https://mirror.example/simple"
 	cases := []struct {
 		name, pkg, version, resolved string
 		integrity                    []string
-		status                       string
+		status, finding              string
 	}{
-		{"match", "demo", "1.0", "", []string{"sha256:AA11"}, HashVerified},
-		{"mismatch", "demo", "1.0", "", []string{"sha256:bb22"}, HashMismatch},
-		{"no hash", "demo", "1.0", "", nil, HashNoLockfile},
-		{"no file of the version", "demo", "2.0", "", []string{"sha256:aa11"}, HashNoReference},
-		{"other index", "demo", "1.0", "https://pypi.example.internal/simple", []string{"sha256:aa11"}, HashOtherSource},
-		{"not on PyPI", "private", "1.0", "", []string{"sha256:aa11"}, HashNotFound},
+		{"match", "demo", "1.0", "", []string{"sha256:AA11"}, HashVerified, ""},
+		{"mismatch", "demo", "1.0", "", []string{"sha256:bb22"}, HashMismatch, "SSCA-HASH-MISMATCH"},
+		{"no hash", "demo", "1.0", "", nil, HashNoLockfile, ""},
+		{"no file that names the version", "demo", "2.0", "", []string{"sha256:aa11"}, HashNoReference, ""},
+		{"no file of the version", "demo", "2.0", "", []string{"sha256:bb22"}, HashNoReference, "SSCA-VERSION-NOT-FOUND"},
+		{"hash of another kind", "demo", "1.0", "", []string{"md5:aa11"}, HashNoReference, ""},
+		{"not on PyPI", "private", "1.0", "", []string{"sha256:aa11"}, HashNotFound, "SSCA-VERSION-NOT-FOUND"},
+		{"mirror", "demo", "1.0", mirror, []string{"sha256:AA11"}, HashVerified, "SSCA-LOCKFILE-MIRROR"},
+		{"other index, other file", "demo", "1.0", mirror, []string{"sha256:bb22"}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other index, one file more", "demo", "1.0", mirror, []string{"sha256:aa11", "sha256:bb22"}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other index, another version", "demo", "2.0", mirror, []string{"sha256:aa11"}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other index, hash of another kind", "demo", "1.0", mirror, []string{"sha256:aa11", "md5:aa11"}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other index, no hash", "demo", "1.0", mirror, nil, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"other index, not on PyPI", "private", "1.0", mirror, []string{"sha256:aa11"}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
+		{"folder", "demo", "1.0", "../wheels", []string{"sha256:aa11"}, HashOtherSource, "SSCA-LOCKFILE-SOURCE"},
 	}
 	for _, tc := range cases {
 		v := &Verifier{Net: netx.New(cache, false)}
 		c := model.NewComponent(model.PyPI, "", tc.pkg, tc.version)
 		c.Resolved, c.Integrity = tc.resolved, tc.integrity
-		_, _, h := v.checkOne(context.Background(), c)
-		if h.Status != tc.status {
-			t.Errorf("%s: status %s, want %s", tc.name, h.Status, tc.status)
+		fs, _, h := v.checkOne(context.Background(), c)
+		id := ""
+		for _, f := range fs {
+			id += f.ID
+		}
+		if h.Status != tc.status || id != tc.finding {
+			t.Errorf("%s: status %s, findings %q, want %s, %q", tc.name, h.Status, id, tc.status, tc.finding)
 		}
 	}
 	v := &Verifier{Net: netx.New(t.TempDir(), true)}
@@ -324,8 +394,8 @@ func TestPyPILockfileSource(t *testing.T) {
 	}
 }
 
-// The attestation of a file on PyPI is no provenance for a file that the lockfile
-// takes from elsewhere, whether PyPI answers or not.
+// The attestation of a file on PyPI is no provenance for another file that the
+// lockfile takes from elsewhere, whether PyPI answers or not.
 func TestNoProvenanceForForeignFile(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u := "http://" + r.Host + "/provenance"
@@ -336,12 +406,12 @@ func TestNoProvenanceForForeignFile(t *testing.T) {
 	pypi.Index = srv.URL
 	defer func() { pypi.Index = old }()
 	for _, offline := range []bool{false, true} {
-		for _, hashes := range [][]string{nil, {"sha256:aa11"}} {
+		for _, hashes := range [][]string{nil, {"sha256:bb22"}} {
 			v := &Verifier{Net: netx.New(t.TempDir(), offline), Trust: &Trust{CacheDir: t.TempDir(), Offline: true}, Provenance: true, Expect: map[string]string{"demo": "github.com/acme/demo"}}
 			c := model.NewComponent(model.PyPI, "", "demo", "1.0")
 			c.Downloads, c.Integrity = []string{"https://evil.example/demo-1.0-py3-none-any.whl"}, hashes
 			fs, res, _ := v.checkOne(context.Background(), c)
-			if len(fs) != 2 || fs[0].ID != "SSCA-LOCKFILE-SOURCE" || fs[1].ID != "SSCA-UNSIGNED" || res != nil {
+			if len(fs) < 2 || fs[0].ID != "SSCA-LOCKFILE-SOURCE" || fs[len(fs)-1].ID != "SSCA-UNSIGNED" || res != nil {
 				t.Errorf("offline %v, hashes %v: %d findings, result %+v", offline, hashes, len(fs), res)
 			}
 			c.Downloads = nil // the same release from PyPI: its attestation is looked for
@@ -620,6 +690,34 @@ func TestPyPIReleaseWithoutProvenance(t *testing.T) {
 		c.Integrity = strings.Fields(hash)
 		if fs, r, _ := (&Verifier{Net: netx.New("", false), Provenance: true}).checkOne(context.Background(), c); r != nil || len(fs) != 0 {
 			t.Errorf("hash %q: %+v %+v", hash, r, fs)
+		}
+	}
+}
+
+// Only an address that every installer downloads as one file can be a mirror:
+// npm does not compare the hash of a git repository.
+func TestIsTarball(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://cdn.mirror.example/packages/qs/1.0.0/qs-1.0.0.tgz":       true,
+		"http://npm.mirror.example:8080/qs/-/qs-1.0.0.tgz?cache=0#abcdef": true,
+		"https://cdn.mirror.example/qs-1.0.0.tar.gz":                      true,
+		"https://foo.github.io/qs-1.0.0.tgz":                              true,
+		"https://github.com/x/qs.git#abc":                                 false,
+		"https://github.com/x/qs.tgz":                                     false,
+		"https://WWW.GitHub.com./x/qs.tgz":                                false,
+		"https://gitlab.com/x/qs.tgz":                                     false,
+		"https://git.example/x/qs.git":                                    false,
+		"https://git.example/qs.tgz?a=.git#abc":                           false,
+		"https://user:secret@cdn.mirror.example/qs-1.0.0.tgz":             false,
+		"https://github.com\\@cdn.mirror.example/qs-1.0.0.tgz":            false,
+		"https:///github.com/x/qs.tgz":                                    false,
+		"https://\uff47ithub.com/x/qs.tgz":                                false,
+		"https://cdn.mirror.example/qs":                                   false,
+		"git+https://cdn.mirror.example/qs-1.0.0.tgz":                     false,
+		"file:qs-1.0.0.tgz":                                               false,
+	} {
+		if got := isTarball(u); got != want {
+			t.Errorf("isTarball(%q) = %v", u, got)
 		}
 	}
 }

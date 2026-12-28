@@ -79,6 +79,7 @@ func npmComponent(name, version string) *model.Component {
 // a required one.
 func addNode(g *model.Graph, c *model.Component) *model.Component {
 	n := g.AddNode(c)
+	n.Copies = append(n.Copies, model.Copy{From: c.Resolved, Integrity: slices.Clone(c.Integrity)})
 	if n == c {
 		return n
 	}

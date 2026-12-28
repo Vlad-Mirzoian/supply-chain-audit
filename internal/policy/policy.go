@@ -124,9 +124,9 @@ const Baseline = `- id: known-malicious
 // Default is used when no policy file is given. It contains the rules of
 // the example policy of the thesis (thresholds, known-malicious,
 // exploited-in-runtime, provenance-regression, provenance-missing, cooldown,
-// unpinned-ci-action) and six more: critical-reachable-cve,
+// unpinned-ci-action) and seven more: critical-reachable-cve,
 // integrity-failure, unsigned-artifact, dependency-confusion (fail),
-// untrusted-builder and provenance-unavailable (warn).
+// lockfile-notes, untrusted-builder and provenance-unavailable (warn).
 const Default = `thresholds:
   fail_on_band: critical
   warn_on_band: high
@@ -145,6 +145,9 @@ rules:
   - id: integrity-failure
     when: finding.kind == 'integrity' or finding.rule == 'provenance-invalid'
     action: fail
+  - id: lockfile-notes
+    when: finding.rule == 'lockfile-mirror' or finding.rule == 'version-not-found' or finding.rule == 'unknown-hash'
+    action: warn
   - id: unsigned-artifact
     when: finding.rule == 'unsigned-artifact' or finding.rule == 'unexpected-source'
     action: fail

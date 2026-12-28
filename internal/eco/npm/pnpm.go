@@ -8,6 +8,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -29,12 +31,18 @@ type pnpmImporter struct {
 
 type pnpmPkg struct {
 	Resolution struct {
-		Integrity string `yaml:"integrity"`
-		Tarball   string `yaml:"tarball"`
-		Repo      string `yaml:"repo"`      // type: git
-		Commit    string `yaml:"commit"`    // type: git
-		Directory string `yaml:"directory"` // type: directory
-		Type      string `yaml:"type"`
+		Integrity string     `yaml:"integrity"`
+		Tarball   string     `yaml:"tarball"`
+		Repo      string     `yaml:"repo"`      // type: git
+		Commit    string     `yaml:"commit"`    // type: git
+		Directory string     `yaml:"directory"` // type: directory
+		Type      string     `yaml:"type"`
+		URL       string     `yaml:"url"` // type: binary
+		Variants  []struct { // type: variations, one binary for each platform
+			Resolution struct {
+				URL string `yaml:"url"`
+			} `yaml:"resolution"`
+		} `yaml:"variants"`
 	} `yaml:"resolution"`
 	Name                 string            `yaml:"name"`
 	Version              string            `yaml:"version"`
@@ -50,6 +58,33 @@ func (e pnpmPkg) folder(k string) bool {
 	r := e.Resolution
 	return r.Type == "directory" && r.Directory != "" && r.Tarball+r.Repo+r.Integrity == "" &&
 		(strings.HasPrefix(k, "file:") || strings.Contains(k, "@file:"))
+}
+
+// source returns the address of a package ("" for the registry). The type decides,
+// as in pnpm: an entry of the type git is cloned, even if it has a tarball too.
+func (e pnpmPkg) source() string {
+	r := e.Resolution
+	switch {
+	case r.Type == "git", r.Type == "" && r.Repo != "":
+		return "git+" + r.Repo + "#" + r.Commit
+	case r.Type == "directory", r.Type == "" && r.Directory != "":
+		return "file:" + r.Directory
+	case r.Type == "":
+		return r.Tarball
+	}
+	// "node@runtime:24.0.0" is Node.js itself, which pnpm takes from nodejs.org
+	urls := []string{r.URL}
+	for _, v := range r.Variants {
+		urls = append(urls, v.Resolution.URL)
+	}
+	urls = slices.DeleteFunc(urls, func(u string) bool { return u == "" })
+	if len(urls) == 0 || r.Type != "binary" && r.Type != "variations" {
+		return "a source of the type " + strconv.Quote(r.Type)
+	}
+	if i := slices.IndexFunc(urls, func(u string) bool { return !strings.HasPrefix(u, "https://nodejs.org/") }); i >= 0 {
+		return urls[i]
+	}
+	return ""
 }
 
 type pnpmLock struct {
@@ -428,14 +463,7 @@ func (p *pnpmGraph) node(k string) string {
 	name, ver := p.keys.parse(k)
 	c := npmComponent(cmp.Or(pkg.Name, name), cmp.Or(pkg.Version, ver))
 	c.Source = "pnpm-lock.yaml"
-	switch r := pkg.Resolution; {
-	case r.Tarball != "":
-		c.Resolved = r.Tarball
-	case r.Repo != "":
-		c.Resolved = "git+" + r.Repo + "#" + r.Commit
-	case r.Directory != "":
-		c.Resolved = "file:" + r.Directory
-	}
+	c.Resolved = pkg.source()
 	if pkg.Resolution.Integrity != "" {
 		c.Integrity = []string{pkg.Resolution.Integrity}
 	}

@@ -2,8 +2,10 @@ package npm
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -575,6 +577,30 @@ func TestUnalias(t *testing.T) {
 		}
 		if d := dependency("x", in); d.Name+" "+d.Range != want || d.As != wantAs {
 			t.Errorf("%s: %+v, want %s installed as %q", in, d, want, wantAs)
+		}
+	}
+}
+
+// The entries of one version keep their own addresses and hashes: the hash of
+// one copy does not protect the download of another one.
+func TestCopiesKeepAddressAndHash(t *testing.T) {
+	const good, evil = "https://registry.npmjs.org/b/-/b-1.0.0.tgz", "https://evil.example/b-1.0.0.tgz"
+	want := []model.Copy{{From: evil}, {From: good, Integrity: []string{"sha512-BB=="}}}
+	for name, files := range map[string]map[string]string{
+		"npm": {"package-lock.json": `{"lockfileVersion":3,"packages":{"":{"dependencies":{"a":"1","b":"1"}},
+"node_modules/a":{"version":"1.0.0","dependencies":{"b":"1"}},"node_modules/a/node_modules/b":{"version":"1.0.0","resolved":"` + evil + `"},
+"node_modules/b":{"version":"1.0.0","resolved":"` + good + `","integrity":"sha512-BB=="}}}`},
+		"yarn": {"yarn.lock": "# yarn lockfile v1\n\na@1:\n  version \"1.0.0\"\n  dependencies:\n    b \"1.0\"\n\nb@1:\n  version \"1.0.0\"\n  resolved \"" + good + "\"\n  integrity sha512-BB==\n\nb@1.0:\n  version \"1.0.0\"\n  resolved \"" + evil + "\"\n"},
+	} {
+		files["package.json"] = `{"name":"app","version":"1.0.0","dependencies":{"a":"1","b":"1"}}`
+		g, err := project(t, files, true)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		got := g.Nodes["pkg:npm/b@1.0.0"].Entries()
+		slices.SortFunc(got, func(a, b model.Copy) int { return strings.Compare(a.From, b.From) })
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s: %v, want %v", name, got, want)
 		}
 	}
 }

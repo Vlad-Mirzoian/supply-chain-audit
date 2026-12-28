@@ -501,3 +501,30 @@ func TestYarnV1Syntax(t *testing.T) {
 		}
 	}
 }
+
+// The type of a pnpm entry says how pnpm fetches the package, so a git entry with
+// a tarball and the hash of the registry must not look like that tarball.
+func TestPnpmSource(t *testing.T) {
+	for resolution, want := range map[string]string{
+		"integrity: sha512-AA==": "",
+		"integrity: sha512-AA==, tarball: https://cdn.example/a-1.0.0.tgz":                                                "https://cdn.example/a-1.0.0.tgz",
+		"integrity: sha512-AA==, tarball: https://cdn.example/a-1.0.0.tgz, type: git, repo: https://x.example, commit: c": "git+https://x.example#c",
+		"integrity: sha512-AA==, tarball: https://cdn.example/a-1.0.0.tgz, repo: https://x.example, commit: c":            "git+https://x.example#c",
+		"integrity: sha512-AA==, tarball: https://cdn.example/a-1.0.0.tgz, type: directory, directory: ../a":              "file:../a",
+		"integrity: sha512-AA==, type: git": "git+#",
+		"type: variations, variants: [{resolution: {type: binary, url: 'https://nodejs.org/a.tgz'}}, {resolution: {type: binary, url: 'https://nodejs.org/b.tgz'}}]":   "",
+		"type: variations, variants: [{resolution: {type: binary, url: 'https://nodejs.org/a.tgz'}}, {resolution: {type: binary, url: 'https://evil.example/b.tgz'}}]": "https://evil.example/b.tgz",
+		"type: binary, url: 'https://nodejs.org.evil.example/a.tgz'": "https://nodejs.org.evil.example/a.tgz",
+		"type: binary": `a source of the type "binary"`,
+		"integrity: sha512-AA==, type: other, tarball: https://cdn.example/a-1.0.0.tgz": `a source of the type "other"`,
+	} {
+		g, err := project(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"1.0.0"}}`,
+			"pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a: {specifier: 1.0.0, version: 1.0.0}\npackages:\n  a@1.0.0: {resolution: {" + resolution + "}}\nsnapshots:\n  a@1.0.0: {}\n"}, true)
+		if err != nil {
+			t.Fatal(resolution, err)
+		}
+		if c := g.Nodes["pkg:npm/a@1.0.0"]; c == nil || c.Resolved != want {
+			t.Errorf("%s: %+v, want the source %q", resolution, c, want)
+		}
+	}
+}

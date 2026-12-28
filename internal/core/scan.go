@@ -280,7 +280,7 @@ func (s *scan) checkIntegrity(ctx context.Context) []*model.Finding {
 	trust := &integrity.Trust{CacheDir: s.CacheDir, Offline: s.Offline}
 	ver := &integrity.Verifier{Net: s.Net, Trust: trust,
 		Provenance: s.Provenance, Expect: s.Policy.RequireProvenance,
-		Registries: s.Policy.Registries, Internal: s.Policy.Internal.Registry,
+		Registries: s.Policy.Registries, Internal: s.Policy.Internal.Registry, IsInternal: s.Policy.Internal.IsInternal,
 		TrustedBuilders: s.Policy.TrustedBuilders}
 	fs, provenance, hashUnavailable := ver.Check(ctx, s.comps)
 	fs = append(fs, ver.Repositories(s.g.Root, s.g.Repositories)...)

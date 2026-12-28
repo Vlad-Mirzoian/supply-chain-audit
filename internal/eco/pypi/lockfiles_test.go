@@ -626,7 +626,7 @@ func TestUVFileAddresses(t *testing.T) {
 		}
 	}
 	// one note for each index
-	const from, not = "uv.lock: the hashes of packages from ", " are not compared with PyPI: "
+	const from, not = "uv.lock: packages from ", ", not from PyPI: "
 	want := []string{from + "https://download.pytorch.org/whl/cpu" + not + "e 1", from + "https://evil.example/simple" + not + "d 1, e 1", from + "https://index.example/pypi/simple" + not + "c 1"}
 	if strings.Join(g.Notes, "\n") != strings.Join(want, "\n") {
 		t.Errorf("notes %q", g.Notes)
