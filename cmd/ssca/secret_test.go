@@ -67,7 +67,7 @@ func TestNoCredentialsInOutput(t *testing.T) {
 		write(t, dir, files)
 		check(append(append([]string{"graph"}, net...), "--json", dir)...)
 	}
-	check(append(append([]string{"scan", "--recursive"}, net...), "--out", out, repo)...)
+	check(append(append([]string{"scan", "--recursive", "--verbose"}, net...), "--out", out, repo)...)
 	err := filepath.WalkDir(filepath.Dir(cache), func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() || strings.HasPrefix(p, repo) {
 			return err

@@ -3,6 +3,7 @@ package report
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -29,24 +30,45 @@ const (
 )
 
 // Limits of the printed summary; the reports have everything.
-const (
-	termItems    = 20  // packages that stop the build
-	termReasons  = 3   // vulnerabilities of one package
-	termRisks    = 5   // packages with a warning about their score
-	termWarnings = 12  // other warnings
-	termGaps     = 8   // reasons of incompleteness
-	termProjects = 20  // projects of a repository
-	termTitle    = 110 // characters of the title of a vulnerability
+type limits struct {
+	items    int // packages that stop the build
+	reasons  int // vulnerabilities of one package
+	names    int // packages, files or projects with the same reason
+	parents  int // packages that bring a package in
+	risks    int // packages with a warning about their score
+	warnings int // other warnings
+	gaps     int // reasons of incompleteness
+	projects int // projects of a repository
+	title    int // characters of the title of a vulnerability
+}
+
+var (
+	short = limits{items: 20, reasons: 3, names: 3, parents: 1, risks: 5, warnings: 12, gaps: 8, projects: 20, title: 110}
+	full  = limits{all, all, all, all, all, all, all, all, all}
 )
+
+const all = math.MaxInt32
+
+// verbose reports whether everything is shown, with explanations and links.
+func (l limits) verbose() bool { return l == full }
+
+func limitsOf(verbose bool) limits {
+	if verbose {
+		return full
+	}
+	return short
+}
 
 // part is one project of the summary; its path is empty if there is only one.
 type part struct {
 	path string
+	limits
 	*Report
 }
 
 // terminal builds the printed summary.
 type terminal struct {
+	limits
 	parts []part
 	lines []Line
 }
@@ -66,12 +88,17 @@ func (t *terminal) heading(format string, a ...any) {
 
 // Terminal is the summary that ssca prints after the scan of one project: what
 // stops the build, by package, the warnings and what could not be checked.
-func (r *Report) Terminal() []Line {
-	t := &terminal{parts: []part{{"", r}}}
+func (r *Report) Terminal(verbose bool) []Line {
+	l := limitsOf(verbose)
+	t := &terminal{limits: l, parts: []part{{"", l, r}}}
 	t.add(VerdictLine, "%s %s (%s, %d %s)", r.Decision.Verdict, spaced(purlName(r.Project.Root)), r.Project.Ecosystem,
 		r.Stats.Components, plural(r.Stats.Components, "package", "packages"))
 	t.body()
-	for _, s := range CompactIncomplete(r.Incomplete, 3) {
+	gaps := r.Incomplete
+	if !verbose {
+		gaps = CompactIncomplete(gaps, 3)
+	}
+	for _, s := range gaps {
 		t.gap(s)
 	}
 	t.end(nil)
@@ -80,18 +107,18 @@ func (r *Report) Terminal() []Line {
 
 // Terminal is the summary of a repository. A repository with one project has the
 // summary of that project.
-func (o *Overview) Terminal() []Line {
+func (o *Overview) Terminal(verbose bool) []Line {
 	if len(o.Projects) == 1 {
-		t := &terminal{lines: o.Projects[0].Report.Terminal()}
+		t := &terminal{lines: o.Projects[0].Report.Terminal(verbose)}
 		for _, s := range o.remarks() {
 			t.add(PlainLine, "%s", s)
 		}
 		return t.lines
 	}
-	t := &terminal{}
+	t := &terminal{limits: limitsOf(verbose)}
 	n, verdicts := 0, map[string]int{}
 	for _, p := range o.Projects {
-		t.parts = append(t.parts, part{folder(p.Path), p.Report})
+		t.parts = append(t.parts, part{folder(p.Path), t.limits, p.Report})
 		n += p.Components
 		verdicts[p.Verdict]++
 	}
@@ -121,8 +148,8 @@ func (t *terminal) projects(ps []*ProjectReport, open int) {
 		if p.Verdict == "PASS" {
 			continue
 		}
-		if shown++; shown > termProjects {
-			t.add(PlainLine, "  and %d more", open-termProjects)
+		if shown++; shown > t.limits.projects {
+			t.add(PlainLine, "  and %d more", open-t.limits.projects)
 			return
 		}
 		t.add(PlainLine, "  %s: %s (%s, %d %s)", folder(p.Path), p.Verdict, p.Ecosystem, p.Components, plural(p.Components, "package", "packages"))
@@ -172,7 +199,7 @@ func (t *terminal) workflows() {
 	slices.SortStableFunc(found, func(a, b *item) int { return cmp.Compare(b.score, a.score) })
 	t.heading("CI workflows (%d), not part of the verdict", count)
 	for _, i := range found {
-		t.add(PlainLine, "  %s: %s", i.why, firstOf(i.names, 3))
+		t.add(PlainLine, "  %s: %s", i.why, firstOf(i.names, t.names))
 	}
 	t.add(PlainLine, "  ssca ci-audit explains them and ends with exit code 1.")
 }
@@ -187,9 +214,9 @@ func (t *terminal) gap(reason string) {
 		n = len(t.lines) - i - 1
 	}
 	switch {
-	case n < termGaps:
+	case n < t.gaps:
 		t.add(PlainLine, "  %s", reason)
-	case n == termGaps:
+	case n == t.gaps:
 		t.add(PlainLine, "  and more, which the report lists")
 	}
 }
@@ -232,6 +259,7 @@ func (t *terminal) end(remarks []string) {
 // item is a package, a file or a source with everything that the policy holds
 // against it.
 type item struct {
+	purl     string
 	names    []string // more than one if the reasons are the same
 	where    string   // how the package comes into the project
 	projects []string
@@ -259,8 +287,8 @@ func (t *terminal) violations() (blocked map[string]bool) {
 	}
 	t.heading("Stops the build (%s)", strings.Join(count, ", "))
 	for n, i := range items {
-		if n == termItems {
-			t.add(PlainLine, "  and %d more, which the report lists", len(items)-termItems)
+		if n == t.limits.items {
+			t.add(PlainLine, "  and %d more, which the report lists", len(items)-t.limits.items)
 			break
 		}
 		t.item(i)
@@ -313,7 +341,7 @@ func (i *item) merge(other *item, project string) {
 }
 
 func (t *terminal) item(i *item) {
-	s := firstOf(i.names, 3)
+	s := firstOf(i.names, t.names)
 	if i.where != "" {
 		s += " (" + i.where + ")"
 	}
@@ -328,12 +356,12 @@ func (t *terminal) item(i *item) {
 		t.add(PlainLine, "    %s", i.risk)
 	}
 	if len(i.projects) > 0 {
-		t.add(PlainLine, "    in %s", firstOf(i.projects, 3))
+		t.add(PlainLine, "    in %s", firstOf(i.projects, t.names))
 	}
 }
 
 // items collects the violations by package or file.
-func (r *Report) items(vs []policy.Violation) []*item {
+func (r part) items(vs []policy.Violation) []*item {
 	find := r.finder()
 	var out []*item
 	at := map[string]*item{}
@@ -353,16 +381,67 @@ func (r *Report) items(vs []policy.Violation) []*item {
 		i.rank = min(i.rank, rank)
 		switch {
 		case reason == "" || slices.Contains(i.reasons, reason):
-		case f != nil && f.Vuln != nil && len(i.reasons) >= termReasons:
+		case f != nil && f.Vuln != nil && len(i.reasons) >= r.reasons:
 			i.vulns++
 		default:
 			i.reasons = append(i.reasons, reason)
+			i.reasons = append(i.reasons, r.explain(f)...)
 		}
+		i.purl = v.Component
 	}
 	for _, i := range out {
 		if len(i.reasons) == 0 { // only the score
 			i.reasons = append(i.reasons, i.why)
 		}
+		if !i.file {
+			i.reasons = append(i.reasons, r.others(i.purl, i.reasons)...)
+		}
+	}
+	return out
+}
+
+// explain returns what the full summary adds to a reason: where to read more, and
+// what to do.
+func (r part) explain(f *model.Finding) []string {
+	switch {
+	case !r.verbose() || f == nil:
+		return nil
+	case f.Vuln == nil:
+		if f.Detail == "" {
+			return nil
+		}
+		return []string{"  " + f.Detail}
+	}
+	var out []string
+	if len(f.Vuln.Fixed) > 0 {
+		out = append(out, "fixed in "+strings.Join(f.Vuln.Fixed, ", "))
+	}
+	if f.Vuln.Reachable == "no" {
+		out = append(out, "the code of the project does not use the package")
+	}
+	out = append(out, "https://osv.dev/vulnerability/"+url.PathEscape(f.ID))
+	return []string{"  " + strings.Join(out, "; ")}
+}
+
+// others returns, for the full summary, the vulnerabilities of a package that are
+// not among the reasons, and the signs of a malicious release.
+func (r part) others(purl string, reasons []string) []string {
+	if !r.verbose() {
+		return nil
+	}
+	var out []string
+	for _, f := range r.Findings {
+		if f.Component != purl || f.Vuln == nil || f.Suppressed {
+			continue
+		}
+		if slices.ContainsFunc(reasons, func(s string) bool { return strings.Contains(s, f.ID) }) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s vulnerability %s: %s", f.Severity, f.ID, f.Title))
+		out = append(out, r.explain(f)...)
+	}
+	for _, x := range r.score(purl).Signals {
+		out = append(out, "sign of a malicious release: "+x.Reason)
 	}
 	return out
 }
@@ -410,7 +489,7 @@ func (r *Report) subject(v policy.Violation, f *model.Finding) (name string, fil
 }
 
 // where says how a package comes into the project.
-func (r *Report) where(purl string) string {
+func (r part) where(purl string) string {
 	i := slices.IndexFunc(r.Components, func(c *model.Component) bool { return c.PURL == purl })
 	if i < 0 {
 		return ""
@@ -425,7 +504,7 @@ func (r *Report) where(purl string) string {
 				names = append(names, spaced(purlName(p)))
 			}
 			if len(names) > 0 {
-				s = "brought in by " + firstOf(names, 1)
+				s = "brought in by " + firstOf(names, r.parents)
 			}
 		}
 	}
@@ -446,10 +525,18 @@ func (r *Report) score(purl string) *model.Score {
 }
 
 // risk is the score of a package and the version that fixes its vulnerabilities.
-func (r *Report) risk(purl string) string {
+func (r part) risk(purl string) string {
 	var out []string
 	if s := r.score(purl); model.SeverityRank(s.Band) >= model.SeverityRank(model.SevMedium) {
-		out = append(out, fmt.Sprintf("risk score %.0f of 100", s.CRS))
+		text := fmt.Sprintf("risk score %.0f of 100", s.CRS)
+		if r.verbose() {
+			if s.Override != "" {
+				text += " (" + s.Override + ")"
+			} else {
+				text += fmt.Sprintf(" (from 0 to 1: vulnerabilities %.2f, signs of a malicious release %.2f, poor health of the project %.2f)", s.V, s.M, s.H)
+			}
+		}
+		out = append(out, text)
 	}
 	for _, f := range r.FixedVersions {
 		if f.PURL != purl {
@@ -468,8 +555,8 @@ func (r *Report) risk(purl string) string {
 }
 
 // reason says in words why the policy stops a package, and how urgent it is.
-func (r *Report) reason(v policy.Violation, f *model.Finding) (text string, rank int) {
-	title := cut(v.Message, termTitle)
+func (r part) reason(v policy.Violation, f *model.Finding) (text string, rank int) {
+	title := cut(v.Message, r.title)
 	switch {
 	case strings.HasPrefix(v.Rule, "band-"):
 		return "", 4 // the line with the score says it
@@ -529,7 +616,8 @@ func (t *terminal) warnings(blocked map[string]bool) {
 			if !strings.HasPrefix(v.Rule, "band-") {
 				others = warn(others, at, p.reasonOfWarning(v, f), name)
 			} else if where, s := p.where(v.Component), p.score(v.Component).CRS; at[name] == nil && !blocked[name] {
-				at[name] = &item{names: []string{name}, where: where, why: p.why(v.Component), risk: p.risk(v.Component), score: s}
+				at[name] = &item{names: []string{name}, where: where, why: p.why(v.Component), risk: p.risk(v.Component), score: s,
+					reasons: p.others(v.Component, nil)}
 				risks = append(risks, at[name])
 			} else if i := at[name]; i != nil && i.where != where {
 				i.where = "" // several projects have it
@@ -542,8 +630,8 @@ func (t *terminal) warnings(blocked map[string]bool) {
 	t.heading("Warnings (%d)", total)
 	slices.SortStableFunc(risks, func(a, b *item) int { return cmp.Compare(b.score, a.score) })
 	for n, i := range risks {
-		if n == termRisks {
-			t.add(PlainLine, "  and %d more with a high risk score", len(risks)-termRisks)
+		if n == t.risks {
+			t.add(PlainLine, "  and %d more with a high risk score", len(risks)-t.risks)
 			break
 		}
 		s := i.names[0]
@@ -551,13 +639,16 @@ func (t *terminal) warnings(blocked map[string]bool) {
 			s += " (" + i.where + ")"
 		}
 		t.add(PlainLine, "  %s: %s", s, strings.Join(slices.DeleteFunc([]string{i.why, i.risk}, func(s string) bool { return s == "" }), "; "))
+		for _, more := range i.reasons {
+			t.add(PlainLine, "    %s", more)
+		}
 	}
 	for n, i := range others {
-		if n == termWarnings {
-			t.add(PlainLine, "  and %d more kinds of warnings, which the report lists", len(others)-termWarnings)
+		if n == t.limits.warnings {
+			t.add(PlainLine, "  and %d more kinds of warnings, which the report lists", len(others)-t.limits.warnings)
 			break
 		}
-		t.add(PlainLine, "  %s: %s", i.why, firstOf(i.names, 3))
+		t.add(PlainLine, "  %s: %s", i.why, firstOf(i.names, t.names))
 	}
 	t.sources(func(r *Report) []policy.Violation { return r.Decision.Warnings })
 }
@@ -577,7 +668,7 @@ func warn(all []*item, at map[string]*item, reason, name string) []*item {
 	return all
 }
 
-func (r *Report) reasonOfWarning(v policy.Violation, f *model.Finding) string {
+func (r part) reasonOfWarning(v policy.Violation, f *model.Finding) string {
 	if v.Rule == "exception-expired" {
 		return v.Message
 	}
@@ -587,7 +678,7 @@ func (r *Report) reasonOfWarning(v policy.Violation, f *model.Finding) string {
 
 // why says what the score of a package comes from: its vulnerabilities, else the
 // signs of a malicious release.
-func (r *Report) why(purl string) string {
+func (r part) why(purl string) string {
 	n, worst := 0, ""
 	for _, f := range r.Findings {
 		if f.Component == purl && f.Vuln != nil && !f.Suppressed {
@@ -601,9 +692,9 @@ func (r *Report) why(purl string) string {
 	}
 	var out []string
 	for _, x := range r.score(purl).Signals {
-		out = append(out, cut(x.Reason, termTitle))
+		out = append(out, cut(x.Reason, r.title))
 	}
-	return firstOf(out, 3)
+	return firstOf(out, r.names)
 }
 
 // sources shows the lines of the policy that accept the sources of the violations
@@ -633,8 +724,8 @@ func (t *terminal) sources(list func(*Report) []policy.Violation) {
 	t.add(PlainLine, "  If you trust %s, name %s in .ssca/policy.yaml:", plural(len(urls), "this source", "these sources"), plural(len(urls), "it", "them"))
 	t.add(PlainLine, "    registries:")
 	for i, u := range urls {
-		if i == termWarnings {
-			t.add(PlainLine, "      # and %d more", len(urls)-termWarnings)
+		if i == t.limits.warnings {
+			t.add(PlainLine, "      # and %d more", len(urls)-t.limits.warnings)
 			break
 		}
 		if s, err := url.Parse(u); err == nil && strings.Trim(s.Path, "/") == "" {

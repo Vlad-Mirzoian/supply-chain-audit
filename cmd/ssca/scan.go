@@ -43,9 +43,14 @@ func cmdScan(args []string) int {
 	prov := fs.Bool("provenance", true, "verify npm provenance and PEP 740 attestations with Sigstore")
 	noMeta := fs.Bool("no-metadata", false, "skip registry metadata (health and malice signals)")
 	quiet := fs.Bool("quiet", false, "do not print the summary")
+	verbose := fs.Bool("verbose", false, "print everything that the summary shortens, with explanations and links")
 	nowFlag := fs.String("now", "", "evaluation time (RFC 3339), for reproducible runs")
 	if code, ok := parseArgs(fs, args); !ok {
 		return code
+	}
+	if *quiet && *verbose {
+		fmt.Fprintln(stderr, "error: --quiet and --verbose exclude each other")
+		return exitUsage
 	}
 	dir, ok := projectDir(fs)
 	if !ok || !g.checkTarget(dir) {
@@ -108,7 +113,7 @@ func cmdScan(args []string) int {
 		return exitIncomplete
 	}
 	if *recursive {
-		return scanAll(opts, polInfo, *out, created, *quiet, wait)
+		return scanAll(opts, polInfo, *out, created, *quiet, *verbose, wait)
 	}
 	rep, doc, err := core.Scan(context.Background(), opts)
 	wait.stop()
@@ -120,7 +125,7 @@ func cmdScan(args []string) int {
 		fmt.Fprintln(stderr, "error:", err)
 		return exitIncomplete
 	}
-	printSummary(rep, *out, rep.Decision.ExitCode, *quiet)
+	printSummary(rep, *out, rep.Decision.ExitCode, *quiet, *verbose)
 	for _, w := range unlockedWarnings(rep.Project.Inputs, rep.Components, "") {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
@@ -129,7 +134,7 @@ func cmdScan(args []string) int {
 
 // scanAll is scan --recursive: the reports of every project go to a folder of
 // out/projects, the overview to out.
-func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.Time, quiet bool, wait *progress) int {
+func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.Time, quiet, verbose bool, wait *progress) int {
 	ov, docs, err := core.ScanAll(context.Background(), opts, func(step, folder string) {
 		if !quiet {
 			wait.clear()
@@ -155,7 +160,7 @@ func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.
 		fmt.Fprintln(stderr, "error writing evidence:", err)
 		return exitIncomplete
 	}
-	printSummary(ov, out, ov.ExitCode, quiet)
+	printSummary(ov, out, ov.ExitCode, quiet, verbose)
 	for _, p := range ov.Projects {
 		for _, w := range unlockedWarnings(p.Report.Project.Inputs, p.Report.Components, "") {
 			fmt.Fprintf(stderr, "warning: %s: %s\n", p.Path, w)
@@ -199,12 +204,12 @@ func writeReports(rep *report.Report, doc *sbom.Doc, out string, created time.Ti
 // result is the report of a project or the overview of a repository.
 type result interface {
 	Markdown() string
-	Terminal() []report.Line
+	Terminal(verbose bool) []report.Line
 }
 
 // printSummary prints the summary for a person and appends the one in Markdown to
 // the job summary of GitHub Actions.
-func printSummary(r result, out string, code int, quiet bool) {
+func printSummary(r result, out string, code int, quiet, verbose bool) {
 	if p := os.Getenv("GITHUB_STEP_SUMMARY"); p != "" {
 		if err := appendFile(p, r.Markdown()); err != nil {
 			// the reports are written and the decision stands; only the job
@@ -213,7 +218,7 @@ func printSummary(r result, out string, code int, quiet bool) {
 		}
 	}
 	if !quiet {
-		console.lines(r.Terminal())
+		console.lines(r.Terminal(verbose))
 		fmt.Fprintf(console, "Full report: %s (exit code %d)\n", filepath.Join(out, "report.html"), code)
 	}
 }

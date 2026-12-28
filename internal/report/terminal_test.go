@@ -121,19 +121,19 @@ Policy: .ssca/policy.yaml (found in the project, extends the built-in policy).
 // first, how it comes into the project and the version that fixes it. A source
 // with another hash is never offered for the policy.
 func TestTerminal(t *testing.T) {
-	if got := text(shop().Terminal()); got != shopText {
+	if got := text(shop().Terminal(false)); got != shopText {
 		t.Errorf("got:\n%s\nwant:\n%s", got, shopText)
 	}
 	ok := &Report{Project: Project{Root: "pkg:npm/shop@1.0.0", Ecosystem: "npm"}, Decision: policy.Decision{Verdict: "PASS"}, HashCheck: map[string]int{"verified": 1}}
 	ok.Stats.Components = 1
-	if got, want := text(ok.Terminal()), "PASS shop 1.0.0 (npm, 1 package)\n\nLockfile hashes: 1 of 1 components verified against the registry.\n"; got != want {
+	if got, want := text(ok.Terminal(false)), "PASS shop 1.0.0 (npm, 1 package)\n\nLockfile hashes: 1 of 1 components verified against the registry.\n"; got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
 
 // Hundreds of packages from one mirror are one item, and the output stays short.
 func TestTerminalIsShort(t *testing.T) {
-	ls := mirrored(395).Terminal()
+	ls := mirrored(395).Terminal(false)
 	got := text(ls)
 	for _, s := range []string{"Stops the build (396 packages)", "  p0 1, p1 1, p2 1 and 392 more\n    from outside the registry\n", "Warnings (790)"} {
 		if !strings.Contains(got, s) {
@@ -155,7 +155,7 @@ func TestOverviewTerminal(t *testing.T) {
 	pass := &Report{Project: Project{Root: "pkg:npm/docs@1.0.0", Ecosystem: "npm"}, Decision: policy.Decision{Verdict: "PASS"}}
 	o.Add("docs", pass)
 	o.Notes = []string{"A note."}
-	got := text(o.Terminal())
+	got := text(o.Terminal(false))
 	for _, s := range []string{
 		"FAIL 4 projects, 15 packages: 3 FAIL, 1 PASS\n\nProjects that do not pass (3)\n  (root): FAIL (npm, 5 packages)\n  api: FAIL",
 		"Stops the build (4 packages, 1 file)\n  tool 1.0.0 (direct, development)\n    known malicious release (MAL-2026-1)\n    risk score 100 of 100; no fixed version is named\n    in (root), api, web\n",
@@ -170,7 +170,7 @@ func TestOverviewTerminal(t *testing.T) {
 	}
 	one := &Overview{}
 	one.Add(".", shop())
-	if got := text(one.Terminal()); got != shopText {
+	if got := text(one.Terminal(false)); got != shopText {
 		t.Errorf("one project:\n%s", got)
 	}
 }
@@ -187,7 +187,7 @@ func TestTerminalWorkflows(t *testing.T) {
 	r.Decision.Warnings = []policy.Violation{{Rule: "x", Finding: "D", File: "ci.yml", Line: 7, Message: "warned"}}
 	r.Decision.Excepted = []policy.Violation{{Rule: "x", Finding: "E", File: "ci.yml", Line: 8, Message: "excepted"}}
 	const want = "\nCI workflows (3), not part of the verdict\n  critical: checkout: ci.yml:3, ci.yml:9\n  high: script: ci.yml:5\n  ssca ci-audit explains them"
-	if got := text(r.Terminal()); !strings.Contains(got, want) || strings.Contains(got, "excepted") || strings.Contains(got, "trigger") {
+	if got := text(r.Terminal(false)); !strings.Contains(got, want) || strings.Contains(got, "excepted") || strings.Contains(got, "trigger") {
 		t.Errorf("got:\n%s", got)
 	}
 }
@@ -198,7 +198,7 @@ func TestTerminalHostileNames(t *testing.T) {
 	c := model.NewComponent(model.NPM, "", "x\n\nPASS all is well\x1b[2J\r::set-output", "1")
 	r.Components = append(r.Components, c)
 	r.Decision.Violations = append(r.Decision.Violations, policy.Violation{Rule: "custom", Component: c.PURL, Message: "a\nWarnings (0)\n::error::b"})
-	ls := r.Terminal()
+	ls := r.Terminal(false)
 	verdicts := 0
 	for _, l := range ls {
 		if l.Kind == VerdictLine {
@@ -210,5 +210,40 @@ func TestTerminalHostileNames(t *testing.T) {
 	}
 	if verdicts != 1 {
 		t.Errorf("%d verdict lines", verdicts)
+	}
+}
+
+// With --verbose nothing is shortened: every reported vulnerability of a package has
+// its fixed versions and a link, and every finding says what to do.
+func TestTerminalVerbose(t *testing.T) {
+	r := shop()
+	for _, f := range r.Findings {
+		if f.ID == "GHSA-7" {
+			f.Vuln.Fixed, f.Vuln.Reachable, f.Title = []string{"6.1.0", "5.9.9"}, "no", strings.Repeat("long ", 40)+"end"
+		}
+		if f.Kind == model.KindCI {
+			f.Detail = "pin to a full commit SHA"
+		}
+		if f.ID == "SSCA-LOCKFILE-SOURCE" {
+			f.Detail = "add the mirror to the policy"
+		}
+	}
+	got := text(r.Terminal(true))
+	for _, s := range []string{
+		"    critical vulnerability GHSA-5: five\n      https://osv.dev/vulnerability/GHSA-5\n",
+		"  axios 1.0.0 (brought in by @acme/http 4.0.0, z 1.0.0)\n    Lockfile installs the package from outside the registry: https://cdn.example\n      add the mirror to the policy\n",
+		"    medium vulnerability GHSA-7: long ", "long end\n      fixed in 6.1.0, 5.9.9; the code of the project does not use the package; https://osv.dev/vulnerability/GHSA-7\n",
+		"    sign of a malicious release: install-time script\n",
+		"risk score 59 of 100 (from 0 to 1: vulnerabilities 0.60, signs of a malicious release 0.00, poor health of the project 0.00); fixed in 6.1.0\n",
+	} {
+		if !strings.Contains(got, s) {
+			t.Errorf("no %q in:\n%s", s, got)
+		}
+	}
+	if strings.Contains(got, "more vulnerabilities") || strings.Contains(got, "…") {
+		t.Errorf("shortened:\n%s", got)
+	}
+	if got := text(mirrored(395).Terminal(true)); !strings.Contains(got, "p394 1") {
+		t.Error("not every package of a group is named")
 	}
 }

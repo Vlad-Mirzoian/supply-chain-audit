@@ -64,6 +64,7 @@ func TestHostileNames(t *testing.T) {
 	for _, args := range [][]string{
 		append(append([]string{"scan"}, net...), "--out", out, dir),
 		append(append([]string{"scan", "--recursive"}, net...), "--out", t.TempDir(), dir),
+		append(append([]string{"scan", "--verbose"}, net...), "--out", t.TempDir(), dir),
 		append(append([]string{"graph"}, net...), dir),
 		append(append([]string{"graph", "--tree"}, net...), dir),
 		append(append([]string{"graph", "--json"}, net...), dir),
