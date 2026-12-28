@@ -501,8 +501,8 @@ func (r *Report) reason(v policy.Violation, f *model.Finding) (text string, rank
 // the same text, so that hundreds of them are one item.
 func address(f *model.Finding) string {
 	u, _ := f.Evidence["url"].(string)
-	if reg, ok := f.Evidence["registry"].(string); ok {
-		u = reg
+	if regs, ok := f.Evidence["registries"].([]string); ok {
+		u = regs[0]
 	}
 	if u == "" {
 		return ""
@@ -613,8 +613,11 @@ func (t *terminal) sources(list func(*Report) []policy.Violation) {
 		find := p.finder()
 		for _, v := range list(p.Report) {
 			if f := find(v); f != nil {
-				if u, ok := f.Evidence["registry"].(string); ok && !slices.Contains(urls, u) {
-					urls = append(urls, u)
+				regs, _ := f.Evidence["registries"].([]string)
+				for _, u := range regs {
+					if !slices.Contains(urls, u) {
+						urls = append(urls, u)
+					}
 				}
 			}
 		}
@@ -643,8 +646,8 @@ func folder(path string) string {
 
 // spaced writes name@version as "name version".
 func spaced(s string) string {
-	if i := strings.LastIndex(s, "@"); i > 0 {
-		return s[:i] + " " + s[i+1:]
+	if at := strings.Index(s[min(1, len(s)):], "@"); at >= 0 { // the version can be an address with an "@"
+		return s[:at+1] + " " + s[at+2:]
 	}
 	return s
 }

@@ -85,7 +85,7 @@ func (v *Verifier) Repositories(root string, repos []model.Repository) []*model.
 		default:
 			out = append(out, &model.Finding{
 				ID: "SSCA-REPOSITORY-SOURCE", Kind: model.KindIntegrity, Rule: "repository-source", Component: root,
-				Severity: model.SevHigh, Module: "M3", Evidence: named(ev, u),
+				Severity: model.SevHigh, Module: "M3", Evidence: offer(ev, u),
 				Title:  "Maven " + what + " outside Maven Central",
 				Detail: fmt.Sprintf("%s declares the %s %s; Maven looks up artifacts there before Maven Central, so it can replace any dependency; add the mirror to the policy (registries), name the organisation's repository (internal.registry) or add an exception if this source is intended", r.DeclaredIn, what, r.URL),
 			})
@@ -134,12 +134,12 @@ func (v *Verifier) pythonIndex(root string, r model.Repository) *model.Finding {
 	case r.Kind == "index-url" && v.acceptedMirror(u), r.Kind == "explicit" && v.acceptedIndex(u):
 		return nil
 	case r.Kind == "index-url":
-		f.Title, f.Evidence = "Python package index outside PyPI", named(f.Evidence, u)
+		f.Title, f.Evidence = "Python package index outside PyPI", offer(f.Evidence, u)
 		f.Detail = fmt.Sprintf("%s replaces PyPI with %s (%s): every package is downloaded from there, while ssca analysed the packages of PyPI; add the mirror to the policy (registries), name the organisation's index (internal.registry) or add an exception if this source is intended", r.DeclaredIn, r.URL, option)
 	case mirror:
 		return nil
 	case r.Kind == "explicit":
-		f.Title, f.Evidence = "Python package index outside PyPI", named(f.Evidence, u)
+		f.Title, f.Evidence = "Python package index outside PyPI", offer(f.Evidence, u)
 		f.Detail = fmt.Sprintf("%s takes some packages from %s (%s), while ssca analysed the packages of PyPI under these names; add the mirror to the policy (registries), name the organisation's index (internal.registry) or add an exception if this source is intended", r.DeclaredIn, r.URL, option)
 	default:
 		f.Title = "Additional Python package source"
@@ -522,23 +522,23 @@ func (v *Verifier) npmTarball(c *model.Component, entries []model.Copy, tarball 
 // has the SHA-512 value of the registry, an installer accepts only the file that
 // the registry has: the address is a mirror (ok) and no violation.
 func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.Copy) (f *model.Finding, ok bool) {
-	why, registry, differs := "", registryOf(c.FullName(), e.From), false
+	why, accept, differs := "", npmRegistries(c.FullName(), e.From), false
 	if lock, odd := sriDigests(e.Integrity...); npm.IsTarball(e.From) && len(lock["sha512"]) > 0 {
 		doc, err := npm.NewRegistry(v.Net).Version(ctx, c.FullName(), c.Version)
 		switch {
 		case errors.Is(err, netx.ErrNotFound):
 			why = ", which does not have this version"
 		case err != nil:
-			why = fmt.Sprintf(" (its hash could not be compared with the registry: %v)", err)
+			why, accept = fmt.Sprintf(" (its hash could not be compared with the registry: %v)", err), nil
 		default:
 			algs, diff := compareSRI(e.Integrity, doc)
 			if diff == "" && !odd && slices.Contains(algs, "sha512") {
-				return mirror(c, e.From, registry, "the npm registry"), true
+				return mirror(c, e.From, accept, "the npm registry"), true
 			}
-			why, registry, differs = ", and its hash is not the one of the registry", "", true
+			why, accept, differs = ", and its hash is not the one of the registry", nil, true
 		}
 	}
-	ev := source(e.From, registry)
+	ev := source(e.From, accept)
 	if differs {
 		ev["hash_differs"] = true
 	}
@@ -556,55 +556,83 @@ func isWeb(u string) bool {
 	return strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")
 }
 
-// source is the evidence of a finding about a download address.
-func source(from, registry string) map[string]any {
-	return named(map[string]any{"url": from}, registry)
+// source is the evidence of a finding about an address outside the registry.
+func source(from string, accept []string) map[string]any {
+	return offer(map[string]any{"url": from}, accept...)
 }
 
-// named adds to the evidence the value under registries of the policy that
-// accepts the source; "" stands for a source that should not be accepted so.
-func named(ev map[string]any, registry string) map[string]any {
-	if strings.HasPrefix(strings.ToLower(registry), "https://") {
-		ev["registry"] = registry
+// offer adds the lines for "registries" of the policy that accept the source.
+func offer(ev map[string]any, accept ...string) map[string]any {
+	https := func(u string) bool { return strings.HasPrefix(strings.ToLower(u), "https://") }
+	if len(accept) > 0 && !slices.ContainsFunc(accept, func(u string) bool { return !https(u) }) {
+		ev["registries"] = accept
 	}
 	return ev
 }
 
-// registryOf returns the part of the download URL of an npm package that all
-// packages of the registry share, "" if it is not the URL of a file.
-func registryOf(name, from string) string {
-	if !npm.IsTarball(from) {
-		return ""
-	}
-	if i := strings.Index(from, "/"+name+"/"); i > 0 {
-		return from[:i]
-	}
+// npmRegistries returns the registry of a download address: what is before the name
+// of the package. For an address without the name it is the folder of the file and
+// never a whole server, on which other people can have files.
+func npmRegistries(name, from string) []string {
 	u, err := url.Parse(from)
-	if err != nil {
-		return ""
+	if err != nil || !npm.IsTarball(from) || u.RawQuery != "" || u.Fragment != "" {
+		return nil
 	}
-	return u.Scheme + "://" + u.Host
+	p, server := u.EscapedPath(), u.Scheme+"://"+u.Host
+	if i := strings.LastIndex(p, "/"+name+"/-/"); i >= 0 {
+		return []string{server + p[:i]}
+	}
+	if i := strings.LastIndex(p, "/"+name+"/"); i > 0 {
+		return []string{server + p[:i]}
+	}
+	if dir := path.Dir(p); dir != "/" {
+		return []string{server + dir}
+	}
+	return nil
 }
 
-// pypiRegistryOf returns the address that the policy would have to name to accept
-// a Python package index, "" if it cannot be accepted. A server that has the files
-// next to the index, as mirrors of PyPI do, is named as a whole.
-func pypiRegistryOf(c *model.Component, from string) string {
-	u, err := url.Parse(from)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return ""
+// pypiRegistries returns the index and the folders of its files, nil if one of them
+// is a whole server.
+func pypiRegistries(c *model.Component, from string) []string {
+	folder := func(s string) string {
+		u, err := url.Parse(s)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return ""
+		}
+		first, _, more := strings.Cut(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
+		if first == "" || !more {
+			return ""
+		}
+		return "https://" + u.Host + "/" + first
 	}
-	host := "https://" + u.Host
-	outside := func(file string) bool { return underURL(file, host) && !underURL(file, from) }
-	if slices.Contains(c.Downloads, from) || slices.ContainsFunc(c.Downloads, outside) {
-		return host
+	var out []string
+	index := !slices.Contains(c.Downloads, from)
+	if index {
+		out = append(out, strings.TrimSuffix(from, "/"))
 	}
-	return strings.TrimSuffix(from, "/")
+	for _, file := range c.Downloads {
+		if slices.ContainsFunc(out, func(b string) bool { return underURL(file, b) }) {
+			continue
+		}
+		dir := folder(file)
+		if index { // "team/packages/x.whl" of the index "team/simple"
+			if home := path.Dir(urlPath(from)); home != "/" && home != "." {
+				if u, err := url.Parse(from); err == nil && underURL(file, "https://"+u.Host+home) {
+					dir = "https://" + u.Host + home
+				}
+			}
+		}
+		if dir == "" {
+			return nil
+		}
+		out = append(out, dir)
+	}
+	return out
 }
 
 // mirror names a package that comes from another address with the hash of the
 // registry. It is no violation: only the file of the registry can be installed.
-func mirror(c *model.Component, from, accept, registry string) *model.Finding {
+func mirror(c *model.Component, from string, accept []string, registry string) *model.Finding {
 	return &model.Finding{
 		ID: "SSCA-LOCKFILE-MIRROR", Kind: model.KindSignal, Rule: "lockfile-mirror", Component: c.PURL,
 		Severity: model.SevMedium, Module: "M3", Evidence: source(from, accept),
@@ -795,7 +823,7 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 	var out []*model.Finding
 	switch {
 	case !accepted && isWeb(from) && err == nil && allPublished(c, sp): // only files of PyPI can be installed
-		out = append(out, mirror(c, from, pypiRegistryOf(c, from), "PyPI"))
+		out = append(out, mirror(c, from, pypiRegistries(c, from), "PyPI"))
 	case !accepted:
 		return v.pypiForeign(c, from, sp, err)
 	case errors.Is(err, netx.ErrNotFound):
@@ -824,11 +852,20 @@ func (v *Verifier) pypiCheck(ctx context.Context, c *model.Component) ([]*model.
 // pypiForeign is the result for a package that the lockfile installs from an
 // address that is not accepted. The attestations of PyPI say nothing about it.
 func (v *Verifier) pypiForeign(c *model.Component, from string, sp *pypi.SimpleProject, err error) ([]*model.Finding, *Result, HashResult) {
+	why, ev := "", source(from, pypiRegistries(c, from))
+	switch {
+	case err != nil && !errors.Is(err, netx.ErrNotFound):
+		why, ev = " (its hashes could not be compared with PyPI)", source(from, nil)
+	case sp != nil && len(c.Integrity) > 0 && hasFile(c, sp) && !allPublished(c, sp):
+		// other files of a version that PyPI has too: nothing to accept without a look
+		why, ev = ", and not all of its hashes are the ones of PyPI", source(from, nil)
+		ev["hash_differs"] = true
+	}
 	out := []*model.Finding{{
 		ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
-		Severity: model.SevHigh, Module: "M3", Evidence: source(from, pypiRegistryOf(c, from)),
+		Severity: model.SevHigh, Module: "M3", Evidence: ev,
 		Title:  "Lockfile installs the package from outside PyPI",
-		Detail: fmt.Sprintf("%s is downloaded from %s, not from PyPI; add the index to the policy (registries) or an exception if this source is intended", c.FullName(), from),
+		Detail: fmt.Sprintf("%s is downloaded from %s, not from PyPI%s; add the index to the policy (registries) or an exception if this source is intended", c.FullName(), from, why),
 	}}
 	switch {
 	case !pypi.IsPyPIIndex(c.Resolved):

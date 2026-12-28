@@ -333,10 +333,23 @@ func TestPyPIHashOutcomes(t *testing.T) {
 		if h.Status != tc.status || id != tc.finding {
 			t.Errorf("%s: status %s, findings %q, want %s, %q", tc.name, h.Status, id, tc.status, tc.finding)
 		}
+		// the policy is offered the index, but not one that has other files of
+		// a release than PyPI
+		if tc.resolved == mirror {
+			other := map[string]bool{"other index, other file": true, "other index, one file more": true, "other index, another version": true, "other index, hash of another kind": true}[tc.name]
+			if ev := fs[0].Evidence; (ev["hash_differs"] == true) != other || (ev["registries"] == nil) != other {
+				t.Errorf("%s: evidence %v", tc.name, ev)
+			}
+		}
 	}
 	v := &Verifier{Net: netx.New(t.TempDir(), true)}
 	c := model.NewComponent(model.PyPI, "", "demo", "1.0")
 	c.Integrity = []string{"sha256:aa11"}
+	c.Resolved = mirror
+	if fs, _, _ := v.checkOne(context.Background(), c); len(fs) != 1 || fs[0].Evidence["registries"] != nil || !strings.Contains(fs[0].Detail, "could not be compared") {
+		t.Errorf("mirror, offline without data: %+v", fs)
+	}
+	c.Resolved = ""
 	if _, _, h := v.checkOne(context.Background(), c); h.Status != HashUnavailable || h.Error == "" {
 		t.Errorf("offline without data: %+v", h)
 	}

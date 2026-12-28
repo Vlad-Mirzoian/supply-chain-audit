@@ -33,7 +33,7 @@ func shop() *Report {
 	}
 	repo := func(url string) *model.Finding {
 		return &model.Finding{ID: "SSCA-REPOSITORY-SOURCE", Kind: model.KindIntegrity, Component: root, Severity: model.SevHigh, Title: "Maven repository outside Maven Central",
-			Evidence: map[string]any{"url": url, "registry": url, "declared_in": "pom.xml"}}
+			Evidence: map[string]any{"url": url, "registries": []string{url}, "declared_in": "pom.xml"}}
 	}
 	r := &Report{
 		Project:    Project{Root: root, Ecosystem: "npm"},
@@ -43,7 +43,7 @@ func shop() *Report {
 			vuln(next, "GHSA-4", model.SevCritical, "four", false), vuln(next, "GHSA-5", model.SevCritical, "five", false),
 			vuln(tool, "MAL-2026-1", model.SevCritical, "Malicious code in tool", false),
 			vuln(qs, "GHSA-6", model.SevHigh, "six", false), vuln(qs, "GHSA-7", model.SevMedium, "seven", false),
-			source(axios, map[string]any{"url": "https://cdn.example/axios/-/axios-1.0.0.tgz", "registry": "https://cdn.example"}),
+			source(axios, map[string]any{"url": "https://cdn.example/axios/-/axios-1.0.0.tgz", "registries": []string{"https://cdn.example"}}),
 			source(lib, map[string]any{"url": "https://evil.example/lib-2.0.0.tgz", "hash_differs": true}),
 			repo("https://repo.example/a"), repo("https://repo.example/b"),
 			{ID: "SSCA-CI-unpinned-action", Kind: model.KindCI, File: "ci.yml", Line: 3, Severity: model.SevMedium, Title: "Action referenced by a mutable tag or branch"},
