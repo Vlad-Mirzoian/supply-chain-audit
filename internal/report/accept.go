@@ -27,7 +27,8 @@ type Acceptance struct {
 // AcceptedItem is one exception.
 type AcceptedItem struct {
 	Component, Finding, Rule string
-	note                     string // of the vulnerability and the version that fixes it
+	known                    []string // for a score: what it comes from
+	note                     string   // the vulnerability and the version that fixes it
 }
 
 // Add sorts the violations of a report; path is the folder of the project in a
@@ -35,10 +36,13 @@ type AcceptedItem struct {
 func (a *Acceptance) Add(path string, r *Report) {
 	accepted, left := r.acceptable()
 	for _, x := range accepted {
-		if !slices.ContainsFunc(a.Items, func(y AcceptedItem) bool {
+		i := slices.IndexFunc(a.Items, func(y AcceptedItem) bool {
 			return x.Component == y.Component && x.Finding == y.Finding && x.Rule == y.Rule
-		}) {
+		})
+		if i < 0 {
 			a.Items = append(a.Items, x)
+		} else {
+			a.Items[i].known = sorted(append(a.Items[i].known, x.known...))
 		}
 	}
 	rest := *r
@@ -96,9 +100,9 @@ func (r *Report) acceptable() (items []AcceptedItem, left []policy.Violation) {
 		case !hasVersion(v.Component) || doubt[v.Component] || byScore(v) && !vulnerable(s):
 			left = append(left, v)
 		case byScore(v):
-			items = append(items, AcceptedItem{v.Component, "", v.Rule, r.fixNote(v.Component, fmt.Sprintf("risk score %.0f of 100", s.CRS))})
+			items = append(items, AcceptedItem{v.Component, "", v.Rule, r.known(v.Component), r.fixNote(v.Component, fmt.Sprintf("risk score %.0f of 100", s.CRS))})
 		default:
-			items = append(items, AcceptedItem{v.Component, v.Finding, v.Rule, r.fixNote(v.Component, found[i].Title)})
+			items = append(items, AcceptedItem{v.Component, v.Finding, v.Rule, nil, r.fixNote(v.Component, found[i].Title)})
 		}
 	}
 	return items, left
@@ -128,6 +132,25 @@ func vulnerable(s *model.Score) bool {
 	})
 }
 
+// known names the vulnerabilities and signals that a score comes from.
+func (r *Report) known(purl string) []string {
+	var ids []string
+	for _, f := range r.Findings {
+		if f.Component == purl && f.Vuln != nil && !f.Suppressed {
+			ids = append(ids, f.ID)
+		}
+	}
+	for _, s := range r.score(purl).Signals {
+		ids = append(ids, s.Name)
+	}
+	return sorted(ids)
+}
+
+func sorted(names []string) []string {
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // fixNote is the comment of an exception.
 func (r *Report) fixNote(purl, title string) string {
 	s := cut(title, short.title)
@@ -147,15 +170,16 @@ func (a *Acceptance) YAML(reason string, expires time.Time) (string, error) {
 		return cmp.Or(cmp.Compare(x.Component, y.Component), cmp.Compare(x.Finding, y.Finding), cmp.Compare(x.Rule, y.Rule))
 	})
 	type entry struct {
-		Component string `yaml:"component"`
-		Finding   string `yaml:"finding,omitempty"`
-		Rule      string `yaml:"rule"`
-		Reason    string `yaml:"reason"`
-		Expires   string `yaml:"expires"`
+		Component string   `yaml:"component"`
+		Finding   string   `yaml:"finding,omitempty"`
+		Rule      string   `yaml:"rule"`
+		Known     []string `yaml:"known,flow,omitempty"`
+		Reason    string   `yaml:"reason"`
+		Expires   string   `yaml:"expires"`
 	}
 	var b strings.Builder
 	for _, x := range items {
-		out, err := yaml.Marshal([]entry{{x.Component, x.Finding, x.Rule, reason, expires.Format("2006-01-02")}})
+		out, err := yaml.Marshal([]entry{{x.Component, x.Finding, x.Rule, x.known, reason, expires.Format("2006-01-02")}})
 		if err != nil {
 			return "", err
 		}

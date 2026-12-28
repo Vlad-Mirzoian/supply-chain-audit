@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +19,8 @@ import (
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/vuln"
 )
 
-// advisories serves OSV with critical vulnerabilities: names of packages by ID. The
+// advisories serves OSV with critical vulnerabilities: names of packages by ID. One
+// whose ID ends with "-low" is not critical, one with "-likely" has a high EPSS value. The
 // packages exist on no registry, so the scans of the tests ask for no metadata.
 func advisories(t *testing.T, byID map[string]string, exploited ...string) {
 	t.Helper()
@@ -46,11 +47,19 @@ func advisories(t *testing.T, byID map[string]string, exploited ...string) {
 	mux.HandleFunc("/osv/vulns/", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/osv/vulns/")
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "summary": "about " + id + "\n  - injected: true", "aliases": []string{"CVE-" + id},
-			"severity": []map[string]string{{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}},
+			"severity": []map[string]string{{"type": "CVSS_V3", "score": map[bool]string{false: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", true: "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"}[strings.HasSuffix(id, "-low")]}},
 			"affected": []map[string]any{{"package": map[string]string{"ecosystem": "npm", "name": byID[id]},
 				"ranges": []map[string]any{{"type": "SEMVER", "events": []map[string]string{{"introduced": "0"}, {"fixed": "2.0.0"}}}}}}})
 	})
-	mux.HandleFunc("/epss", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"data":[]}`) })
+	mux.HandleFunc("/epss", func(w http.ResponseWriter, r *http.Request) {
+		data := []map[string]string{}
+		for _, cve := range strings.Split(r.URL.Query().Get("cve"), ",") {
+			if strings.HasSuffix(cve, "-likely") {
+				data = append(data, map[string]string{"cve": cve, "epss": "0.97"})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	})
 	mux.HandleFunc("/kev", func(w http.ResponseWriter, _ *http.Request) {
 		vs := []map[string]string{}
 		for _, id := range exploited {
@@ -129,7 +138,7 @@ func TestAccept(t *testing.T) {
 		{Component: "pkg:npm/%40s/b@1.0.0", Finding: "GHSA-2", Rule: "critical-reachable-cve", Reason: "ticket: 7", Expires: until},
 		{Component: "pkg:npm/a@1.0.0", Finding: "GHSA-1", Rule: "critical-reachable-cve", Reason: "ticket: 7", Expires: until},
 	}
-	if !slices.Equal(pol.Exceptions, want) || pol.Extends != policy.Builtin {
+	if !reflect.DeepEqual(pol.Exceptions, want) || pol.Extends != policy.Builtin {
 		t.Errorf("exceptions %+v", pol.Exceptions)
 	}
 	next, text := a.scan()
@@ -154,6 +163,30 @@ func TestAccept(t *testing.T) {
 	write(t, a.dir, map[string]string{".ssca/policy.yaml": before + text})
 	if again, text := a.scan(); again != code || strings.Contains(text, "Stops the build") {
 		t.Errorf("exit %d after %d:\n%s", again, code, text)
+	}
+}
+
+// The exception for a risk score names what the score came from, so it does not cover
+// a vulnerability that becomes known later, also a small one.
+func TestAcceptScore(t *testing.T) {
+	a := acceptTest{t, t.TempDir(), t.TempDir()}
+	write(t, a.dir, npmProject("a"))
+	known := map[string]string{"GHSA-1-likely": "a", "GHSA-2": "a"}
+	advisories(t, known)
+	if code, text := a.scan(); code != exitViolation || !strings.Contains(text, "risk score") {
+		t.Fatalf("exit %d:\n%s", code, text)
+	}
+	code, text, errs := a.accept()
+	if errs != "" || !strings.Contains(a.policy(), "    rule: band-critical\n    known: [GHSA-1-likely, GHSA-2]\n") {
+		t.Fatalf("exit %d: %s\n%s\n%s", code, errs, text, a.policy())
+	}
+	if next, text := a.scan(); next != code || strings.Contains(text, "Stops the build") {
+		t.Errorf("exit %d after %d:\n%s", next, code, text)
+	}
+	known["GHSA-3-low"] = "a"
+	advisories(t, known)
+	if code, text := a.scan(); code != exitViolation || !strings.Contains(text, "Stops the build (1 package)\n  a 1.0.0 (direct)\n    3 vulnerabilities, the worst is critical\n    risk score ") {
+		t.Errorf("exit %d:\n%s", code, text)
 	}
 }
 

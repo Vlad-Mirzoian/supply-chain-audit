@@ -3,7 +3,7 @@ package report
 import (
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +18,7 @@ func TestAcceptedNamesInYAML(t *testing.T) {
 	texts := []string{"pkg:npm/a@1", "x\n  - rule: known-malicious", "x\u2028- rule: x", "x\u0085- rule: x", "x\r- rule: x", "a: b", "a #b", "'", `"`, "*a", "&a", "!!int 1", "- x", "{a: b}",
 		"true", "null", "1.0", "2027-01-01", "\x1b[31m", "%40s", "|", ">-", "", " x ", "\\n", "ż\u202e", "=", "~", "@a", "`"}
 	for _, x := range texts {
-		a := &Acceptance{Items: []AcceptedItem{{"pkg:npm/" + x + "@1", "GHSA-" + x, "critical-reachable-cve", x}}}
+		a := &Acceptance{Items: []AcceptedItem{{"pkg:npm/" + x + "@1", "GHSA-" + x, "critical-reachable-cve", []string{x, "y"}, x}}}
 		reason := "because " + x
 		y, err := a.YAML(reason, time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC))
 		if err != nil {
@@ -30,8 +30,8 @@ func TestAcceptedNamesInYAML(t *testing.T) {
 			t.Fatal(err)
 		}
 		pol, err := policy.Load(file)
-		want := []policy.Exception{{Component: "pkg:npm/" + x + "@1", Finding: "GHSA-" + x, Rule: "critical-reachable-cve", Reason: reason, Expires: "2027-03-01"}}
-		if err != nil || !slices.Equal(pol.Exceptions, want) {
+		want := []policy.Exception{{Component: "pkg:npm/" + x + "@1", Finding: "GHSA-" + x, Rule: "critical-reachable-cve", Known: []string{x, "y"}, Reason: reason, Expires: "2027-03-01"}}
+		if err != nil || !reflect.DeepEqual(pol.Exceptions, want) {
 			t.Errorf("%q: %v %+v\n%s", x, err, pol, y)
 		}
 	}

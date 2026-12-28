@@ -515,3 +515,41 @@ func TestNegativeSignalAge(t *testing.T) {
 		t.Errorf("no such file: %v", err)
 	}
 }
+
+// An exception for the risk score holds only for what was known about the package.
+func TestExceptionForKnownFindings(t *testing.T) {
+	const lib = "pkg:npm/lib@1.0.0"
+	vulnerability := func(id string, suppressed bool, aliases ...string) *model.Finding {
+		return &model.Finding{ID: id, Kind: model.KindVulnerability, Component: lib, Severity: model.SevHigh, Suppressed: suppressed,
+			Vuln: &model.Vulnerability{ID: id, Aliases: aliases}}
+	}
+	p, err := load(t, "extends: builtin\nexceptions:\n  - component: "+lib+"\n    rule: band-critical\n    known: [GHSA-1, CVE-2, deprecated]\n    reason: r\n    expires: 2099-01-01\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		findings []*model.Finding
+		signals  []string
+		want     int
+	}{
+		"the same":          {[]*model.Finding{vulnerability("GHSA-1", false)}, []string{"deprecated"}, 0},
+		"known by an alias": {[]*model.Finding{vulnerability("GHSA-2", false, "CVE-2")}, nil, 0},
+		"one is gone":       {nil, nil, 0},
+		"another one":       {[]*model.Finding{vulnerability("GHSA-1", false), vulnerability("GHSA-3", false)}, nil, 1},
+		"another by VEX":    {[]*model.Finding{vulnerability("GHSA-1", false), vulnerability("GHSA-3", true)}, nil, 0},
+		"another signal":    {[]*model.Finding{vulnerability("GHSA-1", false)}, []string{"deprecated", "publisher_changed"}, 1},
+	} {
+		s := subject()
+		s.Findings = tc.findings
+		s.Scores[lib].Signals = nil
+		for _, n := range tc.signals {
+			s.Scores[lib].Signals = append(s.Scores[lib].Signals, model.Signal{Name: n, Value: 0.1})
+		}
+		if d := p.Evaluate(s); d.ExitCode != tc.want {
+			t.Errorf("%s: exit code %d, want %d: %+v", name, d.ExitCode, tc.want, d.Violations)
+		}
+	}
+	if _, err := load(t, "exceptions:\n  - rule: band-critical\n    known: [GHSA-1]\n    reason: r\n    expires: 2099-01-01\n"); err == nil {
+		t.Error("known without a component was accepted")
+	}
+}
