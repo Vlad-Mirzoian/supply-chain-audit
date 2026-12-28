@@ -51,7 +51,8 @@ func (g *Graph) HideUsers() {
 		hideAll(c.Sources)
 	}
 	for i := range g.Repositories {
-		g.Repositories[i].URL = repositoryURL(g.Repositories[i].URL)
+		// a variable of a POM is filled in by the POM itself
+		g.Repositories[i].URL = SourceURL(g.Repositories[i].URL, func(string) bool { return true })
 	}
 	for _, es := range g.Out {
 		for i := range es {
@@ -65,15 +66,22 @@ func (g *Graph) HideUsers() {
 	hideAll(g.Notes)
 }
 
-// repositoryURL returns the address of a repository without credentials. A user
-// with a variable leaves a mark: Maven fills in "https://${x}@repo.example/maven",
-// and x can name another server. So does a second "@", which not every client reads
-// in the same way.
-func repositoryURL(s string) string {
-	if u := userInfo.FindString(s); strings.ContainsAny(u, "$%{") || strings.Count(u, "@") > 1 {
+// chosen matches the variables of CI systems whose value the author of a pull request
+// chooses: the name of a branch or a tag, a title, a message.
+var chosen = regexp.MustCompile(`\$\{?(\w*_)?(REF|BRANCH|TAG|TITLE|MESSAGE|DESCRIPTION|AUTHOR|SLUG)(_\w*)?\b`)
+
+// SourceURL returns the address of a package source without credentials. If they can
+// change the server, a mark (HiddenUser) stays, and the address is not trusted: an
+// installer fills in "https://${x}@pypi.org/simple", and x can be "evil.example/".
+// A variable for the password of a private server is usual. It is in doubt if an
+// outsider chooses its value, or if the server is public and needs no password. So
+// is a second "@", which not every client reads in the same way.
+func SourceURL(s string, public func(address string) bool) string {
+	u, plain := userInfo.FindString(s), WithoutUser(s)
+	if strings.HasSuffix(u, HiddenUser) || strings.Count(u, "@") > 1 || chosen.MatchString(u) || strings.ContainsAny(u, "$%{") && public(plain) {
 		return HideUser(s)
 	}
-	return WithoutUser(s)
+	return plain
 }
 
 func hideAll(ss []string) {

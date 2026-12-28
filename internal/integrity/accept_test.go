@@ -88,7 +88,7 @@ func TestHiddenUserIsNotTrusted(t *testing.T) {
 func TestOfferNeedsHash(t *testing.T) {
 	c := model.NewComponent(model.NPM, "", "ms", "2.0.0")
 	sum := "sha512-" + strings.Repeat("A", 86) + "=="
-	for integrity, want := range map[string]string{sum: "https://npm.example", "": "https://npm.example/ms/-", "x": "https://npm.example/ms/-", "sha512-x": "https://npm.example/ms/-", "SHA512-" + sum[7:]: "https://npm.example/ms/-"} {
+	for integrity, want := range map[string]string{sum: "https://npm.example", "": "https://npm.example/ms/-", "x": "https://npm.example/ms/-", "sha512-x": "https://npm.example/ms/-", "sha512-" + sum[7:66]: "https://npm.example/ms/-", sum + " " + sum: "https://npm.example", "SHA512-" + sum[7:]: "https://npm.example/ms/-"} {
 		e := model.Copy{From: "https://npm.example/ms/-/ms-2.0.0.tgz", Integrity: strings.Fields(integrity)}
 		if got := npmRegistries(c.FullName(), e.From, hashed(e.Integrity)); len(got) != 1 || got[0] != want {
 			t.Errorf("%q: %q, want %q", integrity, got, want)

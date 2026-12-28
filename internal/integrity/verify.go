@@ -113,7 +113,7 @@ func (v *Verifier) pythonIndex(root string, r model.Repository) *model.Finding {
 	lu := strings.ToLower(u)
 	mirror := false
 	for _, b := range v.Registries {
-		if b != "" && strings.HasPrefix(lu, "https://") && (strings.EqualFold(strings.TrimSuffix(b, "/"), u) || underURL(u+"/", b)) {
+		if b != "" && strings.HasPrefix(lu, "https://") && !strings.Contains(u, model.HiddenUser) && (strings.EqualFold(strings.TrimSuffix(b, "/"), u) || underURL(u+"/", b)) {
 			mirror = true
 		}
 	}
@@ -582,7 +582,13 @@ func offer(ev map[string]any, accept ...string) map[string]any {
 // complete SHA-512 values, and no other text.
 func hashed(integrity []string) bool {
 	digests, odd := sriDigests(integrity...)
-	return !odd && len(digests["sha512"]) > 0 && !slices.ContainsFunc(digests["sha512"], func(b []byte) bool { return len(b) != sha512.Size })
+	for _, f := range strings.Fields(strings.Join(integrity, " ")) {
+		if text, ok := strings.CutPrefix(f, "sha512-"); ok {
+			b, err := base64.StdEncoding.DecodeString(text)
+			odd = odd || err != nil || len(b) != sha512.Size
+		}
+	}
+	return !odd && len(digests["sha512"]) > 0
 }
 
 // npmRegistries returns the registry of a download address: what is before the name

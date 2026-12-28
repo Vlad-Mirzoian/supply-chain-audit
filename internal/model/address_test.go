@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestHideUser(t *testing.T) {
 	for in, want := range map[string]string{
@@ -16,6 +19,30 @@ func TestHideUser(t *testing.T) {
 	} {
 		if got := HideUser(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestSourceURL(t *testing.T) {
+	public := func(s string) bool { return strings.HasPrefix(s, "https://pypi.org/") }
+	for in, want := range map[string]string{
+		"https://pypi.org/simple":                                  "https://pypi.org/simple",
+		"https://bob:pw@pypi.org/simple":                           "https://pypi.org/simple",
+		"https://${X}@pypi.org/simple":                             "https://***@pypi.org/simple",
+		"https://${PIP_USER}:${PIP_PASS}@pip.example/simple":       "https://pip.example/simple",
+		"https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.example/a": "https://gitlab.example/a",
+		"https://${GITHUB_ACTOR}:${GITHUB_TOKEN}@pip.example/a":    "https://pip.example/a",
+		"https://u:${STAGING_PASSWORD}@pip.example/a":              "https://pip.example/a",
+		"https://${GITHUB_HEAD_REF}@pip.example/simple":            "https://***@pip.example/simple",
+		"https://u:$CI_COMMIT_BRANCH@pip.example/simple":           "https://***@pip.example/simple",
+		"https://${CI_MERGE_REQUEST_TITLE}@pip.example/simple":     "https://***@pip.example/simple",
+		"https://bob@evil.example@pip.example/simple":              "https://***@pip.example/simple",
+	} {
+		if got := SourceURL(in, public); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+		if again := SourceURL(want, public); again != want {
+			t.Errorf("%s: %s after the second time", want, again)
 		}
 	}
 }
