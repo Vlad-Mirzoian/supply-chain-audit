@@ -43,8 +43,8 @@ composition `incomplete` of the root plus `ssca:incomplete` properties, the
 SPDX creation comment). The printed summary and `summary.md` list the reasons
 in a compact form: duplicates (one per Maven module) are dropped and data
 missing from the offline snapshot is folded into one line that names the first
-packages; `report.html` has the same lines, and `report.json` and `graph --json`
-keep every reason.
+packages; `report.html` has the same lines, and `scan --verbose`, `report.json`
+and `graph --json` keep every reason.
 
 Causes of an incomplete analysis include: registry or metadata sources that
 could not be read (one reason per source with the number of components), a
@@ -88,7 +88,52 @@ decision. Writes its reports to `--out` (default `ssca-out`).
 | `--reachability` | package-level reachability analysis (downloads archives) |
 | `--provenance=false` | skip Sigstore verification of npm provenance and PEP 740 attestations |
 | `--no-metadata` | skip registry metadata (health and malice signals) |
+| `--verbose` | print the summary without shortening: every package and vulnerability, with explanations and links |
 | `--quiet` | do not print the summary |
+
+The printed summary is for a person: the verdict; what stops the build, by
+package, the most urgent first, with the reasons, the way into the project (a
+direct dependency, or the one that brings it in) and the version that fixes it;
+the warnings; what could not be checked; and where the full report is. For a
+package from another source it shows the lines for `registries` of the policy, if
+nothing else is wrong with it. In a terminal the verdict and the headings are in
+colour (not with `NO_COLOR`), and a line on standard error says what the scan is
+doing. Do not parse this text in a script: use the exit code and `report.json`.
+
+### accept
+
+    ssca accept [flags] [dir]
+
+Writes exceptions for the known vulnerabilities that stop the build, so that a
+project can use `scan` in CI while they are being fixed. It reads the reports of
+the last scan and needs no network.
+
+| Flag | Meaning |
+|---|---|
+| `--out DIR` | output directory of the last scan (default `ssca-out`); after `scan --recursive` the exceptions are for all projects |
+| `--policy FILE` | policy file, if the scan was run with one |
+| `--days N` | how long the exceptions hold, 1 to 365 days (default 90) |
+| `--reason TEXT` | reason that is written to every exception |
+
+- **What is accepted.** Violations of `critical-reachable-cve` and of the risk
+  band, if the score comes from vulnerabilities. An exception is for one version of
+  a package and for one finding or, for the score, for the vulnerabilities and
+  signals that were known (`known`). Another version, another critical
+  vulnerability or a score with something new in it stops the build again.
+- **What is not.** Everything else that stops the build is listed for you to decide:
+  malicious releases, vulnerabilities of the CISA KEV list, hashes and sources,
+  dependency confusion, signatures, CI findings and rules of your own. If a package
+  has such a violation, its other vulnerabilities are not accepted either. Reasons
+  of an incomplete analysis are listed too; an exception does not change them.
+- **Where to.** Without a policy file the command creates `.ssca/policy.yaml` with
+  `extends: builtin`. An existing file is not changed: the entries go to standard
+  output and everything else to standard error. If `exceptions` is the last key of
+  the file or not in it yet, `ssca accept >> .ssca/policy.yaml` adds them.
+- **Old reports.** A report of another version of ssca, of another policy or of a
+  lockfile that has changed since the scan is refused with exit code 3.
+
+The exit code is the one that the next scan can be expected to have: 0, 1 if
+something is left that stops the build, 2 if only an incomplete analysis is.
 
 ### graph
 
@@ -426,7 +471,9 @@ of sync and the analysis is incomplete:
   differs from package.json (overrides recorded in the lockfile are accepted)
   and for a `link` entry that points to a folder the lockfile does not
   describe. A package-lock.json entry without a version makes the analysis
-  incomplete. The project's own dependencies come from package.json; a missing
+  incomplete. In a workspace the package.json of every member is compared in the
+  same way, as `npm ci` and `pnpm install --frozen-lockfile` do it.
+  The project's own dependencies come from package.json; a missing
   or different root entry of package-lock.json is a note. A yarn.lock that is
   not a lockfile is an error.
 - **Python.** A dependency declared in pyproject.toml (also dependency groups
@@ -478,16 +525,35 @@ finding `SSCA-HASH-UNKNOWN` (medium) names the component. It blocks nothing,
 because maintainers delete broken files of a release and lockfiles keep their
 hashes; compare the entry with a freshly written lockfile.
 
+An npm entry can have several hashes as well, and npm accepts a file that matches
+one of the strongest algorithm. So each of them has to be the hash of the registry;
+one that is not is `SSCA-HASH-MISMATCH`.
+
+A version that the public registry does not have (it was removed there, or never
+published) is the finding `SSCA-VERSION-NOT-FOUND` (medium). It blocks nothing;
+packages that the policy names as internal are not meant.
+
 **Package sources.** An npm package that the lockfile downloads from anywhere
 but the public registry (another host, git, a local path) is an integrity
 finding (`SSCA-LOCKFILE-SOURCE`), as is a registry URL that names another
 package or version. For a Python lockfile the same holds for an index or a file
 address outside of PyPI; `https://download.pytorch.org/whl` is accepted.
-Mirrors are listed in the policy (`registries: [https://...]`), the
-organisation's registry in `internal.registry`. Without a lockfile the package
+Mirrors are listed in the policy (`registries: [https://...]`, an entry covers the
+addresses below it), the organisation's registry in `internal.registry`. Without a lockfile the package
 sources in `pyproject.toml` and `uv.toml` are checked
 (`SSCA-REPOSITORY-SOURCE`). The hashes of a package from another accepted source
 are not compared.
+
+**Mirrors.** A package from another address is no violation if the lockfile itself
+proves that it is the same: an npm entry with the SHA-512 value of the registry, or a
+Python entry that has only hashes of files of this version on PyPI. An installer
+accepts no other file, whatever the server sends. The finding is
+`SSCA-LOCKFILE-MIRROR` (medium) and blocks nothing. It stays a violation if a hash
+differs, if there is only SHA-1 or none, for git and folders, whose content is not
+compared with a hash, and if the registry did not answer.
+
+**Credentials in addresses.** A user, password or token in the address of a package
+or repository is not repeated in reports, SBOMs and messages: `https://***@host/...`.
 
 Maven searches the repositories that a POM declares
 (`<repositories>`, `<pluginRepositories>`, also in parents) before Maven
@@ -662,7 +728,11 @@ Checks of GitHub Actions:
 - privileged triggers (`pull_request_target`, `workflow_run`, `issue_comment`)
   that fetch pull-request code (`untrusted-checkout`: actions/checkout of a head
   reference or `refs/pull/`, `gh pr checkout`, git commands with `pull/N/head`
-  or a head reference);
+  or a head reference). It is critical, and medium if the job or the step runs only
+  for code of the same repository and actions/checkout takes exactly this code:
+  `if: github.event.pull_request.head.repo.full_name == github.repository`, or for
+  `workflow_run` the same comparison with `github.event.workflow_run.head_repository.full_name`
+  or `github.event.workflow_run.event == 'push'`;
 - under `workflow_run`, a download of an artifact of the triggering run
   (`untrusted-artifact`: `actions/download-artifact` with `run-id`,
   `dawidd6/action-download-artifact`, `gh run download`, `downloadArtifact` in
@@ -692,6 +762,10 @@ Checks of GitLab CI (`.gitlab-ci.yml`; files that it includes are not read):
 
 A local action without `action.yml` in the repository and a workflow file that
 cannot be read or parsed make the analysis incomplete.
+
+`ci-audit` ends with exit code 1 if it finds something critical or high. In `scan` the policy decides: with the built-in one a critical finding stops the
+build (`critical-ci-finding`), a high one is a warning (`serious-ci-finding`), and so
+is an unpinned action or image (`unpinned-ci-action`).
 
 ### GitHub action
 
@@ -780,9 +854,11 @@ vex:
 The built-in policy fails on the critical risk band, warns on high, fails an
 incomplete analysis and contains these rules: `known-malicious`,
 `exploited-in-runtime`, `critical-reachable-cve`, `integrity-failure`,
-`unsigned-artifact`, `dependency-confusion`, `provenance-regression` (fail) and
+`unsigned-artifact`, `dependency-confusion`, `provenance-regression`,
+`critical-ci-finding` (fail) and
 `untrusted-builder`, `provenance-unavailable`, `provenance-missing`, `cooldown`,
-`unpinned-ci-action` (warn). Their conditions are in
+`unpinned-ci-action`, `serious-ci-finding`, `lockfile-notes` (warn; a mirror, a hash
+or a version that the registry does not know). Their conditions are in
 [`internal/policy/policy.go`](../internal/policy/policy.go).
 
 **Baseline rules.** Every policy also applies three rules that a policy file
@@ -794,9 +870,32 @@ that stops it. Such violations are marked `baseline` in report.json and
 "(baseline)" in the summary.
 
 **Exceptions** accept one result: an exception must name a component, a
-finding or a rule and has a reason and an expiry date; it is listed in the
-report. An expired exception no longer applies and is listed as the warning
-`exception-expired`, which does not change the exit code.
+file, a finding or a rule and has a reason and an expiry date; it is listed in the
+report. A component without a version means all versions. `file` is for findings in
+CI files, with the path in the repository. `known` limits an exception for a
+component: it holds only while the component has no other vulnerabilities and signals
+than the named ones, which is useful for the risk score.
+
+```yaml
+exceptions:
+  - component: pkg:npm/lodash@4.17.20
+    rule: critical-reachable-cve
+    reason: 'the function is not used (SEC-2)'
+    expires: 2027-06-30
+  - component: pkg:npm/lodash@4.17.20
+    rule: band-critical
+    known: [GHSA-35jh-r3h4-6jhm, GHSA-29mw-wpgm-hmr9]
+    reason: 'the update is planned (SEC-2)'
+    expires: 2027-06-30
+  - file: .github/workflows/preview.yml
+    rule: critical-ci-finding
+    reason: 'runs only after an approval (SEC-3)'
+    expires: 2027-06-30
+```
+
+An expired exception no longer applies and is listed as the warning
+`exception-expired`, which does not change the exit code. `ssca accept` writes the
+exceptions for known vulnerabilities, see [accept](#accept).
 
 **Type checking.** Policy conditions are type-checked: a misspelt field or key
 stops the scan with exit code 3. Rules can use these fields:
@@ -871,7 +970,7 @@ online runs refresh the cache and ignore the seal.
 
 | File | Content |
 |---|---|
-| `summary.md` | the printed summary: decision, bands, lockfiles that are not covered, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; entries that differ only in the component or file are one row, which names three of them, and long tables are cut |
+| `summary.md` | the summary in Markdown, as in the job summary of GitHub Actions: decision, bands, lockfiles that are not covered, violations, warnings, accepted exceptions, fixed versions of vulnerable components, direct dependencies with the highest subtree risk, development dependencies, CRA candidates, reasons of incompleteness; entries that differ only in the component or file are one row, which names three of them, and long tables are cut |
 | `report.json` | full machine-readable report: components, findings, scores, fixed versions, decision |
 | `report.html` | standalone HTML page: the sections of the summary in the same order without the cuts (the components or files that a row does not name unfold in it), then the 40 highest scores with their parts, all findings and the notes |
 | `findings.sarif` | findings for GitHub code scanning |

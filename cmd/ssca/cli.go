@@ -185,7 +185,7 @@ func usage() {
 
 Usage:
   ssca scan [flags] [dir]        full audit with policy evaluation (M0-M6)
-  ssca accept [flags] [dir]      write policy exceptions for the known vulnerabilities of the last scan
+  ssca accept [flags] [dir]      accept the known vulnerabilities of the last scan for a time
   ssca graph [flags] [dir]       print the dependency graph (M0)
   ssca sbom [flags] [dir]        write CycloneDX and SPDX SBOMs (M1)
   ssca diff [flags] A B          compare two SBOMs (M1)

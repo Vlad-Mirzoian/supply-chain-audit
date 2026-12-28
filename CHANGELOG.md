@@ -6,6 +6,48 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+This version makes the first scan of an existing project easier: the printed summary says what to do, `ssca accept` lets known vulnerabilities
+wait, and a mirror with the same files no longer stops the build. Some checks are stricter, so a project that passed before can fail.
+
+### Added
+
+- `ssca accept` writes exceptions for the known vulnerabilities of the last scan, each for one version of a package and for 90 days. It creates
+  `.ssca/policy.yaml` or prints the entries for an existing file. Malicious releases, exploited vulnerabilities, hashes, sources, dependency
+  confusion and CI findings are never accepted, only listed.
+- `scan --verbose` prints the summary without shortening: every vulnerability with its fixed versions and a link.
+- In a terminal `scan` shows what it is doing and prints the verdict and the headings in colour (not with `NO_COLOR`).
+- Policy: `file` in an exception names the CI file it is for, `known` limits an exception for a component to the vulnerabilities and signals that
+  were known when it was written.
+
+### Changed: the verdict
+
+- `PASS` → `FAIL`: a critical finding in a CI workflow stops the build, for example a `pull_request_target` job that checks out the code of the
+  pull request. Before, only `ci-audit` failed. The rule is `critical-ci-finding`; a high finding is a warning (`serious-ci-finding`).
+- `PASS` → `FAIL`: an npm lockfile entry with several hashes, of which one is not the hash of the registry. npm accepts a file with any of them.
+- `PASS` → `INCOMPLETE`: the lockfile of a workspace that is out of sync with the `package.json` of a member (npm, pnpm).
+- The packages of workspace members in a package-lock.json of version 1 are analysed. Before, they were left out without a message.
+- `FAIL` → warning: a package from a mirror whose SHA-512 value (npm) or hashes (Python) in the lockfile are those of the registry
+  (`lockfile-notes`). Another hash, SHA-1 only, git and folders still fail.
+- New warning: a version that the public registry does not have.
+- `ci-audit`: a checkout under a privileged trigger is medium and no longer critical if its condition admits only code of the same repository.
+
+### Changed: the printed text
+
+- The printed summary is written for a person: what stops the build by package, the most urgent first, with the reasons, the way into the project
+  and the version that fixes it. For a package from another source it shows the lines for the policy. `summary.md`, the job summary of GitHub
+  Actions and all other reports keep their form. Scripts should use the exit code and `report.json`.
+
+### Fixed
+
+- yarn 1 and pnpm: packages from git, a folder or an address without `resolved` are read as the package manager reads them, also if the address
+  has an `@`. A pnpm override counts only for the `package.json` it applies to.
+
+### Security
+
+- A user, password or token in the address of a package or repository was copied into the reports, the SBOMs and error messages. Now it is written
+  as `***`. If the addresses in your project have credentials, look at the reports that you have shared, and replace the credentials.
+- An index address whose user comes from a variable (`https://${X}@pypi.org/simple`) is not trusted: the value can name another server.
+
 ## [1.6.0] - 2026-12-27
 
 This version reads projects more exactly. Rule for all formats: an entry of a lockfile is analysed or named. A project that passed before can now be
