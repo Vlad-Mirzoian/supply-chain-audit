@@ -784,7 +784,7 @@ is an unpinned action or image (`unpinned-ci-action`).
 
 ### GitHub action
 
-    - uses: Vlad-Mirzoian/supply-chain-audit@50a2d60f80aa1acc56a027421c6065c68c838a06 # v1.6.0
+    - uses: Vlad-Mirzoian/supply-chain-audit@9be38944b7292be3f5451732284aadd53746741c # v1.7.0
 
 runs `ssca scan --recursive` on the checked-out repository, writes the summary to
 the job and ends with the exit code of the scan. It runs on Linux (x64, arm64),
@@ -810,7 +810,7 @@ a file of the action and not of the release: a workflow that pins the action to 
 full commit hash runs exactly one program, whatever happens to the release. The
 commit of a release is printed by
 
-    git ls-remote https://github.com/Vlad-Mirzoian/supply-chain-audit 'v1.6.0^{}'
+    git ls-remote https://github.com/Vlad-Mirzoian/supply-chain-audit 'v1.7.0^{}'
 
 ### Templates
 
