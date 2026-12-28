@@ -230,10 +230,9 @@ SHA-256 manifest; a changed file then stops an offline run with exit code 4.
 
 `ssca` was developed for the master's thesis *A Study of Security and
 Transparency Issues in Software Supply Chains*. How to repeat the experiments of
-the thesis offline is described in [REPRODUCE.md](REPRODUCE.md). Two demo
-repositories show the CI gate with one pull request per attack:
-[supply-chain-audit-demo-npm](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm)
-and [supply-chain-audit-demo-python](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-python).
+the thesis offline is described in [REPRODUCE.md](REPRODUCE.md). The demo
+repository [supply-chain-audit-demo-npm](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm)
+shows the CI gate with one pull request per attack.
 
 ## Contributing
 

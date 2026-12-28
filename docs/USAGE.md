@@ -731,7 +731,7 @@ hash and the data snapshot is kept in the CI cache; `ssca ci-audit` finds
 nothing in them. A complete GitLab pipeline with audit, keyless signing
 (`cosign sign-blob` with the GitLab ID token) and `ssca verify-artifact` as
 release gate is the
-[`.gitlab-ci.yml` of the demo project](https://gitlab.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/-/blob/main/.gitlab-ci.yml).
+[`.gitlab-ci.yml` of the demo project](https://github.com/Vlad-Mirzoian/supply-chain-audit-demo-npm/blob/main/.gitlab-ci.yml).
 
 ## Policy
 
