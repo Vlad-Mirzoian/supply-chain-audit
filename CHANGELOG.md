@@ -51,6 +51,7 @@ wait, and a mirror with the same files no longer stops the build. Some checks ar
 - A user, password or token in the address of a package or repository was copied into the reports, the SBOMs and error messages. Now it is written
   as `***`. If the addresses in your project have credentials, look at the reports that you have shared, and replace the credentials.
 - An index address whose user comes from a variable (`https://${X}@pypi.org/simple`) is not trusted: the value can name another server.
+- Versions 1.0.0 to 1.6.0 are retracted in `go.mod`, because they do not have the security fixes. They can still be installed by their number.
 
 ## [1.6.0] - 2026-12-27
 
