@@ -100,14 +100,18 @@ func cmdScan(args []string) int {
 		Now: now, Version: Version,
 	}
 	created := nowOr(now)
+	wait := newProgress(*quiet)
+	defer wait.stop()
+	opts.Progress = wait.step
 	if err := report.ClearProjects(*out); err != nil {
 		fmt.Fprintln(stderr, "error writing evidence:", err)
 		return exitIncomplete
 	}
 	if *recursive {
-		return scanAll(opts, polInfo, *out, created, *quiet)
+		return scanAll(opts, polInfo, *out, created, *quiet, wait)
 	}
 	rep, doc, err := core.Scan(context.Background(), opts)
+	wait.stop()
 	if err != nil {
 		return scanFailed(err)
 	}
@@ -116,7 +120,7 @@ func cmdScan(args []string) int {
 		fmt.Fprintln(stderr, "error:", err)
 		return exitIncomplete
 	}
-	printSummary(rep.Markdown(), *out, rep.Decision.ExitCode, *quiet)
+	printSummary(rep, *out, rep.Decision.ExitCode, *quiet)
 	for _, w := range unlockedWarnings(rep.Project.Inputs, rep.Components, "") {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
@@ -125,12 +129,14 @@ func cmdScan(args []string) int {
 
 // scanAll is scan --recursive: the reports of every project go to a folder of
 // out/projects, the overview to out.
-func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.Time, quiet bool) int {
+func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.Time, quiet bool, wait *progress) int {
 	ov, docs, err := core.ScanAll(context.Background(), opts, func(step, folder string) {
 		if !quiet {
+			wait.clear()
 			fmt.Fprintf(stderr, "%s: %s\n", step, folder)
 		}
 	})
+	wait.stop()
 	if err != nil {
 		return scanFailed(err)
 	}
@@ -149,7 +155,7 @@ func scanAll(opts core.Options, pol report.PolicyInfo, out string, created time.
 		fmt.Fprintln(stderr, "error writing evidence:", err)
 		return exitIncomplete
 	}
-	printSummary(ov.Markdown(), out, ov.ExitCode, quiet)
+	printSummary(ov, out, ov.ExitCode, quiet)
 	for _, p := range ov.Projects {
 		for _, w := range unlockedWarnings(p.Report.Project.Inputs, p.Report.Components, "") {
 			fmt.Fprintf(stderr, "warning: %s: %s\n", p.Path, w)
@@ -190,19 +196,25 @@ func writeReports(rep *report.Report, doc *sbom.Doc, out string, created time.Ti
 	return nil
 }
 
-// printSummary prints the summary and appends it to the job summary of GitHub
-// Actions.
-func printSummary(text, out string, code int, quiet bool) {
+// result is the report of a project or the overview of a repository.
+type result interface {
+	Markdown() string
+	Terminal() []report.Line
+}
+
+// printSummary prints the summary for a person and appends the one in Markdown to
+// the job summary of GitHub Actions.
+func printSummary(r result, out string, code int, quiet bool) {
 	if p := os.Getenv("GITHUB_STEP_SUMMARY"); p != "" {
-		if err := appendFile(p, text); err != nil {
+		if err := appendFile(p, r.Markdown()); err != nil {
 			// the reports are written and the decision stands; only the job
 			// summary of GitHub Actions is missing
 			fmt.Fprintln(stderr, "warning: GITHUB_STEP_SUMMARY:", err)
 		}
 	}
 	if !quiet {
-		fmt.Fprint(console, text)
-		fmt.Fprintf(console, "\nreports written to %s (exit code %d)\n", out, code)
+		console.lines(r.Terminal())
+		fmt.Fprintf(console, "Full report: %s (exit code %d)\n", filepath.Join(out, "report.html"), code)
 	}
 }
 

@@ -48,6 +48,14 @@ type Options struct {
 	NoMetadata   bool // skip M4 registry metadata (faster, fewer signals)
 	Now          time.Time
 	Version      string
+	// Progress is called at the beginning of every long step (may be nil).
+	Progress func(step string)
+}
+
+func (o Options) progress(format string, a ...any) {
+	if o.Progress != nil {
+		o.Progress(fmt.Sprintf(format, a...))
+	}
 }
 
 // SelfCheckError signals exit code 4.
@@ -106,15 +114,20 @@ func run(ctx context.Context, o Options, p *project) (*report.Report, *sbom.Doc,
 	start := time.Now()
 	s := &scan{Options: o, project: p, r: &report.Report{Tool: "ssca", Version: o.Version, Started: start.UTC(), EvaluatedAt: o.Now.UTC(),
 		Stages: map[string]float64{}, Counters: map[string]int{}}}
+	s.progress("reading the dependencies")
 	if err := s.buildGraph(ctx); err != nil {
 		return nil, nil, fmt.Errorf("graph construction: %w", err)
 	}
 	s.describeInput()
+	s.progress("%d packages: vulnerabilities and release data", len(s.comps))
 	vulnFs, ciFs := s.collect(ctx)
+	s.progress("%d packages: hashes and signatures", len(s.comps))
 	intFs := s.checkIntegrity(ctx)
+	s.progress("%d packages: signs of malicious releases", len(s.comps))
 	sigFs := s.checkSignals(ctx)
 	s.findings = append(append(append(append([]*model.Finding{}, vulnFs...), intFs...), ciFs...), sigFs...)
 	if o.Reachability {
+		s.progress("which vulnerable packages the code uses")
 		s.analyseReachability(ctx)
 	}
 	if err := s.applyVEX(); err != nil {
@@ -483,6 +496,7 @@ func (s *scan) decide() {
 		}
 		return a.PURL < b.PURL
 	})
+	s.r.BroughtInBy = s.broughtInBy()
 	// after the VEX statements and in the order of the scores
 	s.r.FixedVersions = s.fixedVersions(scores)
 	s.r.TopDirect = risk.TopDirect(s.g, scores)
@@ -494,22 +508,31 @@ func (s *scan) decide() {
 	s.countFindings()
 }
 
+// broughtInBy returns a function that names the direct dependencies through which
+// a component comes into the project. A shipped component is traced to the direct
+// dependencies of the shipped application only.
+func (s *scan) broughtInBy() func(purl string) []string {
+	prod := s.g.ProductionView()
+	return func(purl string) []string {
+		switch c := s.g.Nodes[purl]; {
+		case c == nil:
+			return nil
+		case c.Scope.Production():
+			return prod.BroughtInBy(purl)
+		}
+		return s.g.BroughtInBy(purl)
+	}
+}
+
 // fixedVersions names the fixed version of every component with reported
-// advisories, the highest score first. A shipped component is traced to the
-// direct dependencies of the shipped application only.
+// advisories, the highest score first.
 func (s *scan) fixedVersions(scores map[string]*model.Score) []model.FixedVersion {
 	fixed := s.matcher.FixedVersions(s.comps, s.findings)
 	sort.SliceStable(fixed, func(i, j int) bool { return scores[fixed[i].PURL].CRS > scores[fixed[j].PURL].CRS })
-	prod := s.g.ProductionView()
 	for i, f := range fixed {
-		if f.Direct {
-			continue
+		if !f.Direct {
+			fixed[i].BroughtInBy = s.r.BroughtInBy(f.PURL)
 		}
-		g := s.g
-		if g.Nodes[f.PURL].Scope.Production() {
-			g = prod
-		}
-		fixed[i].BroughtInBy = g.BroughtInBy(f.PURL)
 	}
 	return fixed
 }

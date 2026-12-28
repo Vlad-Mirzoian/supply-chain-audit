@@ -3,7 +3,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/report"
 )
 
 // A result that cannot be written is not "passed": exit code 0 becomes 2, a
@@ -72,5 +75,74 @@ func TestOutputNotWritten(t *testing.T) {
 	// the error of one command does not count for the next
 	if code, _ := stdout(t, "version"); code != exitOK {
 		t.Errorf("after an error: exit code %d", code)
+	}
+}
+
+// Only the verdict and the headings are in colour, and only the codes of ssca.
+func TestPaint(t *testing.T) {
+	for _, tc := range []struct {
+		text   string
+		kind   report.LineKind
+		colour bool
+		want   string
+	}{
+		{"FAIL shop 1.0.0", report.VerdictLine, true, "\x1b[1;31mFAIL\x1b[0m shop 1.0.0"},
+		{"PASS shop 1.0.0", report.VerdictLine, true, "\x1b[1;32mPASS\x1b[0m shop 1.0.0"},
+		{"Warnings (1)", report.HeadingLine, true, "\x1b[1mWarnings (1)\x1b[0m"},
+		{"  qs 6.0.0", report.PlainLine, true, "  qs 6.0.0"},
+		{"FAIL shop 1.0.0", report.VerdictLine, false, "FAIL shop 1.0.0"},
+		{"Warnings (1)", report.HeadingLine, false, "Warnings (1)"},
+	} {
+		if got := paint(tc.text, tc.kind, tc.colour); got != tc.want {
+			t.Errorf("%q: %q, want %q", tc.text, got, tc.want)
+		}
+	}
+	if s := paint(clean("  a\x1b[31mb"), report.PlainLine, true); strings.Contains(s, "\x1b") {
+		t.Errorf("a name brought its own colour: %q", s)
+	}
+	if s := clean("  ::error::x"); strings.Contains(s, "::error") {
+		t.Errorf("a name brought a command of GitHub Actions: %q", s)
+	}
+}
+
+// A file is no terminal: no colours, and nothing about the progress.
+func TestFileIsNoTerminal(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	t.Setenv("TERM", "xterm")
+	t.Setenv("WT_SESSION", "1")
+	if isTerminal(f) || coloured(f) {
+		t.Error("a file counts as a terminal")
+	}
+}
+
+// The display of the progress can be stopped more than once, and nothing is shown
+// after that or with --quiet.
+func TestProgress(t *testing.T) {
+	old := os.Stderr
+	defer func() { os.Stderr = old }()
+	name := filepath.Join(t.TempDir(), "err")
+	f, err := os.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	os.Stderr = f
+	p := &progress{on: true, redraw: true}
+	p.step("one")
+	p.clear()
+	p.step("two")
+	p.stop()
+	p.stop()
+	p.step("three")
+	q := newProgress(true)
+	q.step("four")
+	q.stop()
+	b, _ := os.ReadFile(name)
+	if s := string(b); !strings.Contains(s, "ssca: one") || !strings.Contains(s, "ssca: two") || strings.Contains(s, "three") || strings.Contains(s, "four") || !strings.HasSuffix(s, clearLine) {
+		t.Errorf("%q", s)
 	}
 }

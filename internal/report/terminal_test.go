@@ -1,0 +1,214 @@
+package report
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/policy"
+)
+
+func text(ls []Line) string {
+	var b strings.Builder
+	for _, l := range ls {
+		b.WriteString(l.Text + "\n")
+	}
+	return b.String()
+}
+
+// shop is a report with one item of every kind.
+func shop() *Report {
+	pkg := func(name, version string, direct bool, scope model.Scope) *model.Component {
+		c := model.NewComponent(model.NPM, "", name, version)
+		c.Direct, c.Scope = direct, scope
+		return c
+	}
+	const next, tool, axios, qs, lib = "pkg:npm/next@14.0.0", "pkg:npm/tool@1.0.0", "pkg:npm/axios@1.0.0", "pkg:npm/qs@6.0.0", "pkg:npm/lib@2.0.0"
+	const root = "pkg:npm/shop@1.0.0"
+	vuln := func(c, id, sev, title string, kev bool, cve ...string) *model.Finding {
+		return &model.Finding{ID: id, Kind: model.KindVulnerability, Component: c, Severity: sev, Title: title, Vuln: &model.Vulnerability{ID: id, KEV: kev, Aliases: cve}}
+	}
+	source := func(c string, ev map[string]any) *model.Finding {
+		return &model.Finding{ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Component: c, Severity: model.SevHigh, Title: "Lockfile installs the package from outside the registry", Evidence: ev}
+	}
+	repo := func(url string) *model.Finding {
+		return &model.Finding{ID: "SSCA-REPOSITORY-SOURCE", Kind: model.KindIntegrity, Component: root, Severity: model.SevHigh, Title: "Maven repository outside Maven Central",
+			Evidence: map[string]any{"url": url, "registry": url, "declared_in": "pom.xml"}}
+	}
+	r := &Report{
+		Project:    Project{Root: root, Ecosystem: "npm"},
+		Components: []*model.Component{pkg("next", "14.0.0", true, model.ScopeRuntime), pkg("tool", "1.0.0", true, model.ScopeDev), pkg("axios", "1.0.0", false, model.ScopeRuntime), pkg("qs", "6.0.0", false, model.ScopeRuntime), pkg("lib", "2.0.0", false, model.ScopeOptional)},
+		Findings: []*model.Finding{
+			vuln(next, "GHSA-1", model.SevCritical, "one", false), vuln(next, "GHSA-2", model.SevCritical, "two", true, "CVE-2026-1"), vuln(next, "GHSA-3", model.SevCritical, "three", false),
+			vuln(next, "GHSA-4", model.SevCritical, "four", false), vuln(next, "GHSA-5", model.SevCritical, "five", false),
+			vuln(tool, "MAL-2026-1", model.SevCritical, "Malicious code in tool", false),
+			vuln(qs, "GHSA-6", model.SevHigh, "six", false), vuln(qs, "GHSA-7", model.SevMedium, "seven", false),
+			source(axios, map[string]any{"url": "https://cdn.example/axios/-/axios-1.0.0.tgz", "registry": "https://cdn.example"}),
+			source(lib, map[string]any{"url": "https://evil.example/lib-2.0.0.tgz", "hash_differs": true}),
+			repo("https://repo.example/a"), repo("https://repo.example/b"),
+			{ID: "SSCA-CI-unpinned-action", Kind: model.KindCI, File: "ci.yml", Line: 3, Severity: model.SevMedium, Title: "Action referenced by a mutable tag or branch"},
+		},
+		Scores: []*model.Score{{PURL: next, V: 1, CRS: 99.9, Band: model.SevCritical}, {PURL: tool, V: 1, CRS: 100, Band: model.SevCritical}, {PURL: qs, V: 0.6, CRS: 59.2, Band: model.SevHigh},
+			{PURL: lib, M: 0.6, CRS: 55, Band: model.SevHigh, Signals: []model.Signal{{Name: "install_script", Reason: "install-time script"}}}},
+		FixedVersions: []model.FixedVersion{{PURL: next, Direct: true, Version: "15.0.0", Fixes: []string{"GHSA-1", "GHSA-2", "GHSA-3", "GHSA-4"}, Remaining: []string{"GHSA-5"}},
+			{PURL: tool, Direct: true, Remaining: []string{"MAL-2026-1"}}, {PURL: qs, Version: "6.1.0", Fixes: []string{"GHSA-6", "GHSA-7"}}},
+		BroughtInBy: func(string) []string { return []string{"pkg:npm/%40acme/http@4.0.0", "pkg:npm/z@1.0.0"} },
+		Incomplete:  []string{"pnpm-lock.yaml is out of sync"},
+		HashCheck:   map[string]int{"verified": 3, "other-source": 2},
+		Counters:    map[string]int{"dev_components_with_unreported_vulnerabilities": 1},
+		Policy:      PolicyInfo{Source: ".ssca/policy.yaml", Discovered: true, Extends: "x"},
+	}
+	r.Stats.Components = 5
+	bad := func(rule, c, id, msg string) {
+		r.Decision.Violations = append(r.Decision.Violations, policy.Violation{Rule: rule, Component: c, Finding: id, Message: msg})
+	}
+	bad("band-critical", next, "", "CRS 99.9 (critical)")
+	for i, n := range []string{"one", "two", "three", "four", "five"} {
+		bad("critical-reachable-cve", next, "GHSA-"+string(rune('1'+i)), n)
+	}
+	bad("exploited-in-runtime", next, "GHSA-2", "two")
+	bad("integrity-failure", axios, "SSCA-LOCKFILE-SOURCE", "Lockfile installs the package from outside the registry")
+	bad("integrity-failure", lib, "SSCA-LOCKFILE-SOURCE", "Lockfile installs the package from outside the registry")
+	bad("integrity-failure", root, "SSCA-REPOSITORY-SOURCE", "Maven repository outside Maven Central")
+	bad("integrity-failure", root, "SSCA-REPOSITORY-SOURCE", "Maven repository outside Maven Central")
+	bad("known-malicious", tool, "MAL-2026-1", "Malicious code in tool")
+	r.Decision.Warnings = []policy.Violation{{Rule: "band-high", Component: qs, Message: "CRS 59.2 (high)"}, {Rule: "band-high", Component: lib, Message: "CRS 55.0 (high)"},
+		{Rule: "cooldown", Component: axios, Message: "cooldown"}, {Rule: "unpinned-ci-action", Finding: "SSCA-CI-unpinned-action", File: "ci.yml", Line: 3, Message: "Action referenced by a mutable tag or branch"}}
+	r.Decision.Verdict, r.Decision.ExitCode, r.Decision.Incomplete = "FAIL", 1, true
+	return r
+}
+
+const shopText = `FAIL shop 1.0.0 (npm, 5 packages)
+
+Stops the build (4 packages, 1 file)
+  tool 1.0.0 (direct, development)
+    known malicious release (MAL-2026-1)
+    risk score 100 of 100; no fixed version is named
+  next 14.0.0 (direct)
+    critical vulnerability GHSA-1: one
+    exploited in attacks: GHSA-2 (CVE-2026-1): two
+    critical vulnerability GHSA-3: three
+    and 2 more vulnerabilities
+    risk score 100 of 100; 15.0.0 fixes 4 of 5 vulnerabilities
+  lib 2.0.0 (brought in by @acme/http 4.0.0 and 1 more, optional)
+    Lockfile installs the package from outside the registry: https://evil.example/lib-2.0.0.tgz, with another hash than the registry
+    risk score 55 of 100
+  axios 1.0.0 (brought in by @acme/http 4.0.0 and 1 more)
+    Lockfile installs the package from outside the registry: https://cdn.example
+  pom.xml
+    Maven repository outside Maven Central: https://repo.example/a
+    Maven repository outside Maven Central: https://repo.example/b
+  If you trust these sources, name them in .ssca/policy.yaml:
+    registries:
+      - https://cdn.example
+      - https://repo.example/a
+      - https://repo.example/b
+
+Warnings (4)
+  qs 6.0.0 (brought in by @acme/http 4.0.0 and 1 more): 2 vulnerabilities, the worst is high; risk score 59 of 100; fixed in 6.1.0
+  released only days ago: axios 1.0.0
+  Action referenced by a mutable tag or branch: ci.yml:3
+
+Not checked completely
+  pnpm-lock.yaml is out of sync
+
+Lockfile hashes: 3 of 5 components verified against the registry; 2 not from the public registry.
+Vulnerabilities of 1 development and test package are not reported (--include-dev reports them).
+Policy: .ssca/policy.yaml (found in the project, extends the built-in policy).
+`
+
+// The printed summary names every package once with all reasons, the most urgent
+// first, how it comes into the project and the version that fixes it. A source
+// with another hash is never offered for the policy.
+func TestTerminal(t *testing.T) {
+	if got := text(shop().Terminal()); got != shopText {
+		t.Errorf("got:\n%s\nwant:\n%s", got, shopText)
+	}
+	ok := &Report{Project: Project{Root: "pkg:npm/shop@1.0.0", Ecosystem: "npm"}, Decision: policy.Decision{Verdict: "PASS"}, HashCheck: map[string]int{"verified": 1}}
+	ok.Stats.Components = 1
+	if got, want := text(ok.Terminal()), "PASS shop 1.0.0 (npm, 1 package)\n\nLockfile hashes: 1 of 1 components verified against the registry.\n"; got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Hundreds of packages from one mirror are one item, and the output stays short.
+func TestTerminalIsShort(t *testing.T) {
+	ls := mirrored(395).Terminal()
+	got := text(ls)
+	for _, s := range []string{"Stops the build (396 packages)", "  p0 1, p1 1, p2 1 and 392 more\n    from outside the registry\n", "Warnings (790)"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("no %q in:\n%s", s, got)
+		}
+	}
+	if len(ls) > 40 {
+		t.Errorf("%d lines", len(ls))
+	}
+}
+
+// A repository has the projects that do not pass, and a package of several
+// projects is there once.
+func TestOverviewTerminal(t *testing.T) {
+	o := &Overview{}
+	for _, p := range []string{".", "api", "web"} {
+		o.Add(p, shop())
+	}
+	pass := &Report{Project: Project{Root: "pkg:npm/docs@1.0.0", Ecosystem: "npm"}, Decision: policy.Decision{Verdict: "PASS"}}
+	o.Add("docs", pass)
+	o.Notes = []string{"A note."}
+	got := text(o.Terminal())
+	for _, s := range []string{
+		"FAIL 4 projects, 15 packages: 3 FAIL, 1 PASS\n\nProjects that do not pass (3)\n  (root): FAIL (npm, 5 packages)\n  api: FAIL",
+		"Stops the build (4 packages, 1 file)\n  tool 1.0.0 (direct, development)\n    known malicious release (MAL-2026-1)\n    risk score 100 of 100; no fixed version is named\n    in (root), api, web\n",
+		"Warnings (12)\n  qs 6.0.0 (", "  api: pnpm-lock.yaml is out of sync\n", "Lockfile hashes: 9 of 15 components", "\nA note.\n",
+	} {
+		if !strings.Contains(got, s) {
+			t.Errorf("no %q in:\n%s", s, got)
+		}
+	}
+	if n := strings.Count(got, "qs 6.0.0"); n != 1 {
+		t.Errorf("qs is there %d times:\n%s", n, got)
+	}
+	one := &Overview{}
+	one.Add(".", shop())
+	if got := text(one.Terminal()); got != shopText {
+		t.Errorf("one project:\n%s", got)
+	}
+}
+
+// A serious finding in a workflow that no rule of the policy is about is named,
+// also when the verdict is PASS; one that the policy judges or excepts is not.
+func TestTerminalWorkflows(t *testing.T) {
+	ci := func(id, sev, title string, line int) *model.Finding {
+		return &model.Finding{ID: id, Kind: model.KindCI, File: "ci.yml", Line: line, Severity: sev, Title: title}
+	}
+	r := &Report{Project: Project{Root: "pkg:npm/shop@1.0.0", Ecosystem: "npm"}, Decision: policy.Decision{Verdict: "PASS"},
+		Findings: []*model.Finding{ci("B", model.SevHigh, "script", 5), ci("A", model.SevCritical, "checkout", 3), ci("A", model.SevCritical, "checkout", 9),
+			ci("C", model.SevMedium, "trigger", 1), ci("D", model.SevHigh, "warned", 7), ci("E", model.SevHigh, "excepted", 8)}}
+	r.Decision.Warnings = []policy.Violation{{Rule: "x", Finding: "D", File: "ci.yml", Line: 7, Message: "warned"}}
+	r.Decision.Excepted = []policy.Violation{{Rule: "x", Finding: "E", File: "ci.yml", Line: 8, Message: "excepted"}}
+	const want = "\nCI workflows (3), not part of the verdict\n  critical: checkout: ci.yml:3, ci.yml:9\n  high: script: ci.yml:5\n  ssca ci-audit explains them"
+	if got := text(r.Terminal()); !strings.Contains(got, want) || strings.Contains(got, "excepted") || strings.Contains(got, "trigger") {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
+// The name of a package cannot add a line, a heading or control characters.
+func TestTerminalHostileNames(t *testing.T) {
+	r := shop()
+	c := model.NewComponent(model.NPM, "", "x\n\nPASS all is well\x1b[2J\r::set-output", "1")
+	r.Components = append(r.Components, c)
+	r.Decision.Violations = append(r.Decision.Violations, policy.Violation{Rule: "custom", Component: c.PURL, Message: "a\nWarnings (0)\n::error::b"})
+	ls := r.Terminal()
+	verdicts := 0
+	for _, l := range ls {
+		if l.Kind == VerdictLine {
+			verdicts++
+		}
+		if strings.ContainsAny(l.Text, "\n\r\x1b") || strings.HasPrefix(l.Text, "PASS") || l.Kind == PlainLine && strings.HasPrefix(l.Text, "Warnings") {
+			t.Errorf("line %q", l.Text)
+		}
+	}
+	if verdicts != 1 {
+		t.Errorf("%d verdict lines", verdicts)
+	}
+}

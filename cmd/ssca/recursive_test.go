@@ -38,7 +38,7 @@ func TestScanRecursiveOutput(t *testing.T) {
 	t.Setenv("GITHUB_STEP_SUMMARY", summary)
 	// offline without a cache: api has a package without any data
 	code, text := stdout(t, "scan", "--recursive", "--offline", "--cache", t.TempDir(), "--out", out, dir)
-	if code != exitIncomplete || !strings.Contains(text, "INCOMPLETE") || !strings.Contains(text, "| `api` | npm | 1 |") {
+	if code != exitIncomplete || !strings.Contains(text, "INCOMPLETE") || !strings.Contains(text, "  api: INCOMPLETE (npm, 1 package)\n") {
 		t.Fatalf("exit %d:\n%s", code, text)
 	}
 	if !strings.Contains(text, "The policy file in api was not applied") {

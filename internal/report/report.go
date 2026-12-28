@@ -51,11 +51,15 @@ type Report struct {
 	// FixedVersions names for the components with reported advisories the
 	// version that fixes them, the highest score first.
 	FixedVersions []model.FixedVersion `json:"fixed_versions,omitempty"`
-	Incomplete    []string             `json:"incomplete,omitempty"`
-	Notes         []string             `json:"notes,omitempty"`
-	Decision      policy.Decision      `json:"decision"`
-	CRA           []CRACandidate       `json:"cra_article14_candidates"`
-	Counters      map[string]int       `json:"counters"`
+	// BroughtInBy returns the direct dependencies through which a transitive
+	// component comes into the project.
+	BroughtInBy func(purl string) []string `json:"-"`
+
+	Incomplete []string        `json:"incomplete,omitempty"`
+	Notes      []string        `json:"notes,omitempty"`
+	Decision   policy.Decision `json:"decision"`
+	CRA        []CRACandidate  `json:"cra_article14_candidates"`
+	Counters   map[string]int  `json:"counters"`
 	// HashCheck counts the components by outcome of the lockfile hash check
 	// (integrity.Hash* values), so that unchecked components are visible.
 	HashCheck  map[string]int     `json:"hash_check"`
@@ -624,18 +628,20 @@ var hashLabels = []struct{ status, label string }{
 
 // HashSummary says for how many components the lockfile hash was compared
 // with the registry, and why the others were not.
-func (r *Report) HashSummary() string {
-	if len(r.HashCheck) == 0 {
+func (r *Report) HashSummary() string { return hashSummary(r.HashCheck) }
+
+func hashSummary(count map[string]int) string {
+	if len(count) == 0 {
 		return ""
 	}
 	total := 0
-	for _, n := range r.HashCheck {
+	for _, n := range count {
 		total += n
 	}
-	s := fmt.Sprintf("Lockfile hashes: %d of %d components verified against the registry", r.HashCheck[integrity.HashVerified], total)
+	s := fmt.Sprintf("Lockfile hashes: %d of %d components verified against the registry", count[integrity.HashVerified], total)
 	var rest []string
 	for _, l := range hashLabels {
-		if n := r.HashCheck[l.status]; n > 0 {
+		if n := count[l.status]; n > 0 {
 			rest = append(rest, fmt.Sprintf("%d %s", n, l.label))
 		}
 	}
