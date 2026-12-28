@@ -1,6 +1,7 @@
 package ciaudit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,7 +56,7 @@ func TestOnlyOwnCode(t *testing.T) {
 // A checkout under a privileged trigger is critical unless a condition admits only the
 // code that it takes.
 func TestCheckoutSeverity(t *testing.T) {
-	const co = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with: {ref: '${{ github.event.pull_request.head.sha }}'}\n"
+	const co = "      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n        with: {ref: '${{ github.event.pull_request.head.sha }}'}\n"
 	const fetch = "      - run: git fetch origin \"+refs/pull/${PR}/head:refs/remotes/pull/${PR}\"\n"
 	job := func(cond, steps string) string {
 		s := "on: pull_request_target\npermissions: {}\njobs:\n  a:\n"
@@ -68,7 +69,7 @@ func TestCheckoutSeverity(t *testing.T) {
 	for name, tc := range map[string]struct{ workflow, want string }{
 		"checkout":                      {job("", co), model.SevCritical},
 		"checkout, own branches":        {job(isOwnPR, co), model.SevMedium},
-		"checkout, step with condition": {job("", "      - name: x\n        if: "+isOwnPR+"\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with: {ref: '${{ github.head_ref }}'}\n"), model.SevMedium},
+		"checkout, step with condition": {job("", "      - name: x\n        if: "+isOwnPR+"\n        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n        with: {ref: '${{ github.head_ref }}'}\n"), model.SevMedium},
 		"another job has the condition": {job(isOwnPR, "      - run: echo\n") + "  b:\n    steps:\n" + co, model.SevCritical},
 		"gh pr checkout":                {job("", "      - run: gh pr checkout 1\n"), model.SevCritical},
 		"fetch":                         {job("", fetch), model.SevCritical},
@@ -95,7 +96,7 @@ func TestCheckoutSeverity(t *testing.T) {
 		}
 	}
 	// a local action gets the code of a fork if one of the jobs that use it does
-	const get = "runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      with: {ref: '${{ github.head_ref }}'}\n"
+	const get = "runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n      with: {ref: '${{ github.head_ref }}'}\n"
 	for name, tc := range map[string]struct{ other, want string }{"both with the condition": {isOwnPR, model.SevMedium}, "one without": {"", model.SevCritical}} {
 		dir := writeTree(t, map[string]string{".github/workflows/a.yml": job(isOwnPR, "      - uses: ./get\n"), ".github/workflows/b.yml": job(tc.other, "      - uses: ./get\n"), "get/action.yml": get})
 		fs, _, _ := Audit(dir)
@@ -108,5 +109,65 @@ func TestCheckoutSeverity(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("local action, %s: severity %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// actions/checkout takes no code of a fork since v7.0.0 and since the last release of
+// each version before it, but not for issue_comment and not if the workflow permits it.
+func TestCheckoutRefusesForks(t *testing.T) {
+	const old, v440, v701 = "11bd71901bbe5b1630ceea73d27597364c9af683", "11d5960a326750d5838078e36cf38b85af677262", "3d3c42e5aac5ba805825da76410c181273ba90b1"
+	unknown := strings.Repeat("ab", 20)
+	for _, tc := range []struct{ on, uses, with, want string }{
+		{"pull_request_target", "actions/checkout@v7", "", model.SevMedium},
+		{"pull_request_target", "actions/checkout@v7.0.1", "", model.SevMedium},
+		{"pull_request_target", "actions/checkout@v10.2", "", model.SevMedium},
+		{"pull_request_target", "actions/checkout@v4", "", model.SevMedium},
+		{"pull_request_target", "actions/checkout@v4.4.0", "", model.SevMedium},
+		{"pull_request_target", "actions/checkout@4.3.1", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@v6.0.3", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@v1", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@main", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@v7-beta", "", model.SevCritical},
+		{"pull_request_target", "Actions/Checkout@v7", "", model.SevMedium},
+		{"pull_request_target", "Actions/Checkout@v3.6.0", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout/sub@v7", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@" + v701, "", model.SevMedium},
+		{"pull_request_target", "actions/checkout@" + v440 + " # v4.4.0", "", model.SevMedium},
+		{"pull_request_target", "actions/checkout@" + old + " # v4.2.2", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@" + unknown, "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@" + unknown + " # v7.9.0", "", model.SevHigh},
+		{"pull_request_target", "actions/checkout@" + unknown + " # v6.0.0", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@main # v7", "", model.SevCritical},
+		{"pull_request_target", "actions/checkout@v7", ", allow-unsafe-pr-checkout: true", model.SevCritical},
+		{"pull_request_target", "actions/checkout@v7", ", allow-unsafe-pr-checkout: 'TRUE'", model.SevCritical},
+		{"pull_request_target", "actions/checkout@v7", ", allow-unsafe-pr-checkout: '${{ inputs.x }}'", model.SevCritical},
+		{"pull_request_target", "actions/checkout@v7", ", allow-unsafe-pr-checkout: false", model.SevMedium},
+		{"workflow_run", "actions/checkout@v7", "", model.SevMedium},
+		{"issue_comment", "actions/checkout@v7", "", model.SevCritical},
+		{"[pull_request_target, issue_comment]", "actions/checkout@v7", "", model.SevCritical},
+	} {
+		dir := writeTree(t, map[string]string{".github/workflows/a.yml": "on: " + tc.on + "\npermissions: {}\njobs:\n  a:\n    steps:\n      - uses: " + tc.uses +
+			"\n        with: {ref: 'refs/pull/${{ github.event.number }}/merge'" + tc.with + "}\n"})
+		fs, _, _ := Audit(dir)
+		got := ""
+		for _, f := range fs {
+			if f.Rule == "untrusted-checkout" {
+				got += f.Severity
+			}
+		}
+		if got != tc.want {
+			t.Errorf("%s, %s%s: severity %q, want %q", tc.on, tc.uses, tc.with, got, tc.want)
+		}
+	}
+	// a local action takes the code of a fork if one of its workflows permits it
+	const get = "runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v7\n      with: {ref: 'refs/pull/${{ inputs.n }}/head'}\n"
+	flow := func(on string) string {
+		return "on: " + on + "\npermissions: {}\njobs:\n  a:\n    steps:\n      - uses: ./get\n"
+	}
+	dir := writeTree(t, map[string]string{".github/workflows/a.yml": flow("pull_request_target"), ".github/workflows/b.yml": flow("issue_comment"), "get/action.yml": get})
+	fs, _, _ := Audit(dir)
+	if !slices.ContainsFunc(fs, func(f *model.Finding) bool { return f.Rule == "untrusted-checkout" && f.Severity == model.SevCritical }) {
+		t.Error("the comment that starts the local action is not seen")
 	}
 }

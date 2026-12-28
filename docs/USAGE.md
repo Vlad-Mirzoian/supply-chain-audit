@@ -728,11 +728,8 @@ Checks of GitHub Actions:
 - privileged triggers (`pull_request_target`, `workflow_run`, `issue_comment`)
   that fetch pull-request code (`untrusted-checkout`: actions/checkout of a head
   reference or `refs/pull/`, `gh pr checkout`, git commands with `pull/N/head`
-  or a head reference). It is critical, and medium if the job or the step runs only
-  for code of the same repository and actions/checkout takes exactly this code:
-  `if: github.event.pull_request.head.repo.full_name == github.repository`, or for
-  `workflow_run` the same comparison with `github.event.workflow_run.head_repository.full_name`
-  or `github.event.workflow_run.event == 'push'`;
+  or a head reference). It is critical, with two exceptions, see
+  [below](#checkouts-that-are-not-critical);
 - under `workflow_run`, a download of an artifact of the triggering run
   (`untrusted-artifact`: `actions/download-artifact` with `run-id`,
   `dawidd6/action-download-artifact`, `gh run download`, `downloadArtifact` in
@@ -742,6 +739,22 @@ Checks of GitHub Actions:
 - untrusted input interpolated into shell commands or into the JavaScript of
   `actions/github-script` (recognised anywhere inside an expression);
 - remote scripts piped into a shell.
+
+#### Checkouts that are not critical
+
+- **actions/checkout refuses it** (medium). Under `pull_request_target` and
+  `workflow_run`, actions/checkout takes no code of a fork since v7.0.0, and since
+  v6.1.0, v5.1.0, v4.4.0, v3.7.0 and v2.8.0 of the versions before: the step fails.
+  ssca knows these releases by their tags and commits. For the commit of a newer
+  release it has only the comment behind it (`# v7.1.0`), so the finding is high. It
+  stays critical with `allow-unsafe-pr-checkout`, with an older release, and if
+  `issue_comment` can start the job, where actions/checkout checks nothing.
+  A command such as `git fetch` or `gh pr checkout` is always critical.
+- **A condition admits only code of the same repository** (medium), and
+  actions/checkout takes exactly this code:
+  `if: github.event.pull_request.head.repo.full_name == github.repository`, or for
+  `workflow_run` the same comparison with `github.event.workflow_run.head_repository.full_name`
+  or `github.event.workflow_run.event == 'push'`.
 
 Checks of GitLab CI (`.gitlab-ci.yml`; files that it includes are not read):
 

@@ -304,7 +304,7 @@ func auditGitHub(dir, file string) ([]*model.Finding, []localRef, error) {
 	// requests from forks
 	tr := triggers(on)
 	fl := flags{privileged: tr["pull_request_target"] || tr["workflow_run"] || tr["issue_comment"], workflowRun: tr["workflow_run"]}
-	fl.fork = fork{fl.privileged, fl.privileged}
+	fl.fork = fork{pr: fl.privileged, run: fl.privileged, comment: tr["issue_comment"]}
 	c.checkPermissions(root)
 	var refs []localRef
 	for _, j := range jobs(root) {
@@ -440,9 +440,9 @@ func (c *ctx) auditUses(u, with *yaml.Node, fl flags) step {
 	var s step
 	c.checkUses(u.Value, u.Line)
 	_, s.executes = local(u.Value)
-	if fl.privileged && strings.HasPrefix(u.Value, "actions/checkout") {
+	if fl.privileged && strings.HasPrefix(strings.ToLower(u.Value), "actions/checkout") {
 		if line, what, own := fl.fork.checkout(with); line > 0 {
-			c.untrustedCheckout(line, what, own)
+			c.untrustedCheckout(line, what, own, fl.fork.refusal(u, with))
 		}
 	}
 	// actions/github-script evaluates its script input as JavaScript
@@ -490,12 +490,20 @@ func downloadsForeignArtifact(uses string, with *yaml.Node) bool {
 
 // untrustedCheckout reports a command or an action that gets the code of a pull
 // request or of the triggering run. It is critical unless a condition admits only code
-// of this repository (own).
-func (c *ctx) untrustedCheckout(line int, what string, own bool) {
+// of this repository (own) or actions/checkout refuses that of a fork (refusal: the
+// severity that is left, see fork.refusal).
+func (c *ctx) untrustedCheckout(line int, what string, own bool, refusal string) {
 	sev, title := model.SevCritical, "Privileged trigger checks out untrusted pull-request code"
-	if own {
+	switch {
+	case own:
 		sev, title = model.SevMedium, "Privileged trigger checks out the code of a pull request or run of this repository"
 		what += " (the condition admits only code of this repository)"
+	case refusal != "":
+		sev, title = refusal, "Privileged trigger asks for untrusted pull-request code, which actions/checkout refuses"
+		what += " (this release of actions/checkout fails for a fork; do not set allow-unsafe-pr-checkout)"
+		if refusal == model.SevHigh {
+			what += "; the release is known only from the comment behind the commit"
+		}
 	}
 	c.add("untrusted-checkout", sev, line, title,
 		"pull_request_target, workflow_run and issue_comment run with secrets; checking out the code of the pull request or of the triggering run lets an attacker run code with them (T-05, T-07): "+what)
@@ -667,7 +675,7 @@ func (c *ctx) checkRun(run string, first int, fl flags) {
 		ln := first + i
 		t := strings.TrimSpace(l)
 		if fl.privileged && (ghPRCheckout.MatchString(t) || gitFetchCmd.MatchString(t) && (pullRef.MatchString(t) || headCheckout.MatchString(t))) {
-			c.untrustedCheckout(ln, t, false)
+			c.untrustedCheckout(ln, t, false, "")
 		}
 		if installCmd.MatchString(t) && !strings.Contains(t, "--ignore-scripts") {
 			c.add("install-scripts", model.SevMedium, ln, "Package installation runs install-time scripts",

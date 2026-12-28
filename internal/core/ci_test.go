@@ -16,7 +16,7 @@ import (
 // A critical finding in a workflow stops the build, a serious one is a warning, and
 // an exception for one workflow does not cover another.
 func TestWorkflowsCount(t *testing.T) {
-	const bad = "on: pull_request_target\npermissions: {}\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with: {ref: '${{ github.event.pull_request.head.sha }}'}\n"
+	const bad = "on: pull_request_target\npermissions: {}\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n        with: {ref: '${{ github.event.pull_request.head.sha }}'}\n"
 	const serious = "on: pull_request\npermissions: write-all\njobs: {}\n"
 	const except = "extends: builtin\nexceptions:\n  - {rule: critical-ci-finding, file: .github/workflows/a.yml, reason: reviewed, expires: '2099-01-01'}\n"
 	for name, tc := range map[string]struct {

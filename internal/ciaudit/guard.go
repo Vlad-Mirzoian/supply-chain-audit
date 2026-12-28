@@ -2,9 +2,12 @@ package ciaudit
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 )
 
 // ownPR and ownRun match a comparison that is true only for code of this repository,
@@ -31,13 +34,16 @@ var (
 )
 
 // fork says which code of a fork can get into a job with a privileged trigger.
-type fork struct{ pr, run bool }
+type fork struct {
+	pr, run bool
+	comment bool // the job can be started by issue_comment, which actions/checkout does not check
+}
 
-func (f fork) or(g fork) fork { return fork{f.pr || g.pr, f.run || g.run} }
+func (f fork) or(g fork) fork { return fork{f.pr || g.pr, f.run || g.run, f.comment || g.comment} }
 
 // behind returns what is left behind the condition of a job or a step ("if:").
 func (f fork) behind(cond *yaml.Node) fork {
-	return fork{f.pr && !requires(cond, ownPR), f.run && !requires(cond, ownRun)}
+	return fork{f.pr && !requires(cond, ownPR), f.run && !requires(cond, ownRun), f.comment}
 }
 
 // checkout returns the input of actions/checkout that names the code of a pull request
@@ -57,6 +63,57 @@ func (f fork) checkout(with *yaml.Node) (line int, what string, own bool) {
 		}
 	}
 	return line, what, own
+}
+
+// refusing are the first releases of actions/checkout, by major version, that take no
+// code of a fork under pull_request_target and workflow_run. The tags of the major
+// versions ("v4") have pointed to such a release since 20 July 2026.
+var refusing = map[int]int{2: 8, 3: 7, 4: 4, 5: 1, 6: 1}
+
+// refusingCommits are the commits of these releases: v2.8.0, v3.7.0, v4.4.0, v5.1.0,
+// v6.1.0, v7.0.0 and v7.0.1.
+var refusingCommits = map[string]bool{
+	"0717577d45739eb3c851188b29f50ed6c0b2194e": true, "a37ce9120846195fa4ece8f58b268e6043cb2f26": true,
+	"11d5960a326750d5838078e36cf38b85af677262": true, "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09": true,
+	"d23441a48e516b6c34aea4fa41551a30e30af803": true, "9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0": true,
+	"3d3c42e5aac5ba805825da76410c181273ba90b1": true,
+}
+
+var releaseTag = regexp.MustCompile(`^v?(\d{1,4})(?:\.(\d{1,4})(?:\.\d{1,4})?)?$`)
+
+func refusingTag(tag string) bool {
+	m := releaseTag.FindStringSubmatch(tag)
+	if m == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(m[1])
+	if major >= 7 {
+		return true
+	}
+	first, ok := refusing[major]
+	minor, err := strconv.Atoi(m[2])
+	return ok && (err != nil || minor >= first)
+}
+
+// refusal says whether a use of actions/checkout refuses the code of a fork: for sure
+// (medium: the workflow is wrong, but nothing of the fork is run), or only according
+// to the comment behind a commit that is not known here (high). "" stands for no.
+func (f fork) refusal(uses, with *yaml.Node) (severity string) {
+	allow := mapGet(with, "allow-unsafe-pr-checkout")
+	if f.comment || allow != nil && !strings.EqualFold(strings.TrimSpace(allow.Value), "false") {
+		return ""
+	}
+	name, version, _ := strings.Cut(uses.Value, "@")
+	comment, _, _ := strings.Cut(strings.TrimLeft(uses.LineComment, "# "), " ")
+	switch {
+	case !strings.EqualFold(name, "actions/checkout"):
+		return ""
+	case refusingTag(version), refusingCommits[strings.ToLower(version)]:
+		return model.SevMedium
+	case shaRef.MatchString(version) && refusingTag(comment):
+		return model.SevHigh
+	}
+	return ""
 }
 
 // requires reports whether a condition is true only if a comparison is. Text around

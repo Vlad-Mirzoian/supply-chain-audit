@@ -21,15 +21,16 @@ wait, and a mirror with the same files no longer stops the build. Some checks ar
 
 ### Changed: the verdict
 
-- `PASS` → `FAIL`: a critical finding in a CI workflow stops the build, for example a `pull_request_target` job that checks out the code of the
-  pull request. Before, only `ci-audit` failed. The rule is `critical-ci-finding`; a high finding is a warning (`serious-ci-finding`).
+- `PASS` → `FAIL`: a critical finding in a CI workflow stops the build, for example a `pull_request_target` job that gets the code of the
+  pull request with `gh pr checkout`. Before, only `ci-audit` failed. The rule is `critical-ci-finding`; a high finding is a warning (`serious-ci-finding`).
 - `PASS` → `FAIL`: an npm lockfile entry with several hashes, of which one is not the hash of the registry. npm accepts a file with any of them.
 - `PASS` → `INCOMPLETE`: the lockfile of a workspace that is out of sync with the `package.json` of a member (npm, pnpm).
 - The packages of workspace members in a package-lock.json of version 1 are analysed. Before, they were left out without a message.
 - `FAIL` → warning: a package from a mirror whose SHA-512 value (npm) or hashes (Python) in the lockfile are those of the registry
   (`lockfile-notes`). Another hash, SHA-1 only, git and folders still fail.
 - New warning: a version that the public registry does not have.
-- `ci-audit`: a checkout under a privileged trigger is medium and no longer critical if its condition admits only code of the same repository.
+- `ci-audit`: a checkout under a privileged trigger is no longer critical if `actions/checkout` refuses the code of a fork (v7, and the last releases
+  of v2 to v6) or if its condition admits only code of the same repository.
 
 ### Changed: the printed text
 
