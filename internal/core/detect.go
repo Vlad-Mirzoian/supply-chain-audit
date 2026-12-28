@@ -66,7 +66,11 @@ func loadPlugin(ctx context.Context, p common.Plugin, dir string, opt common.Opt
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
 	}
-	return p.Load(ctx, dir, opt)
+	g, err := p.Load(ctx, dir, opt)
+	if err != nil {
+		return nil, model.HiddenError{Err: err} // it can quote a line of a lockfile
+	}
+	return g, nil
 }
 
 // part is the graph of one ecosystem in a directory.

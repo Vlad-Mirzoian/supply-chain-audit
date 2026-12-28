@@ -3,6 +3,7 @@ package report
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -622,6 +623,10 @@ func (t *terminal) sources(list func(*Report) []policy.Violation) {
 			}
 		}
 	}
+	all := slices.Clone(urls)
+	urls = slices.DeleteFunc(urls, func(u string) bool { // a folder of another one
+		return slices.ContainsFunc(all, func(v string) bool { return strings.HasPrefix(u, strings.TrimSuffix(v, "/")+"/") })
+	})
 	if len(urls) == 0 {
 		return
 	}
@@ -631,6 +636,9 @@ func (t *terminal) sources(list func(*Report) []policy.Violation) {
 		if i == termWarnings {
 			t.add(PlainLine, "      # and %d more", len(urls)-termWarnings)
 			break
+		}
+		if s, err := url.Parse(u); err == nil && strings.Trim(s.Path, "/") == "" {
+			u += " # everything on this server"
 		}
 		t.add(PlainLine, "      - %s", u)
 	}

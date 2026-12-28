@@ -24,13 +24,16 @@ func TestOfferedRegistries(t *testing.T) {
 		{"ms", "https://u:p@npm.example/ms/-/ms-2.0.0.tgz", nil},
 		{"ms", "git+https://x.example/ms.git", nil},
 	} {
-		got := npmRegistries(tc.name, tc.from)
+		got := npmRegistries(tc.name, tc.from, true)
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.from, got, tc.want)
 		}
 		if v := (&Verifier{Registries: got}); got != nil && v.npmOrigin(tc.from) == originForeign {
 			t.Errorf("%s is not accepted by %q", tc.from, got)
 		}
+	}
+	if got := npmRegistries("ms", "https://npm.example/ms/-/ms-2.0.0.tgz", false); !slices.Equal(got, []string{"https://npm.example/ms/-"}) {
+		t.Errorf("without a hash: %q", got)
 	}
 	for _, tc := range []struct {
 		index string
@@ -39,8 +42,10 @@ func TestOfferedRegistries(t *testing.T) {
 	}{
 		{"https://pip.example/simple", nil, []string{"https://pip.example/simple"}},
 		{"https://pip.example/simple", []string{"https://pip.example/packages/ab/x.whl", "https://pip.example/packages/cd/y.whl"}, []string{"https://pip.example/simple", "https://pip.example/packages"}},
-		{"https://art.example/pypi/team/simple", []string{"https://art.example/pypi/team/packages/x.whl"}, []string{"https://art.example/pypi/team/simple", "https://art.example/pypi/team"}},
+		{"https://art.example/pypi/team/simple", []string{"https://art.example/pypi/team/packages/x.whl"}, []string{"https://art.example/pypi/team/simple", "https://art.example/pypi/team/packages"}},
 		{"https://pip.example/simple", []string{"https://storage.example/bucket/x.whl"}, []string{"https://pip.example/simple", "https://storage.example/bucket"}},
+		{"https://pip.example/simple", []string{"https://storage.example/pypi/evil/x.whl"}, []string{"https://pip.example/simple", "https://storage.example/pypi/evil"}},
+		{"https://pip.example/simple", []string{"https://files.example/a/x.whl", "https://files.example/b/x.whl"}, nil},
 		{"https://pip.example/simple", []string{"https://files.example/x.whl"}, nil},
 		{"https://pip.example/simple", []string{"http://files.example/a/x.whl"}, nil},
 	} {

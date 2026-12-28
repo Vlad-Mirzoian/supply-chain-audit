@@ -100,7 +100,7 @@ Stops the build (4 packages, 1 file)
     Maven repository outside Maven Central: https://repo.example/b
   If you trust these sources, name them in .ssca/policy.yaml:
     registries:
-      - https://cdn.example
+      - https://cdn.example # everything on this server
       - https://repo.example/a
       - https://repo.example/b
 

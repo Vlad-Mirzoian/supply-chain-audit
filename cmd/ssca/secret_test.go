@@ -28,6 +28,13 @@ func TestNoCredentialsInOutput(t *testing.T) {
 		"pnpm": {"package.json": manifest, "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      g:\n        specifier: " + git + "\n        version: " + git + "#01234567\n      t:\n        specifier: " + tgz + "\n        version: " + tgz + "\n" +
 			"packages:\n  g@" + git + "#01234567:\n    resolution: {commit: '01234567', repo: '" + git + "', type: git}\n    version: 1.0.0\n  t@" + tgz + ":\n    resolution: {tarball: '" + tgz + "'}\n    version: 1.0.0\n" +
 			"snapshots:\n  g@" + git + "#01234567: {}\n  t@" + tgz + ": {}\n"},
+		"yarn that cannot be read":   {"package.json": manifest, "yarn.lock": "__metadata:\n  version: 8\n\n\"t@" + tgz + "\": [" + tgz + "\n"},
+		"yarn 1 that cannot be read": {"package.json": manifest, "yarn.lock": "# yarn lockfile v1\n\nt@" + tgz + "\n"},
+		"yarn 1 with a long token":   {"package.json": manifest, "yarn.lock": "# yarn lockfile v1\n\nt@https://" + secret + strings.Repeat("x", 80) + "@npm.example/t.tgz\n"},
+		"yarn 1 without a version":   {"package.json": manifest, "yarn.lock": "# yarn lockfile v1\n\n\"t@" + tgz + "\":\n  resolved \"" + tgz + "\"\n"},
+		"pnpm that cannot be read":   {"package.json": manifest, "pnpm-lock.yaml": "lockfileVersion: '9.0'\npackages: " + tgz + "\n"},
+		"uv that cannot be read":     {"pyproject.toml": "[project]\nname = \"app\"\n", "uv.lock": "version = 1\nx = " + tgz + "\n"},
+		"poetry that cannot be read": {"pyproject.toml": "[tool.poetry]\nname = \"app\"\n", "poetry.lock": "[[package]]\nurl = " + tgz + "\n"},
 		"maven": {"pom.xml": `<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version>
 			<repositories><repository><id>r</id><url>https://bob:` + secret + `@repo.example/maven</url></repository></repositories>
 			<dependencies><dependency><groupId>x</groupId><artifactId>y</artifactId><version>1</version></dependency></dependencies></project>`},

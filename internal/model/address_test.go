@@ -19,3 +19,20 @@ func TestHideUser(t *testing.T) {
 		}
 	}
 }
+
+// The address of a repository is judged after the credentials were removed. One
+// whose user is a variable must not look like a repository without a user: Maven
+// fills in the variable, and it can name another server.
+func TestHideUsersKeepsDoubt(t *testing.T) {
+	const central = "repo.maven.apache.org/maven2"
+	for in, want := range map[string]string{
+		"https://" + central: "https://" + central, "https://${x}@" + central: "https://***@" + central, "https://bob:pw@" + central: "https://***@" + central,
+	} {
+		g := NewGraph(NewComponent(Maven, "g", "a", "1"))
+		g.Repositories = []Repository{{URL: in}}
+		g.HideUsers()
+		if got := g.Repositories[0].URL; got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}

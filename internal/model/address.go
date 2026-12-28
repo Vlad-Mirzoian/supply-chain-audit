@@ -27,6 +27,13 @@ func HideUser(s string) string {
 	})
 }
 
+// HiddenError is an error whose text does not have the credentials of an address
+// that it quotes.
+type HiddenError struct{ Err error }
+
+func (e HiddenError) Error() string { return HideUser(e.Err.Error()) }
+func (e HiddenError) Unwrap() error { return e.Err }
+
 // HideUsers removes the credentials of private registries and repositories, which
 // lockfiles and POMs can hold, before the graph gets into a report or an SBOM.
 func (g *Graph) HideUsers() {
@@ -40,7 +47,9 @@ func (g *Graph) HideUsers() {
 		hideAll(c.Sources)
 	}
 	for i := range g.Repositories {
-		g.Repositories[i].URL = strings.TrimSpace(WithoutUser(g.Repositories[i].URL))
+		// not WithoutUser: Maven fills in "https://${x}@repo.maven.apache.org/maven2",
+		// and x can name another server
+		g.Repositories[i].URL = HideUser(g.Repositories[i].URL)
 	}
 	for _, es := range g.Out {
 		for i := range es {

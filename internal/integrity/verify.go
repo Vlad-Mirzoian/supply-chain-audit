@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -522,7 +523,7 @@ func (v *Verifier) npmTarball(c *model.Component, entries []model.Copy, tarball 
 // has the SHA-512 value of the registry, an installer accepts only the file that
 // the registry has: the address is a mirror (ok) and no violation.
 func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.Copy) (f *model.Finding, ok bool) {
-	why, accept, differs := "", npmRegistries(c.FullName(), e.From), false
+	why, accept, differs := "", npmRegistries(c.FullName(), e.From, len(e.Integrity) > 0), false
 	if lock, odd := sriDigests(e.Integrity...); npm.IsTarball(e.From) && len(lock["sha512"]) > 0 {
 		doc, err := npm.NewRegistry(v.Net).Version(ctx, c.FullName(), c.Version)
 		switch {
@@ -571,18 +572,22 @@ func offer(ev map[string]any, accept ...string) map[string]any {
 }
 
 // npmRegistries returns the registry of a download address: what is before the name
-// of the package. For an address without the name it is the folder of the file and
-// never a whole server, on which other people can have files.
-func npmRegistries(name, from string) []string {
+// of the package. For an address without the name it is the folder of the file. A
+// whole server is offered only if the lockfile has a hash (hashed), and the printed
+// line says what it means.
+func npmRegistries(name, from string, hashed bool) []string {
 	u, err := url.Parse(from)
 	if err != nil || !npm.IsTarball(from) || u.RawQuery != "" || u.Fragment != "" {
 		return nil
 	}
 	p, server := u.EscapedPath(), u.Scheme+"://"+u.Host
-	if i := strings.LastIndex(p, "/"+name+"/-/"); i >= 0 {
-		return []string{server + p[:i]}
+	i := strings.LastIndex(p, "/"+name+"/-/")
+	if i < 0 {
+		i = strings.LastIndex(p, "/"+name+"/")
+	} else if i == 0 && hashed {
+		return []string{server}
 	}
-	if i := strings.LastIndex(p, "/"+name+"/"); i > 0 {
+	if i > 0 {
 		return []string{server + p[:i]}
 	}
 	if dir := path.Dir(p); dir != "/" {
@@ -591,41 +596,35 @@ func npmRegistries(name, from string) []string {
 	return nil
 }
 
-// pypiRegistries returns the index and the folders of its files, nil if one of them
-// is a whole server.
+// pypiRegistries returns the index and the folders that have its files, nil if one
+// of them is a whole server.
 func pypiRegistries(c *model.Component, from string) []string {
-	folder := func(s string) string {
-		u, err := url.Parse(s)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			return ""
-		}
-		first, _, more := strings.Cut(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
-		if first == "" || !more {
-			return ""
-		}
-		return "https://" + u.Host + "/" + first
-	}
 	var out []string
-	index := !slices.Contains(c.Downloads, from)
-	if index {
+	if !slices.Contains(c.Downloads, from) {
 		out = append(out, strings.TrimSuffix(from, "/"))
 	}
+	folders := map[string][]string{} // server -> the common folder of its files
 	for _, file := range c.Downloads {
-		if slices.ContainsFunc(out, func(b string) bool { return underURL(file, b) }) {
-			continue
+		u, err := url.Parse(file)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return nil
 		}
-		dir := folder(file)
-		if index { // "team/packages/x.whl" of the index "team/simple"
-			if home := path.Dir(urlPath(from)); home != "/" && home != "." {
-				if u, err := url.Parse(from); err == nil && underURL(file, "https://"+u.Host+home) {
-					dir = "https://" + u.Host + home
-				}
+		dir := strings.Split(strings.Trim(path.Dir(u.EscapedPath()), "/"), "/")
+		if old, ok := folders[u.Host]; ok {
+			n := 0
+			for n < min(len(old), len(dir)) && old[n] == dir[n] {
+				n++
 			}
+			dir = dir[:n]
 		}
+		folders[u.Host] = dir
+	}
+	for _, host := range slices.Sorted(maps.Keys(folders)) {
+		dir := strings.Join(folders[host], "/")
 		if dir == "" {
 			return nil
 		}
-		out = append(out, dir)
+		out = append(out, "https://"+host+"/"+dir)
 	}
 	return out
 }

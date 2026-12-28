@@ -499,7 +499,7 @@ func parseYarnV1(src string) ([]*yarnEntry, error) {
 			continue
 		}
 		if err := p.line(line); err != nil {
-			return nil, fmt.Errorf("yarn.lock: line %d: %w: %.60q", n, err, strings.TrimSpace(line))
+			return nil, fmt.Errorf("yarn.lock: line %d: %w: %.60q", n, err, model.HideUser(strings.TrimSpace(line))) // before it is cut
 		}
 	}
 	if err := p.end(); err != nil {
