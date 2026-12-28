@@ -30,21 +30,21 @@ type pnpmImporter struct {
 	OptionalDependencies map[string]yaml.Node `yaml:"optionalDependencies"`
 }
 
+type pnpmResolution struct {
+	Integrity string     `yaml:"integrity"`
+	Tarball   string     `yaml:"tarball"`
+	Repo      string     `yaml:"repo"`      // type: git
+	Commit    string     `yaml:"commit"`    // type: git
+	Directory string     `yaml:"directory"` // type: directory
+	Type      string     `yaml:"type"`
+	URL       string     `yaml:"url"` // type: binary
+	Variants  []struct { // type: variations, one binary for each platform
+		Resolution pnpmResolution `yaml:"resolution"`
+	} `yaml:"variants"`
+}
+
 type pnpmPkg struct {
-	Resolution struct {
-		Integrity string     `yaml:"integrity"`
-		Tarball   string     `yaml:"tarball"`
-		Repo      string     `yaml:"repo"`      // type: git
-		Commit    string     `yaml:"commit"`    // type: git
-		Directory string     `yaml:"directory"` // type: directory
-		Type      string     `yaml:"type"`
-		URL       string     `yaml:"url"` // type: binary
-		Variants  []struct { // type: variations, one binary for each platform
-			Resolution struct {
-				URL string `yaml:"url"`
-			} `yaml:"resolution"`
-		} `yaml:"variants"`
-	} `yaml:"resolution"`
+	Resolution           pnpmResolution    `yaml:"resolution"`
 	Name                 string            `yaml:"name"`
 	Version              string            `yaml:"version"`
 	Dev                  *bool             `yaml:"dev"`
@@ -61,10 +61,35 @@ func (e pnpmPkg) folder(k string) bool {
 		(strings.HasPrefix(k, "file:") || strings.Contains(k, "@file:"))
 }
 
-// source returns the address of a package ("" for the registry). The type decides,
-// as in pnpm: an entry of the type git is cloned, even if it has a tarball too.
-func (e pnpmPkg) source() string {
+// source returns the address of the package with the key k ("" for the registry).
+// The type decides, as in pnpm: an entry of the type git is cloned, even if it has
+// a tarball too. "node@runtime:24.0.0" is Node.js itself, which pnpm takes from
+// nodejs.org.
+func (e pnpmPkg) source(k string) string {
 	r := e.Resolution
+	parts := []pnpmResolution{r}
+	switch {
+	case r.Type == "", r.Type == "git", r.Type == "directory":
+		return r.address()
+	case r.Type == "variations" && len(r.Variants) > 0:
+		parts = nil
+		for _, v := range r.Variants {
+			parts = append(parts, v.Resolution)
+		}
+	}
+	for _, p := range parts {
+		if !strings.HasPrefix(k, "node@runtime:") || p.Type != "binary" || !strings.HasPrefix(p.URL, "https://nodejs.org/") {
+			s := "a source of the type " + strconv.Quote(r.Type) // never an address that looks like a mirror
+			if from := p.address(); from != "" && !strings.HasPrefix(from, s) {
+				s += " (" + from + ")"
+			}
+			return s
+		}
+	}
+	return ""
+}
+
+func (r pnpmResolution) address() string {
 	switch {
 	case r.Type == "git", r.Type == "" && r.Repo != "":
 		return "git+" + r.Repo + "#" + r.Commit
@@ -72,20 +97,10 @@ func (e pnpmPkg) source() string {
 		return "file:" + r.Directory
 	case r.Type == "":
 		return r.Tarball
+	case r.Type == "binary" && r.URL != "":
+		return r.URL
 	}
-	// "node@runtime:24.0.0" is Node.js itself, which pnpm takes from nodejs.org
-	urls := []string{r.URL}
-	for _, v := range r.Variants {
-		urls = append(urls, v.Resolution.URL)
-	}
-	urls = slices.DeleteFunc(urls, func(u string) bool { return u == "" })
-	if len(urls) == 0 || r.Type != "binary" && r.Type != "variations" {
-		return "a source of the type " + strconv.Quote(r.Type)
-	}
-	if i := slices.IndexFunc(urls, func(u string) bool { return !strings.HasPrefix(u, "https://nodejs.org/") }); i >= 0 {
-		return urls[i]
-	}
-	return ""
+	return "a source of the type " + strconv.Quote(r.Type)
 }
 
 type pnpmLock struct {
@@ -282,21 +297,34 @@ func parsePnpmLock(file string, m *manifest, includeDev bool) (*model.Graph, err
 	return p.g, nil
 }
 
+// overrides returns the names whose dependency in this package.json an override
+// of the lockfile replaces (false) or removes (true): "a", "a@<2", and "x>a" in the
+// package.json of x. A removal must be in the settings too, because pnpm refuses
+// a lockfile with other overrides, and the dependency would not be noticed.
+func (p *pnpmGraph) overrides(m *manifest, declared map[string]string) map[string]bool {
+	out := map[string]bool{}
+	for k, v := range p.lf.Overrides {
+		name := overrideTarget(k)
+		if parent := strings.TrimSpace(k[:strings.LastIndex(k, name)]); parent != "" && overrideTarget(strings.TrimSuffix(parent, ">")) != m.Name {
+			continue
+		}
+		out[name] = out[name] || v == "-" && declared[k] == "-" && k == name
+	}
+	return out
+}
+
 // checkImporters compares the package.json of the project and of every workspace
 // member with its importer.
 func (p *pnpmGraph) checkImporters(dir string, m *manifest, includeDev bool) {
-	removed := map[string]bool{} // overridden name -> the override removes it
-	for k, v := range p.lf.Overrides {
-		n := overrideTarget(k)
-		removed[n] = removed[n] || strings.TrimSpace(v) == "-"
-	}
-	p.checkImporter(m, p.lf.Importers["."], removed, includeDev)
 	root, seen := boundary.Root(dir), map[string]bool{filepath.Clean(dir): true}
+	members, declared := m.pnpmWorkspace(root, dir)
+	maps.Copy(declared, m.PNPM.Overrides)
+	p.checkImporter(m, p.lf.Importers["."], p.overrides(m, declared), includeDev)
 	var folders []string
 	for _, name := range sortedKeys(p.lf.Importers) {
 		folders = append(folders, filepath.Join(dir, filepath.FromSlash(name)))
 	}
-	for _, folder := range append(folders, m.pnpmMembers(root, dir)...) {
+	for _, folder := range append(folders, members...) {
 		if seen[folder] {
 			continue
 		}
@@ -309,7 +337,7 @@ func (p *pnpmGraph) checkImporters(dir string, m *manifest, includeDev bool) {
 		if !ok && common.Exists(folder, "pnpm-lock.yaml") {
 			continue // a project of its own (shared-workspace-lockfile=false)
 		}
-		p.checkImporter(f, imp, removed, includeDev)
+		p.checkImporter(f, imp, p.overrides(f, declared), includeDev)
 	}
 	p.g.Incomplete = append(p.g.Incomplete, m.unread...)
 }
@@ -326,7 +354,7 @@ type depList struct {
 // and records the overrides in the lockfile, which keeps it in sync. A name in
 // two lists counts for one: optionalDependencies before dependencies before
 // devDependencies. A link: can be left out of the lockfile by a setting.
-func (p *pnpmGraph) checkImporter(m *manifest, imp pnpmImporter, removed map[string]bool, includeDev bool) {
+func (p *pnpmGraph) checkImporter(m *manifest, imp pnpmImporter, overrides map[string]bool, includeDev bool) {
 	lists := []depList{
 		{"optionalDependencies", m.OptionalDependencies, imp.OptionalDependencies},
 		{"dependencies", m.Dependencies, imp.Dependencies},
@@ -342,7 +370,7 @@ func (p *pnpmGraph) checkImporter(m *manifest, imp pnpmImporter, removed map[str
 			seen[n] = true
 			if ref, ok := l.locked[n]; ok {
 				locked := depSpecifier(ref)
-				if _, overridden := removed[n]; !overridden && locked != "" && strings.TrimSpace(spec) != strings.TrimSpace(locked) {
+				if _, overridden := overrides[n]; !overridden && locked != "" && strings.TrimSpace(spec) != strings.TrimSpace(locked) {
 					p.md.differs(n, locked, m.file(), spec)
 				}
 				continue
@@ -354,7 +382,7 @@ func (p *pnpmGraph) checkImporter(m *manifest, imp pnpmImporter, removed map[str
 			switch {
 			case in >= 0:
 				p.md.differs(n, lists[in].name, m.file(), l.name)
-			case !removed[n] && !strings.HasPrefix(spec, "link:"):
+			case !overrides[n] && !strings.HasPrefix(spec, "link:"):
 				p.md.add(n, spec, m.file())
 			}
 		}
@@ -503,7 +531,7 @@ func (p *pnpmGraph) node(k string) string {
 	name, ver := p.keys.parse(k)
 	c := npmComponent(cmp.Or(pkg.Name, name), cmp.Or(pkg.Version, ver))
 	c.Source = "pnpm-lock.yaml"
-	c.Resolved = pkg.source()
+	c.Resolved = pkg.source(k)
 	if pkg.Resolution.Integrity != "" {
 		c.Integrity = []string{pkg.Resolution.Integrity}
 	}

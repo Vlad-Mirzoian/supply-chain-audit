@@ -29,10 +29,13 @@ type manifest struct {
 	Scripts              map[string]string `json:"scripts"`
 	Workspaces           json.RawMessage   `json:"workspaces"`
 	Resolutions          map[string]string `json:"resolutions"` // yarn
-	members              []*manifest
-	dir                  string   // of a workspace member, relative to the project
-	notes                []string // for the graph
-	unread               []string // members whose dependencies are not known
+	PNPM                 struct {
+		Overrides map[string]string `json:"overrides"`
+	} `json:"pnpm"`
+	members []*manifest
+	dir     string   // of a workspace member, relative to the project
+	notes   []string // for the graph
+	unread  []string // members whose dependencies are not known
 }
 
 func readManifest(dir string) (*manifest, error) {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -448,7 +449,7 @@ func attachExtraneous(g *model.Graph) {
 // of its parent.
 type lockV1 struct {
 	g          *model.Graph
-	m          *manifest
+	projects   map[string]*manifest // "" is the project, the others are the workspace members by name
 	includeDev bool
 	md         *missingDeps
 	inst       map[string]instance
@@ -464,23 +465,38 @@ type instance struct {
 }
 
 func parseLockV1(g *model.Graph, deps map[string]lockV1Dep, m *manifest, includeDev bool, md *missingDeps) {
-	l := &lockV1{g: g, m: m, includeDev: includeDev, md: md, inst: map[string]instance{}, ids: map[string]string{}}
+	l := &lockV1{g: g, projects: map[string]*manifest{"": m}, includeDev: includeDev, md: md, inst: map[string]instance{}, ids: map[string]string{}}
 	l.addInstances(deps, "")
-	l.derived = prodScopes([]string{""}, l.prodEdges)
-	l.required = requiredFrom([]string{""}, l.requires)
+	for _, wm := range m.members {
+		if !l.isMember(wm.Name, wm) {
+			md.add(cmp.Or(wm.Name, wm.dir), cmp.Or(wm.Version, "*"), "the workspaces of package.json")
+		} else if wm.dir != "." {
+			g.Covers = append(g.Covers, wm.dir)
+		}
+		if wm.Name != "" && wm.dir != "." {
+			l.projects[wm.Name] = wm
+		}
+	}
+	starts := sortedKeys(l.projects)
+	l.derived = prodScopes(starts, l.prodEdges)
+	l.required = requiredFrom(starts, l.requires)
 	l.addNodes()
 	l.addEdges()
 	attachExtraneous(g)
-	for _, f := range append([]*manifest{m}, m.members...) {
-		parent := ""
-		if f != m {
-			parent = f.Name
-		}
-		md.checkManifest(f, includeDev, func(name string) (string, bool) {
-			p, ok := l.resolve(parent, name)
-			return l.inst[p].Version, ok
+	for _, p := range starts {
+		md.checkManifest(l.projects[p], includeDev, func(name string) (string, bool) {
+			to, ok := l.resolve(p, name)
+			return l.inst[to].Version, ok
 		})
 	}
+}
+
+// isMember reports whether the entry p is the folder of a workspace member. Another
+// entry with the name of a member is a package that npm installs.
+func (l *lockV1) isMember(p string, m *manifest) bool {
+	d, ok := l.inst[p]
+	folder, local := strings.CutPrefix(d.Version, "file:")
+	return ok && p != "" && local && path.Clean(folder) == m.dir && d.Resolved == ""
 }
 
 func (l *lockV1) addInstances(deps map[string]lockV1Dep, parent string) {
@@ -511,8 +527,8 @@ func (l *lockV1) resolve(from, name string) (string, bool) {
 	}
 }
 
-// prodEdges lists the dependencies that decide the scope of an instance; "" is
-// the project with the lists of package.json.
+// prodEdges lists the dependencies that decide the scope of an instance; those
+// of the project and its members are the lists of package.json.
 func (l *lockV1) prodEdges(p string) []scopedEdge {
 	var out []scopedEdge
 	add := func(deps map[string]string, s model.Scope) {
@@ -522,9 +538,9 @@ func (l *lockV1) prodEdges(p string) []scopedEdge {
 			}
 		}
 	}
-	if p == "" {
-		add(l.m.Dependencies, model.ScopeRuntime)
-		add(l.m.OptionalDependencies, model.ScopeOptional)
+	if m := l.projects[p]; m != nil {
+		add(m.Dependencies, model.ScopeRuntime)
+		add(m.OptionalDependencies, model.ScopeOptional)
 	} else {
 		add(l.inst[p].Requires, model.ScopeRuntime)
 	}
@@ -534,8 +550,8 @@ func (l *lockV1) prodEdges(p string) []scopedEdge {
 // requires lists the instances that an instance needs in any scope.
 func (l *lockV1) requires(p string) []string {
 	lists := []map[string]string{l.inst[p].Requires}
-	if p == "" {
-		lists = []map[string]string{l.m.Dependencies, l.m.OptionalDependencies, l.m.DevDependencies}
+	if m := l.projects[p]; m != nil {
+		lists = []map[string]string{m.Dependencies, m.OptionalDependencies, m.DevDependencies}
 	}
 	var out []string
 	for _, deps := range lists {
@@ -571,10 +587,16 @@ func (i instance) identity() (name, version string) {
 
 // addNodes adds the instances of the selected scopes.
 func (l *lockV1) addNodes() {
-	hasDeps := len(l.m.Dependencies)+len(l.m.OptionalDependencies)+len(l.m.DevDependencies) > 0
+	hasDeps := false
+	for _, m := range l.projects {
+		hasDeps = hasDeps || len(m.Dependencies)+len(m.OptionalDependencies)+len(m.DevDependencies) > 0
+	}
 	skipped := map[string]bool{} // instances outside the selected scopes
 	var noVersion []string
 	for _, p := range sortedKeys(l.inst) {
+		if m := l.projects[p]; m != nil && l.isMember(p, m) {
+			continue
+		}
 		d := l.inst[p]
 		name, version := d.identity()
 		c := npmComponent(name, version)
@@ -617,10 +639,13 @@ func (l *lockV1) addEdges() {
 		}
 		l.link(p, l.ids[p], deps, "")
 	}
-	l.link("", l.g.Root, l.m.Dependencies, model.ScopeRuntime)
-	l.link("", l.g.Root, l.m.OptionalDependencies, model.ScopeOptional)
-	if l.includeDev {
-		l.link("", l.g.Root, l.m.DevDependencies, model.ScopeDev)
+	for _, p := range sortedKeys(l.projects) {
+		m := l.projects[p]
+		l.link(p, l.g.Root, m.Dependencies, model.ScopeRuntime)
+		l.link(p, l.g.Root, m.OptionalDependencies, model.ScopeOptional)
+		if l.includeDev {
+			l.link(p, l.g.Root, m.DevDependencies, model.ScopeDev)
+		}
 	}
 }
 
@@ -659,7 +684,9 @@ func projectFromManifest(g *model.Graph, pk map[string]lockPkg, m *manifest) {
 func (m *manifest) folders(dir string, pk map[string]lockPkg) []*manifest {
 	out, have := []*manifest{}, map[string]bool{"": true, ".": true}
 	for _, wm := range m.members {
-		if !have[wm.dir] {
+		if strings.Contains(wm.dir+"/", "node_modules/") { // its entry is the one of an installed package
+			m.unread = append(m.unread, wm.file()+": a workspace member in node_modules cannot be compared with the lockfile")
+		} else if !have[wm.dir] {
 			out, have[wm.dir] = append(out, wm), true
 		}
 	}
@@ -698,6 +725,7 @@ func foldersFromManifests(g *model.Graph, pk map[string]lockPkg, folders []*mani
 func entryFromManifest(pk map[string]lockPkg, p string, m *manifest) (diff []string, had bool) {
 	old, had := pk[p]
 	e := old
+	e.Link, e.Resolved = false, "" // a folder is no link, whatever the entry says
 	e.Dependencies, e.DevDependencies = m.Dependencies, m.DevDependencies
 	e.OptionalDependencies, e.PeerDependencies = m.OptionalDependencies, m.PeerDependencies
 	pk[p] = e

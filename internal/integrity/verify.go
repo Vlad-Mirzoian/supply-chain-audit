@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/url"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -524,7 +523,7 @@ func (v *Verifier) npmTarball(c *model.Component, entries []model.Copy, tarball 
 // the registry has: the address is a mirror (ok) and no violation.
 func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.Copy) (f *model.Finding, ok bool) {
 	why := ""
-	if lock, odd := sriDigests(e.Integrity...); isTarball(e.From) && len(lock["sha512"]) > 0 {
+	if lock, odd := sriDigests(e.Integrity...); npm.IsTarball(e.From) && len(lock["sha512"]) > 0 {
 		doc, err := npm.NewRegistry(v.Net).Version(ctx, c.FullName(), c.Version)
 		switch {
 		case errors.Is(err, netx.ErrNotFound):
@@ -551,31 +550,6 @@ func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.C
 func isWeb(u string) bool {
 	u = strings.ToLower(u)
 	return strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")
-}
-
-// gitHosts are the servers whose addresses npm and yarn read as a git
-// repository, also https://github.com/user/project.tgz.
-var gitHosts = []string{"github.com", "gist.github.com", "gitlab.com", "bitbucket.org", "bitbucket.com", "git.sr.ht"}
-
-var (
-	plainHost = regexp.MustCompile(`^[a-z0-9.-]+$`)
-	gitSuffix = regexp.MustCompile(`(?i)\.git(#|$)`)
-)
-
-// isTarball reports whether npm, yarn and pnpm download the address as one file
-// and compare it with the hash of the lockfile. They do not do that for a git
-// repository, so its hash in the lockfile proves nothing. An address that
-// clients can read in different ways is not accepted.
-func isTarball(u string) bool {
-	p, err := url.Parse(u)
-	if err != nil || !isWeb(u) || p.User != nil || gitSuffix.MatchString(u) || strings.Contains(u, `\`) {
-		return false
-	}
-	host := strings.ToLower(p.Hostname())
-	if !plainHost.MatchString(host) || slices.Contains(gitHosts, strings.TrimPrefix(strings.TrimSuffix(host, "."), "www.")) {
-		return false
-	}
-	return strings.HasSuffix(p.Path, ".tgz") || strings.HasSuffix(p.Path, ".tar.gz")
 }
 
 // mirror names a package that comes from another address with the hash of the

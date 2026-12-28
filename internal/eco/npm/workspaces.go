@@ -71,15 +71,17 @@ func (m *manifest) readFolder(root, dir, folder string) *manifest {
 // file names the package.json in a message, relative to the project.
 func (m *manifest) file() string { return path.Join(m.dir, "package.json") }
 
-// pnpmMembers returns the folders of the members that pnpm-workspace.yaml names.
-// Unlike npm, pnpm applies the patterns with ! after all others.
-func (m *manifest) pnpmMembers(root, dir string) []string {
+// pnpmWorkspace returns the folders of the members and the overrides that
+// pnpm-workspace.yaml names. Unlike npm, pnpm applies the patterns with ! after
+// all others.
+func (m *manifest) pnpmWorkspace(root, dir string) (members []string, overrides map[string]string) {
 	const file = "pnpm-workspace.yaml"
 	if !common.Exists(dir, file) {
-		return nil
+		return nil, map[string]string{}
 	}
 	var ws struct {
-		Packages []string `yaml:"packages"`
+		Packages  []string          `yaml:"packages"`
+		Overrides map[string]string `yaml:"overrides"`
 	}
 	err := boundary.Check(root, filepath.Join(dir, file))
 	if err == nil {
@@ -90,7 +92,7 @@ func (m *manifest) pnpmMembers(root, dir string) []string {
 	}
 	if err != nil {
 		m.unread = append(m.unread, fmt.Sprintf("%s cannot be read, so the workspace members are not known: %s", file, strings.ReplaceAll(err.Error(), dir+string(filepath.Separator), "")))
-		return nil
+		return nil, map[string]string{}
 	}
 	not := func(p string) bool { return strings.HasPrefix(strings.TrimSpace(p), "!") }
 	slices.SortStableFunc(ws.Packages, func(a, b string) int {
@@ -102,9 +104,12 @@ func (m *manifest) pnpmMembers(root, dir string) []string {
 		}
 		return 1
 	})
-	dirs, unread := memberDirs(root, dir, file, ws.Packages)
+	members, unread := memberDirs(root, dir, file, ws.Packages)
 	m.unread = append(m.unread, unread...)
-	return dirs
+	if ws.Overrides == nil {
+		ws.Overrides = map[string]string{}
+	}
+	return members, ws.Overrides
 }
 
 // The patterns of a project may not be more, or lead to more folders, than this.
