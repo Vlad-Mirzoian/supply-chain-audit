@@ -2,6 +2,7 @@ package npm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -694,18 +695,31 @@ snapshots:
 	if err != nil || len(outside.Incomplete) > 0 {
 		t.Errorf("folder outside the project: %+v, %v", outside, err)
 	}
-	// a path that leads out of the project and back is one in the project
-	dir := t.TempDir()
-	key := "../" + filepath.Base(dir) + "/lib"
-	for name, s := range map[string]string{"lib/package.json": `{"name":"lib","version":"1.0.0","dependencies":{"ms":"2.0.0"}}`,
-		"package.json":      `{"name":"x","version":"1.0.0","dependencies":{"lib":"file:lib","ms":"2.1.3"}}`,
-		"package-lock.json": `{"lockfileVersion":3,"packages":{"` + key + `":{"version":"1.0.0"},"node_modules/lib":{"resolved":"` + key + `","link":true},"node_modules/ms":{"version":"2.1.3"}}}`} {
-		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
-		os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644)
-	}
-	back, err := Plugin{}.Load(context.Background(), dir, common.Options{IncludeDev: true})
-	if err != nil || !strings.Contains(strings.Join(back.Incomplete, ";"), "ms@2.1.3 (") {
-		t.Errorf("path out of the project and back: %+v, %v", back, err)
+	// a path that leads out of the project and back is one in the project, and so is a
+	// link in the project that leads out of it
+	for _, link := range []bool{false, true} {
+		top := t.TempDir()
+		dir, lib, key := filepath.Join(top, "app"), filepath.Join(top, "app", "lib"), "../app/lib"
+		if link {
+			lib, key = filepath.Join(top, "lib"), "lib"
+		}
+		for name, s := range map[string]string{filepath.Join(lib, "package.json"): `{"name":"lib","version":"1.0.0","dependencies":{"ms":"2.0.0"}}`,
+			filepath.Join(dir, "package.json"):      `{"name":"x","version":"1.0.0","dependencies":{"lib":"file:lib","ms":"2.1.3"}}`,
+			filepath.Join(dir, "package-lock.json"): `{"lockfileVersion":3,"packages":{"` + key + `":{"version":"1.0.0"},"node_modules/lib":{"resolved":"` + key + `","link":true},"node_modules/ms":{"version":"2.1.3"}}}`} {
+			if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, []byte(s), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if link {
+			if err := os.Symlink(lib, filepath.Join(dir, "lib")); err != nil {
+				t.Logf("no symbolic links here: %v", err)
+				continue
+			}
+		}
+		g, err := Plugin{}.Load(context.Background(), dir, common.Options{IncludeDev: true})
+		if err != nil || !strings.Contains(strings.Join(g.Incomplete, ";"), "lib/package.json") {
+			t.Errorf("folder in the project, link %v: %+v, %v", link, g, err)
+		}
 	}
 	// version 1 has no entries for folders, only packages of the members
 	g, err := project(t, map[string]string{"package.json": root, "packages/a/package.json": `{"name":"a","version":"1.0.0","dependencies":{"ms":"2.1.3"},"devDependencies":{"qs":"6.0.0"}}`,

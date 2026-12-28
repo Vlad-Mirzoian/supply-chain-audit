@@ -705,9 +705,13 @@ func (m *manifest) folders(dir string, pk map[string]lockPkg) []*manifest {
 	return out
 }
 
-// outside reports whether a folder really is outside the project, whatever its path
-// looks like: "../app/lib" and a link can lead back into the project.
+// outside reports whether a folder is outside the project by its path and by its
+// real place: "../app/lib" and a link can lead back into the project, and a link in
+// the project that leads out of it is read like any other folder.
 func outside(dir, folder string) bool {
+	if !strings.HasPrefix(path.Clean(folder)+"/", "../") {
+		return false
+	}
 	project, err := filepath.Abs(dir)
 	if err != nil {
 		return false
