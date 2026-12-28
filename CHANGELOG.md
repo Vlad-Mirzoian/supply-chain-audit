@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-28
+
 This version makes the first scan of an existing project easier: the printed summary says what to do, `ssca accept` lets known vulnerabilities
 wait, and a mirror with the same files no longer stops the build. Some checks are stricter, so a project that passed before can fail.
 
@@ -312,7 +314,8 @@ A project that passed with 1.3.1 can end with `INCOMPLETE` (exit code 2) in this
 First public version: dependency graph, SBOMs, vulnerabilities, integrity and provenance, package risk, CI audit, policy and reports for
 npm, PyPI and Maven.
 
-[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.6.0...main
+[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.7.0...main
+[1.7.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.3...v1.6.0
 [1.5.3]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.1...v1.5.2
