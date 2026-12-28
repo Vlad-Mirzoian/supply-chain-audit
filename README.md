@@ -30,7 +30,12 @@ npm package that was published by an attacker in July 2025:
     ssca scan supply-chain-audit-demo-npm
 
 Without Go, take a ready-made program for Linux, macOS or Windows, see
-[Installation](#installation). The scan takes about five seconds and prints:
+[Installation](#installation). The scan takes about five seconds:
+
+![Recording of the two commands: ssca ends with FAIL, because eslint-config-prettier 10.1.7 is a known malicious release](docs/demo.gif)
+
+<details>
+<summary>The output as text</summary>
 
 ```
 FAIL acme-orders-api 1.4.0 (npm, 103 packages)
@@ -45,9 +50,12 @@ Warnings (2)
   Version is not on the public registry: eslint-config-prettier 10.1.7
 
 Lockfile hashes: 102 of 103 components verified against the registry; 1 version not on the registry.
+Vulnerabilities of 1 development and test package are not reported (--include-dev reports them).
 Policy: .ssca/policy.yaml (found in the project, extends the built-in policy).
 Full report: ssca-out/report.html (exit code 1)
 ```
+
+</details>
 
 Do not run `npm install` in that branch. The full reports (HTML, Markdown, JSON,
 SARIF) and the SBOMs are in `ssca-out/`; `--verbose` prints every vulnerability
