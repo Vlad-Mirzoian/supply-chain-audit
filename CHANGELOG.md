@@ -18,6 +18,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
   `python` of Poetry, `python_requires` of `setup.cfg`). Before, it was always 3.12, and a project for 3.13 could pass without its packages.
 - Requirements files: a last line that ends with a backslash is read, and a comment after a backslash ends the line, as in pip. Before, such
   packages were left out.
+- `FAIL` → warning: `git fetch` of a pull request in a workflow with a privileged trigger, if no step of the job puts the fetched code into the work
+  tree (`git checkout`, `git merge` and similar) or runs a local action. `gh pr checkout` and `actions/checkout` are judged as before.
 
 ### Added
 
@@ -25,6 +27,7 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
   `PASS`. `--verbose` lists each of them; `summary.md` and `report.html` have their number.
 - Python without a lockfile: direct dependencies whose condition does not hold (`; sys_platform == "win32"`) are named in the summary and the
   reports (`not_applicable` in `report.json`). They are not checked, and the verdict does not change.
+- If lockfiles in other folders make the result incomplete, the message says how to scan all projects: `ssca scan --recursive`.
 
 ### Fixed
 
