@@ -83,7 +83,8 @@ Most projects have known vulnerabilities, so the first scan often ends with
 `FAIL`. To use it in CI from the first day:
 
 1. `ssca scan .` shows what stops the build, the most urgent first, and the version
-   that fixes it. Add `ssca-out/` to `.gitignore`.
+   that fixes it. In a repository with several projects, `ssca scan --recursive .`
+   shows it for all of them. Add `ssca-out/` to `.gitignore`.
 2. Update what is easy to update, and scan again.
 3. `ssca accept .` writes an exception for each known vulnerability that is left to
    `.ssca/policy.yaml`. It holds for this version of the package and for 90 days.
@@ -241,8 +242,12 @@ SHA-256 manifest; a changed file then stops an offline run with exit code 4.
 - Without `--recursive` a scan covers one directory. It names the lockfiles in
   the folders below, but not projects without a lockfile.
 - ssca does not run the project: dependencies that `setup.py` computes are not
-  analysed, and the report says so. Conditions are evaluated for one system:
-  Linux x86-64 with Python 3.12 and Java 25.
+  analysed, and the report says so.
+- Maven profiles, and the conditions of Python requirements without a lockfile, are
+  evaluated for one system: Linux x86-64 with Java 25 and Python 3.12, or another
+  version of Python if the project does not support 3.12.
+- Settings outside of the project (`~/.npmrc`, `settings.xml` of the user) are
+  not read.
 - Reachability is package-level (import statements), not function-level.
 - The malicious-package signals and typosquatting rely on registry metadata
   and deps.dev; they flag suspicious releases for review and are not a proof

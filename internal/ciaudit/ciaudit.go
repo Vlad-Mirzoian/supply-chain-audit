@@ -711,8 +711,8 @@ func (c *ctx) checkRun(run string, first int, fl flags) {
 		case !fl.privileged || !pr && !(gitFetchCmd.MatchString(t) && (pullRef.MatchString(t) || headCheckout.MatchString(t))):
 		case fl.fetchOnly && !pr:
 			c.add("untrusted-checkout", model.SevHigh, ln, "Privileged trigger fetches untrusted pull-request code",
-				"pull_request_target, workflow_run and issue_comment run with secrets. The job does not put the code of the pull request into its work tree; "+
-					"make sure that it does not run the code in another way, for example after git show or git archive (T-05, T-07): "+t)
+				"pull_request_target, workflow_run and issue_comment run with secrets. No git command of the job puts the code of the pull request into the work tree; "+
+					"make sure that the job does not run it in another way, for example after git show or git archive (T-05, T-07): "+t)
 		default:
 			c.untrustedCheckout(ln, t, false, "")
 		}
