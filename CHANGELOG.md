@@ -12,6 +12,8 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
   `pnpm-workspace.yaml`). A package manager downloads from there although the lockfile names the public registry or no address. `PASS` → `FAIL`
   if the lockfile has no SHA-512 value of the registry for the package, `PASS` → warning if it has one. Settings that `ssca` cannot follow make the
   result incomplete. If the registry is yours, name it in the policy (`registries` or `internal.registry`).
+- `PASS` → `INCOMPLETE`: an answer of OSV in a form that `ssca` does not know, and an advisory whose versions do not include the version it was
+  returned for. Before, such advisories were left out and only counted in `report.json`.
 
 ## [1.7.0] - 2026-12-28
 
