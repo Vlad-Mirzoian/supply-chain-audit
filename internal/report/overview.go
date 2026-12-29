@@ -133,6 +133,14 @@ func (o *Overview) uncovered() ([]Uncovered, string) {
 	return o.Projects[0].Report.uncovered()
 }
 
+func (o *Overview) remainingLine() string {
+	var all []*Report
+	for _, p := range o.Projects {
+		all = append(all, p.Report)
+	}
+	return remainingLine(all...)
+}
+
 // intro says what was scanned.
 func (o *Overview) intro() string {
 	n := 0
@@ -204,6 +212,9 @@ func (o *Overview) Markdown() string {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", esc(ruleName(v.Violation)), v.Places.markdown(), esc(v.Finding), esc(v.Message), esc(v.Projects))
 		}
 	}
+	if s := o.remainingLine(); s != "" {
+		b.WriteString("\n" + s + "\n")
+	}
 	open, ignored := o.uncovered()
 	b.WriteString(uncoveredMarkdown(open, ignored))
 	if gs := o.gaps(); len(gs) > 0 {
@@ -234,6 +245,7 @@ var overviewPage = template.Must(template.New("o").Funcs(template.FuncMap{"rule"
 {{with .AllViolations}}<h2>{{$.HeadViolations}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Message</th><th>Projects</th></tr>
 {{range .}}<tr><td>{{rule .}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Message}}</td><td>{{.Projects}}</td></tr>
 {{end}}</table>{{end}}
+{{with .RemainingLine}}<p>{{.}}</p>{{end}}
 {{with .NotCovered}}<h2>{{printf $.HeadUncovered (len .)}}</h2><p>{{$.UncoveredNote}}</p><table><tr><th>File</th><th>Package manager</th><th>Why</th></tr>
 {{range .}}<tr><td>{{.File}}</td><td>{{.Tool}}</td><td>{{.Reason}}</td></tr>
 {{end}}</table>{{end}}
@@ -256,7 +268,8 @@ func (o *Overview) HTML() ([]byte, error) {
 		NotCovered                                                                               []Uncovered
 		Gaps                                                                                     []gap
 		Remarks                                                                                  []string
-	}{o, o.intro(), headProjects, headViolations, headUncovered, uncoveredNote, headGaps, ignored, o.violations(), open, o.gaps(), o.remarks()})
+		RemainingLine                                                                            string
+	}{o, o.intro(), headProjects, headViolations, headUncovered, uncoveredNote, headGaps, ignored, o.violations(), open, o.gaps(), o.remarks(), o.remainingLine()})
 	return []byte(Printable(b.String())), err
 }
 

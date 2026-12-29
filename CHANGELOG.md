@@ -15,6 +15,11 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 - `PASS` → `INCOMPLETE`: an answer of OSV in a form that `ssca` does not know, and an advisory whose versions do not include the version it was
   returned for. Before, such advisories were left out and only counted in `report.json`.
 
+### Added
+
+- `scan` names the vulnerabilities that the policy neither stops nor warns about, by package and with the fixed version, also if the verdict is
+  `PASS`. `--verbose` lists each of them; `summary.md` and `report.html` have their number.
+
 ## [1.7.0] - 2026-12-28
 
 This version makes the first scan of an existing project easier: the printed summary says what to do, `ssca accept` lets known vulnerabilities

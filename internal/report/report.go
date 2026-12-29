@@ -447,6 +447,9 @@ func (r *Report) Markdown() string {
 			b.WriteString("- " + l + "\n")
 		}
 	}
+	if s := remainingLine(r); s != "" {
+		b.WriteString("\n" + s + "\n")
+	}
 	if len(r.Decision.Excepted) > 0 {
 		fmt.Fprintf(&b, "\n### "+headExcepted+"\n\n| Rule | Component / file | Finding | Reason |\n|---|---|---|---|\n", len(r.Decision.Excepted))
 		gs := rows(r.Decision.Excepted)
@@ -706,6 +709,7 @@ var page = template.Must(template.New("r").Funcs(template.FuncMap{
 {{with .Decision.Warnings}}<h2>{{count $.Head.Warnings .}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Message</th></tr>
 {{range rows .}}<tr><td>{{.Rule}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
 {{end}}</table>{{end}}
+{{with .RemainingLine}}<p>{{.}}</p>{{end}}
 {{with .Decision.Excepted}}<h2>{{count $.Head.Excepted .}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Reason</th></tr>
 {{range rows .}}<tr><td>{{rule .}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Excepted}}</td></tr>
 {{end}}</table>{{end}}
@@ -752,6 +756,7 @@ type htmlView struct {
 	FixedIn                map[string]string
 	NotCovered             []Uncovered
 	IgnoredNote            string
+	RemainingLine          string
 }
 
 type headings struct{ Uncovered, UncoveredNote, Violations, Warnings, Excepted, Fixed, FixedNote, Direct, CRA string }
@@ -765,6 +770,7 @@ func (r *Report) HTML() ([]byte, error) {
 		Head: headings{Uncovered: headUncovered, UncoveredNote: uncoveredNote, Violations: headViolations, Warnings: headWarnings, Excepted: headExcepted,
 			Fixed: headFixed, FixedNote: fixedNote, Direct: headDirect, CRA: headCRA}}
 	v.NotCovered, v.IgnoredNote = r.uncovered()
+	v.RemainingLine = remainingLine(r)
 	for _, f := range r.FixedVersions {
 		v.FixedIn[f.PURL] = f.Version
 	}
