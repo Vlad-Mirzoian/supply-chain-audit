@@ -154,11 +154,11 @@ func TestCoveragePolicy(t *testing.T) {
 		summary, notThis string
 	}{
 		{"no gap", "", nil, "PASS", "", "", section},
-		{"one ignored", "coverage_ignore: [examples]\n", gaps, "INCOMPLETE", "1 lockfile of the project is not covered by this scan: api/uv.lock (",
+		{"one ignored", "coverage_ignore: [examples]\n", gaps, "INCOMPLETE", "1 lockfile of the project is not covered by this scan: api/uv.lock (scan every project with: ssca scan --recursive ",
 			"1 file is not covered and ignored by the policy (coverage_ignore: examples).", "yarn.lock"},
 		{"all ignored", "coverage_ignore: [examples, api]\n", gaps, "PASS", "", "2 files are not covered and ignored by the policy (coverage_ignore: api, examples).", section},
 		{"warn", "thresholds:\n  uncovered_lockfiles: warn\n", gaps, "PASS", "", section + " (2)", "ignored by the policy"},
-		{"many", "", many, "INCOMPLETE", "s04/go.sum, and 15 more (", "| … 5 more |", "s15/go.sum"},
+		{"many", "", many, "INCOMPLETE", "s04/go.sum, and 15 more (coverage_ignore or ", "| … 5 more |", "s15/go.sum"},
 	} {
 		all := map[string]string{"policy.yaml": "extends: builtin\n" + c.pol, "package-lock.json": "{}"}
 		for _, f := range c.gaps {
