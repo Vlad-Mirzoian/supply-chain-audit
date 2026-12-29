@@ -30,7 +30,12 @@ npm package that was published by an attacker in July 2025:
     ssca scan supply-chain-audit-demo-npm
 
 Without Go, take a ready-made program for Linux, macOS or Windows, see
-[Installation](#installation). The scan takes about five seconds and prints:
+[Installation](#installation). The scan takes about five seconds:
+
+![Recording of the two commands: ssca ends with FAIL, because eslint-config-prettier 10.1.7 is a known malicious release](docs/demo.gif)
+
+<details>
+<summary>The output as text</summary>
 
 ```
 FAIL acme-orders-api 1.4.0 (npm, 103 packages)
@@ -45,9 +50,12 @@ Warnings (2)
   Version is not on the public registry: eslint-config-prettier 10.1.7
 
 Lockfile hashes: 102 of 103 components verified against the registry; 1 version not on the registry.
+Vulnerabilities of 1 development and test package are not reported (--include-dev reports them).
 Policy: .ssca/policy.yaml (found in the project, extends the built-in policy).
 Full report: ssca-out/report.html (exit code 1)
 ```
+
+</details>
 
 Do not run `npm install` in that branch. The full reports (HTML, Markdown, JSON,
 SARIF) and the SBOMs are in `ssca-out/`; `--verbose` prints every vulnerability
@@ -63,7 +71,7 @@ On GitHub the repository is an action, one step in a workflow:
 
 ```yaml
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Vlad-Mirzoian/supply-chain-audit@50a2d60f80aa1acc56a027421c6065c68c838a06 # v1.6.0
+      - uses: Vlad-Mirzoian/supply-chain-audit@9be38944b7292be3f5451732284aadd53746741c # v1.7.0
 ```
 
 The complete workflow and the GitLab template are in [Use in CI](#use-in-ci),
@@ -122,7 +130,7 @@ SLSA build provenance and an SBOM attestation signed with Sigstore; verify a
 download with the GitHub CLI:
 
     sha256sum -c SHA256SUMS --ignore-missing
-    gh attestation verify ssca_1.6.0_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
+    gh attestation verify ssca_1.7.0_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
 
 Without access to the GitHub API, add `--bundle ssca.intoto.jsonl`; the file is
 attached to the release.
@@ -207,10 +215,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Vlad-Mirzoian/supply-chain-audit@50a2d60f80aa1acc56a027421c6065c68c838a06 # v1.6.0
+      - uses: Vlad-Mirzoian/supply-chain-audit@9be38944b7292be3f5451732284aadd53746741c # v1.7.0
 ```
 
-The commit is that of release 1.6.0 and pins the program that the action
+The commit is that of release 1.7.0 and pins the program that the action
 downloads as well. To try the audit without blocking anything, add
 `continue-on-error: true` to the step. All inputs, among them the upload to code
 scanning, are in [docs/USAGE.md](docs/USAGE.md#github-action).
