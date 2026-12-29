@@ -45,6 +45,9 @@ func (g *Graph) HideUsers() {
 		c.Resolved = HideUser(c.Resolved)
 		for i := range c.Copies {
 			c.Copies[i].From = HideUser(c.Copies[i].From)
+			for j := range c.Copies[i].Registries {
+				c.Copies[i].Registries[j].URL = HideUser(c.Copies[i].Registries[j].URL)
+			}
 		}
 		c.Declared = HideUser(c.Declared)
 		hideAll(c.Downloads)

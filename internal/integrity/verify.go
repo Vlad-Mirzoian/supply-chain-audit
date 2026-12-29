@@ -455,10 +455,11 @@ func (v *Verifier) npmHash(ctx context.Context, c *model.Component) ([]*model.Fi
 	copies := slices.SortedFunc(slices.Values(c.Entries()), func(a, b model.Copy) int { return strings.Compare(a.From, b.From) })
 	var out []*model.Finding
 	for _, e := range copies {
-		if v.npmOrigin(e.From) != originForeign {
+		from, by, foreign := v.npmDownload(c, e)
+		if !foreign {
 			continue
 		}
-		f, ok := v.npmForeign(ctx, c, e)
+		f, ok := v.npmForeign(ctx, c, model.Copy{From: from, Integrity: e.Integrity}, by)
 		if !ok {
 			return []*model.Finding{f}, HashResult{Status: HashOtherSource}
 		}
@@ -525,14 +526,38 @@ func (v *Verifier) npmTarball(c *model.Component, entries []model.Copy, tarball 
 	return nil
 }
 
+// npmDownload returns an address from which a lockfile entry is downloaded and which is
+// neither the registry nor accepted by the policy, and the registry of the settings
+// that leads there (by), if it is not the lockfile itself.
+func (v *Verifier) npmDownload(c *model.Component, e model.Copy) (from string, by *model.Registry, foreign bool) {
+	if v.npmOrigin(e.From) == originForeign {
+		return e.From, nil, true
+	}
+	for _, r := range e.Registries {
+		version, _, _ := strings.Cut(c.Version, "+")
+		if u := r.URL + "/" + c.FullName() + "/-/" + c.Name + "-" + version + ".tgz"; v.npmOrigin(u) == originForeign {
+			return u, &r, true
+		}
+	}
+	return "", nil, false
+}
+
 // npmForeign judges a lockfile entry that downloads the package from an address
 // that is neither the registry nor accepted by the policy. If the entry itself
 // has the SHA-512 value of the registry, an installer accepts only the file that
-// the registry has: the address is a mirror (ok) and no violation.
-func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.Copy) (f *model.Finding, ok bool) {
+// the registry has: the address is a mirror (ok) and no violation. by is the
+// registry of the settings that npm puts in place of the address in the lockfile.
+func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.Copy, by *model.Registry) (f *model.Finding, ok bool) {
 	lock, odd := sriDigests(e.Integrity...)
 	why, accept, differs := "", npmRegistries(c.FullName(), e.From, hashed(e.Integrity)), false
-	if npm.IsTarball(e.From) && len(lock["sha512"]) > 0 {
+	from, title := e.From, "Lockfile installs the package from outside the registry"
+	if by != nil {
+		if accept = nil; !strings.Contains(by.URL, "$") { // a variable is no address
+			accept = []string{by.URL}
+		}
+		from, title = by.URL+" (the registry in "+by.SetIn+")", "The project settings install the package from outside the registry"
+	}
+	if (npm.IsTarball(e.From) || by != nil) && len(lock["sha512"]) > 0 {
 		doc, err := npm.NewRegistry(v.Net).Version(ctx, c.FullName(), c.Version)
 		switch {
 		case errors.Is(err, netx.ErrNotFound):
@@ -542,21 +567,34 @@ func (v *Verifier) npmForeign(ctx context.Context, c *model.Component, e model.C
 		default:
 			algs, diff := compareSRI(e.Integrity, doc)
 			if diff == "" && !odd && slices.Contains(algs, "sha512") {
-				return mirror(c, e.From, accept, "the npm registry"), true
+				f = mirror(c, from, accept, "the npm registry")
+				if by != nil {
+					f.Title = "The project settings download the package from a mirror; the hash is the one of the registry"
+					f.Evidence = setIn(f.Evidence, by)
+				}
+				return f, true
 			}
 			why, accept, differs = ", and its hash is not the one of the registry", nil, true
 		}
 	}
-	ev := source(e.From, accept)
+	ev := setIn(source(e.From, accept), by)
 	if differs {
 		ev["hash_differs"] = true
 	}
 	return &model.Finding{
 		ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Rule: "lockfile-source", Component: c.PURL,
 		Severity: model.SevHigh, Module: "M3", Evidence: ev,
-		Title:  "Lockfile installs the package from outside the registry",
-		Detail: fmt.Sprintf("%s is downloaded from %s, not from the npm registry%s; add the mirror to the policy (registries) or an exception if this source is intended", c.FullName(), e.From, why),
+		Title:  title,
+		Detail: fmt.Sprintf("%s is downloaded from %s, not from the npm registry%s; add the mirror to the policy (registries) or an exception if this source is intended", c.FullName(), from, why),
 	}, false
+}
+
+// setIn adds the settings file that names the source, nil for the lockfile.
+func setIn(ev map[string]any, by *model.Registry) map[string]any {
+	if by != nil {
+		ev["url"], ev["declared_in"] = by.URL, by.SetIn
+	}
+	return ev
 }
 
 // isWeb reports whether the address is a web address, not a folder or git.

@@ -117,6 +117,16 @@ type Component struct {
 type Copy struct {
 	From      string // download URL (npm) or package index (Python)
 	Integrity []string
+	// Registries are those that the settings of the project (.npmrc) put in place of
+	// From; there can be several if it is not known which of them counts
+	Registries []Registry
+	Bundled    bool // npm: it is part of the file of another package
+}
+
+// Registry is a package registry that a settings file of the project names.
+type Registry struct {
+	URL   string // without credentials
+	SetIn string // name of the file
 }
 
 // Entries returns the lockfile entries of the component.

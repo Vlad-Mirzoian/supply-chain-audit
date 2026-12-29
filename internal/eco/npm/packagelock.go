@@ -30,6 +30,7 @@ type lockPkg struct {
 	DevDependencies      map[string]string `json:"devDependencies"`
 	OptionalDependencies map[string]string `json:"optionalDependencies"`
 	PeerDependencies     map[string]string `json:"peerDependencies"`
+	BundleDependencies   any               `json:"bundleDependencies"` // a list of names
 	HasInstallScript     bool              `json:"hasInstallScript"`
 }
 
@@ -335,6 +336,7 @@ func (l *lockV2) checkLinks() {
 // addNodes adds the installed packages of the selected scopes.
 func (l *lockV2) addNodes() {
 	var noVersion []string
+	bundled := l.bundled()
 	for _, p := range sortedKeys(l.pk) {
 		e := l.pk[p]
 		if e.Link || !strings.Contains(p, "node_modules/") {
@@ -358,9 +360,60 @@ func (l *lockV2) addNodes() {
 			c.Integrity = []string{e.Integrity}
 		}
 		c.Licenses = licenseList(e.License)
-		l.ids[p] = addScoped(l.g, c).PURL
+		n := addScoped(l.g, c)
+		n.Copies[len(n.Copies)-1].Bundled = bundled[p]
+		l.ids[p] = n.PURL
 	}
 	reportNoVersion(l.g, l.md.file, noVersion)
+}
+
+// bundled returns the paths of the packages that are in the file of another package,
+// so that npm does not download them. Like npm it follows the bundleDependencies of
+// that package; the mark inBundle of an entry has no effect on npm.
+func (l *lockV2) bundled() map[string]bool {
+	out := map[string]bool{}
+	paths := sortedKeys(l.pk)
+	for _, by := range paths {
+		names, _ := l.pk[by].BundleDependencies.([]any)
+		if l.isProject(by) || len(names) == 0 {
+			continue
+		}
+		folder := by + "/node_modules/"
+		var todo []string
+		for _, n := range names {
+			if s, ok := n.(string); ok {
+				todo = append(todo, folder+s)
+			}
+		}
+		for len(todo) > 0 {
+			p := todo[0]
+			todo = todo[1:]
+			if _, ok := l.pk[p]; ok && !out[p] {
+				out[p] = true
+				todo = append(todo, l.bundledWith(p, folder, paths)...)
+			}
+		}
+	}
+	return out
+}
+
+// bundledWith returns the packages that are bundled if the one at path p is: those
+// inside it, and those beside it in the folder that it needs.
+func (l *lockV2) bundledWith(p, folder string, paths []string) []string {
+	var out []string
+	inside := p + "/node_modules/"
+	for i := sort.SearchStrings(paths, inside); i < len(paths) && strings.HasPrefix(paths[i], inside); i++ {
+		out = append(out, paths[i])
+	}
+	e := l.pk[p]
+	for _, deps := range []map[string]string{e.Dependencies, e.OptionalDependencies, e.PeerDependencies} {
+		for _, n := range sortedKeys(deps) {
+			if to, ok := l.resolve(p, n); ok && strings.HasPrefix(to, folder) {
+				out = append(out, to)
+			}
+		}
+	}
+	return out
 }
 
 // addEdges adds the dependencies of the entry at path p to the node id. Its

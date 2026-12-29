@@ -6,6 +6,13 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+### Security
+
+- npm, yarn, pnpm: the registry that the settings of the project name is checked like an address in the lockfile (`.npmrc`, `.yarnrc`, `.yarnrc.yml`,
+  `pnpm-workspace.yaml`). A package manager downloads from there although the lockfile names the public registry or no address. `PASS` → `FAIL`
+  if the lockfile has no SHA-512 value of the registry for the package, `PASS` → warning if it has one. Settings that `ssca` cannot follow make the
+  result incomplete. If the registry is yours, name it in the policy (`registries` or `internal.registry`).
+
 ## [1.7.0] - 2026-12-28
 
 This version makes the first scan of an existing project easier: the printed summary says what to do, `ssca accept` lets known vulnerabilities
