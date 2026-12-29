@@ -81,7 +81,7 @@ func loadPipfile(ctx context.Context, pr *project, root *model.Component, opt co
 		p.addSection("develop", lf.Develop, model.ScopeDev)
 	}
 	if opt.Net != nil {
-		p.addEdges(ctx, newSource(opt.Net))
+		p.addEdges(ctx, newSource(opt.Net, pr.env))
 	}
 	direct, dev := pipfileDirect(pr.dir)
 	checkPipfile(g, pr, direct, dev, lf.Default, lf.Develop, opt.IncludeDev)

@@ -67,6 +67,9 @@ func (g *Graph) HideUsers() {
 	}
 	hideAll(g.Incomplete)
 	hideAll(g.Notes)
+	if g.NotApplicable != nil {
+		hideAll(g.NotApplicable.Requirements)
+	}
 }
 
 // variable matches a variable of a shell or a CI system in an address.

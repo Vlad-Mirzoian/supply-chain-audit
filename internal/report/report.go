@@ -55,11 +55,15 @@ type Report struct {
 	// component comes into the project.
 	BroughtInBy func(purl string) []string `json:"-"`
 
-	Incomplete []string        `json:"incomplete,omitempty"`
-	Notes      []string        `json:"notes,omitempty"`
-	Decision   policy.Decision `json:"decision"`
-	CRA        []CRACandidate  `json:"cra_article14_candidates"`
-	Counters   map[string]int  `json:"counters"`
+	Incomplete []string `json:"incomplete,omitempty"`
+	// NotApplicable are dependencies of the project for another version of Python or
+	// another platform, which were not analysed.
+	NotApplicable *model.NotApplicable `json:"not_applicable,omitempty"`
+
+	Notes    []string        `json:"notes,omitempty"`
+	Decision policy.Decision `json:"decision"`
+	CRA      []CRACandidate  `json:"cra_article14_candidates"`
+	Counters map[string]int  `json:"counters"`
 	// HashCheck counts the components by outcome of the lockfile hash check
 	// (integrity.Hash* values), so that unchecked components are visible.
 	HashCheck  map[string]int     `json:"hash_check"`
@@ -337,10 +341,16 @@ const (
 	headFixed      = "Fixed versions of vulnerable components"
 	headDirect     = "Direct dependencies with the highest subtree risk"
 	headCRA        = "CRA Article 14 candidates (actively exploited)"
+	headOther      = "Dependencies for another environment (%d)"
 )
 
 // uncoveredNote introduces the files that were not read.
 const uncoveredNote = "The packages of these files were not checked, so the verdict says nothing about them."
+
+// otherNote introduces the dependencies that were left out because of their condition.
+func (r *Report) otherNote() string {
+	return "The analysis is for " + r.NotApplicable.Environment + ". The conditions of these dependencies do not hold there, so the packages were not checked."
+}
 
 // fixedNote says how far the table of fixed versions can be relied on: it
 // repeats the advisories and is no instruction to install the version.
@@ -435,6 +445,7 @@ func (r *Report) Markdown() string {
 		b.WriteString("\n" + h + "\n")
 	}
 	b.WriteString(uncoveredMarkdown(r.uncovered()))
+	b.WriteString(r.otherMarkdown())
 	if len(r.Decision.Violations) > 0 {
 		b.WriteString("\n### " + headViolations + "\n\n| Rule | Component / file | Finding | Message |\n|---|---|---|---|\n")
 		for _, g := range rows(r.Decision.Violations) {
@@ -493,6 +504,18 @@ func (r *Report) Markdown() string {
 
 // icons mark the verdicts in the summaries.
 var icons = map[string]string{"PASS": "✅", "FAIL": "❌", "INCOMPLETE": "⚠️"}
+
+// otherMarkdown is the section about the dependencies for other environments.
+func (r *Report) otherMarkdown() string {
+	if r.NotApplicable == nil {
+		return ""
+	}
+	s := fmt.Sprintf("\n### "+headOther+"\n\n%s\n\n", len(r.NotApplicable.Requirements), r.otherNote())
+	for _, q := range r.NotApplicable.Requirements {
+		s += "- " + code(q) + "\n"
+	}
+	return s
+}
 
 // uncoveredMarkdown is the section about the lockfiles that were not read.
 func uncoveredMarkdown(open []Uncovered, ignored string) string {
@@ -703,6 +726,9 @@ var page = template.Must(template.New("r").Funcs(template.FuncMap{
 {{range .}}<tr><td>{{.File}}</td><td>{{.Tool}}</td><td>{{.Reason}}</td></tr>
 {{end}}</table>{{end}}
 {{with .IgnoredNote}}<p>{{.}}</p>{{end}}
+{{with .NotApplicable}}<h2>{{printf $.Head.Other (len .Requirements)}}</h2><p>{{$.Head.OtherNote}}</p><ul>
+{{range .Requirements}}<li><code>{{.}}</code></li>
+{{end}}</ul>{{end}}
 {{with .Decision.Violations}}<h2>{{$.Head.Violations}}</h2><table><tr><th>Rule</th><th>Component / file</th><th>Finding</th><th>Message</th></tr>
 {{range rows .}}<tr><td>{{rule .}}</td><td>{{template "places" .Places}}</td><td>{{.Finding}}</td><td>{{.Message}}</td></tr>
 {{end}}</table>{{end}}
@@ -759,7 +785,7 @@ type htmlView struct {
 	RemainingLine          string
 }
 
-type headings struct{ Uncovered, UncoveredNote, Violations, Warnings, Excepted, Fixed, FixedNote, Direct, CRA string }
+type headings struct{ Uncovered, UncoveredNote, Other, OtherNote, Violations, Warnings, Excepted, Fixed, FixedNote, Direct, CRA string }
 
 // HTML renders a static HTML report.
 func (r *Report) HTML() ([]byte, error) {
@@ -771,6 +797,9 @@ func (r *Report) HTML() ([]byte, error) {
 			Fixed: headFixed, FixedNote: fixedNote, Direct: headDirect, CRA: headCRA}}
 	v.NotCovered, v.IgnoredNote = r.uncovered()
 	v.RemainingLine = remainingLine(r)
+	if v.Head.Other = headOther; r.NotApplicable != nil {
+		v.Head.OtherNote = r.otherNote()
+	}
 	for _, f := range r.FixedVersions {
 		v.FixedIn[f.PURL] = f.Version
 	}

@@ -320,3 +320,32 @@ func TestManyRemainingVulnerabilities(t *testing.T) {
 		t.Errorf("got:\n%s", got)
 	}
 }
+
+// Dependencies for another environment are named in every report, and the verdict stays.
+func TestNotApplicable(t *testing.T) {
+	report := func(env string, reqs ...string) *Report {
+		return &Report{Project: Project{Root: "pkg:pypi/app@1.0", Ecosystem: "pypi"}, Decision: policy.Decision{Verdict: "PASS"},
+			NotApplicable: &model.NotApplicable{Environment: "Linux x86-64 with Python " + env, Requirements: reqs}}
+	}
+	r := report("3.12", "requirements.txt: a ; python_version < '3.8'")
+	if got := text(r.Terminal(false)); !strings.HasPrefix(got, "PASS app 1.0") || !strings.Contains(got, "\nNot checked, because it is not for Linux x86-64 with Python 3.12: 1 dependency (requirements.txt: a ; python_version < '3.8').\n") {
+		t.Errorf("got:\n%s", got)
+	}
+	html, err := r.HTML()
+	const note = "The analysis is for Linux x86-64 with Python 3.12. The conditions of these dependencies do not hold there, so the packages were not checked."
+	if md := r.Markdown(); err != nil || !strings.Contains(md, "\n### Dependencies for another environment (1)\n\n"+note+"\n\n- `requirements.txt: a ; python_version < '3.8'`\n") ||
+		!strings.Contains(string(html), "<h2>Dependencies for another environment (1)</h2><p>"+note+"</p><ul>\n<li><code>requirements.txt: a ; python_version &lt; &#39;3.8&#39;</code></li>") {
+		t.Errorf("%v\n%s\n%s", err, md, html)
+	}
+
+	o := &Overview{}
+	o.Add(".", report("3.12", "x: a", "x: b"))
+	o.Add("api", report("3.12", "x: c", "x: d"))
+	o.Add("web", report("3.13", "x: e"))
+	if got := text(o.Terminal(false)); !strings.Contains(got, "with Python 3.12: 4 dependencies (x: a, x: b, api/x: c and 1 more).\n") || !strings.Contains(got, "with Python 3.13: 1 dependency (web/x: e).\n") {
+		t.Errorf("got:\n%s", got)
+	}
+	if got := text(o.Terminal(true)); !strings.Contains(got, "(x: a, x: b, api/x: c, api/x: d)") {
+		t.Errorf("got:\n%s", got)
+	}
+}

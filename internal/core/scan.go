@@ -508,6 +508,7 @@ func (s *scan) decide() {
 	// after the VEX statements and in the order of the scores
 	s.r.FixedVersions = s.fixedVersions(scores)
 	s.r.TopDirect = risk.TopDirect(s.g, scores)
+	s.r.NotApplicable = s.g.NotApplicable
 	s.r.Notes = slices.Concat(s.g.Notes, s.reachNotes, s.vexNotes)
 	for _, d := range s.dismissed {
 		s.r.Notes = append(s.r.Notes, "typosquat dismissed: "+d)

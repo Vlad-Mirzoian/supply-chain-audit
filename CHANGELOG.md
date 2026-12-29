@@ -14,11 +14,22 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
   result incomplete. If the registry is yours, name it in the policy (`registries` or `internal.registry`).
 - `PASS` → `INCOMPLETE`: an answer of OSV in a form that `ssca` does not know, and an advisory whose versions do not include the version it was
   returned for. Before, such advisories were left out and only counted in `report.json`.
+- Python without a lockfile: the conditions of the dependencies are evaluated for a version of Python that the project supports (`requires-python`,
+  `python` of Poetry, `python_requires` of `setup.cfg`). Before, it was always 3.12, and a project for 3.13 could pass without its packages.
+- Requirements files: a last line that ends with a backslash is read, and a comment after a backslash ends the line, as in pip. Before, such
+  packages were left out.
 
 ### Added
 
 - `scan` names the vulnerabilities that the policy neither stops nor warns about, by package and with the fixed version, also if the verdict is
   `PASS`. `--verbose` lists each of them; `summary.md` and `report.html` have their number.
+- Python without a lockfile: direct dependencies whose condition does not hold (`; sys_platform == "win32"`) are named in the summary and the
+  reports (`not_applicable` in `report.json`). They are not checked, and the verdict does not change.
+
+### Fixed
+
+- Python without a lockfile: of two pins of a package with conditions the one that holds is used, not the last one. A `;` in `install_requires` of
+  `setup.cfg` begins a condition, unless the list is on one line.
 
 ## [1.7.0] - 2026-12-28
 

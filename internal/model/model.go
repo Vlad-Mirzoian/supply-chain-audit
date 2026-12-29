@@ -235,6 +235,16 @@ type Graph struct {
 	// Unread are the project files with dependencies that are not in the graph,
 	// because it was built from another file.
 	Unread []Unread `json:"unread,omitempty"`
+	// NotApplicable are dependencies of the project itself that are not in the graph,
+	// because their condition does not hold in the environment of the analysis.
+	NotApplicable *NotApplicable `json:"not_applicable,omitempty"`
+}
+
+// NotApplicable are the requirements of a Python project without a lockfile that are
+// for another version of Python or another platform.
+type NotApplicable struct {
+	Environment  string   `json:"environment"`  // of the analysis
+	Requirements []string `json:"requirements"` // with the file that has them
 }
 
 // Unread is a project file with dependencies that the graph does not have.

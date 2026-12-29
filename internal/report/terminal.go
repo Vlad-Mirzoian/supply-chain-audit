@@ -239,6 +239,7 @@ func (t *terminal) end(remarks []string) {
 	if dev > 0 {
 		t.add(PlainLine, "Vulnerabilities of %d development and test %s are not reported (--include-dev reports them).", dev, plural(dev, "package", "packages"))
 	}
+	t.notApplicable()
 	if excepted > 0 {
 		t.add(PlainLine, "Accepted by exceptions of the policy: %d.", excepted)
 	}
@@ -252,6 +253,31 @@ func (t *terminal) end(remarks []string) {
 	}
 	if p := t.parts[0].Policy; p.Source != "" && p.Source != "built-in" || p.Forced {
 		t.add(PlainLine, "Policy: %s.", p.Describe())
+	}
+}
+
+// notApplicable names the dependencies that were left out because of their condition.
+func (t *terminal) notApplicable() {
+	var order []string
+	left := map[string][]string{}
+	for _, p := range t.parts {
+		if p.NotApplicable == nil {
+			continue
+		}
+		env := p.NotApplicable.Environment
+		if left[env] == nil {
+			order = append(order, env)
+		}
+		for _, s := range p.NotApplicable.Requirements {
+			if p.path != "" && p.path != folder(".") {
+				s = p.path + "/" + s
+			}
+			left[env] = append(left[env], s)
+		}
+	}
+	for _, env := range order {
+		n := len(left[env])
+		t.add(PlainLine, "Not checked, because %s not for %s: %d %s (%s).", plural(n, "it is", "they are"), env, n, plural(n, "dependency", "dependencies"), firstOf(left[env], t.names))
 	}
 }
 

@@ -1,6 +1,9 @@
 package pypi
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The results are those of packaging, the library of pip. A marker that pip
 // refuses and a condition on a value that is not known count as met.
@@ -35,6 +38,24 @@ func TestEvalMarker(t *testing.T) {
 	for marker, want := range map[string]bool{`sys_platform == "win32"`: true, `sys_platform == "win32" and extra == "a"`: true, `extra == "a" and extra != "b"`: false, `extra == "c"`: false} {
 		if got := EvalMarkerAnyEnv(marker, []string{"a", "b"}); got != want {
 			t.Errorf("any environment: %s: %v", marker, got)
+		}
+	}
+}
+
+// The conditions are evaluated for a version of Python that the project supports.
+func TestEnvironmentFor(t *testing.T) {
+	for specs, want := range map[string]string{
+		"": "3.12 3.12.3", ">=3.9": "3.12 3.12.3", ">=3.8,<4": "3.12 3.12.3", "*": "3.12 3.12.3", "^3.10": "3.12 3.12.3", ">3.12": "3.12 3.12.3",
+		">=3.12.4": "3.12 3.12.99", ">=3.13": "3.13 3.13.99", "^3.14": "3.14 3.14.99", ">= 3.13, != 3.13.5": "3.13 3.13.99", "~=3.13.2": "3.13 3.13.99", "==3.13.*": "3.13 3.13.99",
+		"==3.13.2": "3.13 3.13.2", "3.13": "3.13 3.13.0", "<3.12": "3.11 3.11.99", ">=3.8,<3.11": "3.10 3.10.99", "~3.10": "3.10 3.10.99", "3.9.*||3.11.*": "3.11 3.11.99", "<3": "2.7 2.7.99",
+		">=3.9;<3.12": "3.11 3.11.99", ">=3.13;^3.11": "3.13 3.13.99", ">=3.13;<3.10": "3.12 3.12.3", "three": "3.12 3.12.3", ">=3.13;three": "3.13 3.13.99", ">=4": "3.12 3.12.3",
+	} {
+		var list []string
+		if specs != "" {
+			list = strings.Split(specs, ";")
+		}
+		if e := environmentFor(list); e.version+" "+e.full != want {
+			t.Errorf("%s: %+v, want %s", specs, e, want)
 		}
 	}
 }

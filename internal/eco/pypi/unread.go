@@ -39,7 +39,7 @@ func (p *project) unread(g *model.Graph, includeDev bool) []model.Unread {
 	for _, f := range files {
 		rq := &requirements{constraints: map[string][]string{}, seen: map[string]bool{}}
 		full := filepath.Join(p.dir, f)
-		lines, skipped, err := readRequirements(p.root, full, rq.seen, &rq.repos)
+		lines, skipped, err := p.readRequirements(full, rq.seen, &rq.repos)
 		if err != nil {
 			out = append(out, model.Unread{File: f, Reason: fmt.Sprintf("it cannot be read: %v", err)})
 			continue
@@ -102,7 +102,7 @@ func (p *project) requirementFiles(includeDev bool) []string {
 func (rq *requirements) missing(versions map[string][]string, self string) (missing []string, n int) {
 	seen := map[string]bool{}
 	for _, l := range rq.lines {
-		if l.Name == self || l.optional || !EvalMarker(l.Marker, nil) {
+		if l.Name == self || l.optional {
 			continue
 		}
 		n++

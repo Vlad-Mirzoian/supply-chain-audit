@@ -183,7 +183,7 @@ func TestPipfileUnversioned(t *testing.T) {
 // reported instead of being read as other requirements.
 func TestMalformedAndDirectReferences(t *testing.T) {
 	dir := writeProject(t, map[string]string{"requirements.txt": "requests==2.32.3\nfoo ===== 1\npkg[extra; python_version < \"3\"\n"})
-	_, skipped, err := readRequirements(dir, filepath.Join(dir, "requirements.txt"), map[string]bool{}, nil)
+	_, skipped, err := openProject("", dir).readRequirements(filepath.Join(dir, "requirements.txt"), map[string]bool{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,10 +200,12 @@ local = {path = "../local"}
 pinned = {version = "1.2.3", extras = ["x"]}
 multi = [{version = "1", python = "<3.9"}, {version = "2", python = ">=3.9"}]
 `}))
-	lines, skipped := pr.py.deps()
+	lines, skipped := pr.py.deps(pr.env)
 	var got []string
 	for _, l := range lines {
-		got = append(got, l.Name+l.Spec)
+		if !l.elsewhere {
+			got = append(got, l.Name+l.Spec)
+		}
 	}
 	if g := strings.Join(got, " "); g != "requests>=2 flask>=3.0,<4 multi==2 pinned==1.2.3" {
 		t.Errorf("requirements %s", g)
@@ -244,9 +246,12 @@ func TestPoetryTables(t *testing.T) {
 		`7`:                                                                     "skipped",
 	} {
 		pr := openProject("", writeProject(t, map[string]string{"pyproject.toml": "[tool.poetry.dependencies]\na = " + text + "\n"}))
-		lines, skipped := pr.py.deps()
+		lines, skipped := pr.py.deps(pr.env)
 		var got []string
 		for _, l := range lines {
+			if l.elsewhere {
+				continue
+			}
 			s := l.Name
 			if len(l.Extras) > 0 {
 				s += "[" + strings.Join(l.Extras, ",") + "]"

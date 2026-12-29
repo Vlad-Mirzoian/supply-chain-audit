@@ -142,22 +142,25 @@ type Requirement struct {
 	Hashes []string
 	URL    bool
 
-	elsewhere bool // the marker does not hold in the environment of the analysis
+	elsewhere bool // the condition does not hold in the environment of the analysis
 }
 
 var reqRe = regexp.MustCompile(`^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*(\(?[^;@]*\)?)?\s*(@[^;]*)?\s*(;.*)?$`)
 
 // ParseRequirement parses "name[extra]>=1.0; marker".
-func ParseRequirement(s string) (Requirement, bool) {
+func ParseRequirement(s string) (Requirement, bool) { return standard.parse(s) }
+
+// parse is ParseRequirement for the project of an environment.
+func (e Environment) parse(s string) (Requirement, bool) {
 	m := reqRe.FindStringSubmatch(s)
 	if m == nil {
 		return Requirement{}, false
 	}
 	r := Requirement{Name: Normalise(m[1])}
 	if m[2] != "" {
-		for _, e := range strings.Split(strings.Trim(m[2], "[]"), ",") {
-			if e = strings.TrimSpace(e); e != "" {
-				r.Extras = append(r.Extras, e)
+		for _, x := range strings.Split(strings.Trim(m[2], "[]"), ",") {
+			if x = strings.TrimSpace(x); x != "" {
+				r.Extras = append(r.Extras, x)
 			}
 		}
 	}
@@ -167,7 +170,7 @@ func ParseRequirement(s string) (Requirement, bool) {
 		r.Marker = strings.TrimSpace(m[5][1:])
 	}
 	// a ";" belongs to an address unless a space is before it
-	r.elsewhere = (!r.URL || strings.TrimRight(m[4], " \t") != m[4]) && !EvalMarker(r.Marker, nil)
+	r.elsewhere = (!r.URL || strings.TrimRight(m[4], " \t") != m[4]) && !e.EvalMarker(r.Marker, nil)
 	return r, true
 }
 
