@@ -6,18 +6,27 @@ follow [Semantic Versioning](https://semver.org/). Dates are those of the releas
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-30
+
+A `PASS` was possible without a word for a project that `ssca` had not checked completely or that installs packages from another registry. This version
+closes the cases that are known, and `PASS` names the vulnerabilities that are left. A project that passed before can fail or be incomplete.
+
 ### Security
 
 - npm, yarn, pnpm: the registry that the settings of the project name is checked like an address in the lockfile (`.npmrc`, `.yarnrc`, `.yarnrc.yml`,
   `pnpm-workspace.yaml`). A package manager downloads from there although the lockfile names the public registry or no address. `PASS` → `FAIL`
   if the lockfile has no SHA-512 value of the registry for the package, `PASS` → warning if it has one. Settings that `ssca` cannot follow make the
-  result incomplete. If the registry is yours, name it in the policy (`registries` or `internal.registry`).
+  result incomplete. If the registry is yours, name it in the policy (`registries` or `internal.registry`). Projects with pnpm can need this entry
+  for the first time, because a pnpm-lock.yaml does not name the registry.
 - `PASS` → `INCOMPLETE`: an answer of OSV in a form that `ssca` does not know, and an advisory whose versions do not include the version it was
   returned for. Before, such advisories were left out and only counted in `report.json`.
 - Python without a lockfile: the conditions of the dependencies are evaluated for a version of Python that the project supports (`requires-python`,
   `python` of Poetry, `python_requires` of `setup.cfg`). Before, it was always 3.12, and a project for 3.13 could pass without its packages.
 - Requirements files: a last line that ends with a backslash is read, and a comment after a backslash ends the line, as in pip. Before, such
   packages were left out.
+
+### Changed: the verdict
+
 - `FAIL` → warning: `git fetch` of a pull request in a workflow with a privileged trigger, if no step of the job puts the fetched code into the work
   tree (`git checkout`, `git merge` and similar) or runs a local action. `gh pr checkout` and `actions/checkout` are judged as before.
 
@@ -344,7 +353,8 @@ A project that passed with 1.3.1 can end with `INCOMPLETE` (exit code 2) in this
 First public version: dependency graph, SBOMs, vulnerabilities, integrity and provenance, package risk, CI audit, policy and reports for
 npm, PyPI and Maven.
 
-[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.7.0...main
+[Unreleased]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.7.1...main
+[1.7.1]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.3...v1.6.0
 [1.5.3]: https://github.com/Vlad-Mirzoian/supply-chain-audit/compare/v1.5.2...v1.5.3
