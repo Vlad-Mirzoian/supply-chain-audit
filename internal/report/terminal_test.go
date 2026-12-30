@@ -1,6 +1,7 @@
 package report
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -245,5 +246,106 @@ func TestTerminalVerbose(t *testing.T) {
 	}
 	if got := text(mirrored(395).Terminal(true)); !strings.Contains(got, "p394 1") {
 		t.Error("not every package of a group is named")
+	}
+}
+
+// PASS names the vulnerabilities that no rule of the policy is about. Those that a rule
+// judges, that an exception accepts or a VEX statement suppresses are not repeated.
+func TestRemainingVulnerabilities(t *testing.T) {
+	const a, b, c, d, e, f, g = "pkg:npm/a@1.0.0", "pkg:npm/%40s/b@2.0.0", "pkg:npm/c@1.0.0", "pkg:npm/d@1.0.0", "pkg:npm/e@1.0.0", "pkg:npm/f@1.0.0", "pkg:npm/g@1.0.0"
+	vuln := func(c, id, sev string, fixed ...string) *model.Finding {
+		return &model.Finding{ID: id, Kind: model.KindVulnerability, Component: c, Severity: sev, Title: "title of " + id, Vuln: &model.Vulnerability{ID: id, Fixed: fixed}}
+	}
+	report := func() *Report {
+		r := &Report{Project: Project{Root: "pkg:npm/shop@1.0.0", Ecosystem: "npm"}, Decision: policy.Decision{Verdict: "PASS"},
+			Findings: []*model.Finding{vuln(b, "GHSA-B1", model.SevHigh, "2.1.0"), vuln(c, "GHSA-C1", model.SevHigh), vuln(d, "GHSA-D1", model.SevHigh), vuln(e, "GHSA-E1", model.SevHigh),
+				vuln(a, "GHSA-A1", model.SevMedium), vuln(b, "GHSA-B2", model.SevMedium), vuln(f, "GHSA-F1", model.SevMedium), vuln(f, "GHSA-F2", model.SevLow), vuln(g, "GHSA-G1", model.SevLow),
+				{ID: "SSCA-LOCKFILE-SOURCE", Kind: model.KindIntegrity, Component: g, Severity: model.SevHigh, Title: "source", Evidence: map[string]any{"declared_in": ".npmrc"}}},
+			Scores:        []*model.Score{{PURL: b, CRS: 30, Band: model.SevMedium}},
+			FixedVersions: []model.FixedVersion{{PURL: b, Version: "2.1.0", Fixes: []string{"GHSA-B1"}, Remaining: []string{"GHSA-B2"}}}}
+		r.Findings[3].Suppressed = true
+		direct := model.NewComponent(model.NPM, "", "a", "1.0.0")
+		direct.Direct, direct.Scope = true, model.ScopeRuntime
+		r.Components = []*model.Component{direct}
+		r.Decision.Warnings = []policy.Violation{{Rule: "band-high", Component: c, Message: "CRS 59 (high)"}, {Rule: "integrity-failure", Component: a, Finding: "SSCA-X", Message: "mirror"}}
+		r.Decision.Excepted = []policy.Violation{{Rule: "x", Component: d, Finding: "GHSA-D1"}, {Rule: "x", Component: f, Finding: "GHSA-F1"}}
+		return r
+	}
+	r := report()
+	const head = "\nVulnerabilities that the policy does not stop (5 in 4 packages)\n"
+	const short = head + "  @s/b 2.0.0: 2 vulnerabilities, the worst is high; risk score 30 of 100; 2.1.0 fixes 1 of 2 vulnerabilities\n" +
+		"  a 1.0.0 (direct): 1 vulnerability, the worst is medium\n  f 1.0.0: 1 vulnerability, the worst is low\n  g 1.0.0: 1 vulnerability, the worst is low\n\n"
+	if got := text(r.Terminal(false)); !strings.Contains(got, short) {
+		t.Errorf("got:\n%s\nwant:\n%s", got, short)
+	}
+	const long = "    high vulnerability GHSA-B1: title of GHSA-B1\n      fixed in 2.1.0; https://osv.dev/vulnerability/GHSA-B1\n    medium vulnerability GHSA-B2: title of GHSA-B2\n      https://osv.dev/vulnerability/GHSA-B2\n"
+	if got := text(r.Terminal(true)); !strings.Contains(got, head) || !strings.Contains(got, long) || strings.Contains(got, "GHSA-E1") {
+		t.Errorf("with --verbose:\n%s\nwant:\n%s", got, long)
+	}
+	line := "Vulnerabilities that the policy does not stop: 5 vulnerabilities, the worst is high, in 4 packages."
+	html, err := r.HTML()
+	if md := r.Markdown(); err != nil || !strings.Contains(md, "\n"+line+"\n") || !strings.Contains(string(html), "<p>"+line+"</p>") {
+		t.Errorf("%v; no line %q in:\n%s", err, line, md)
+	}
+
+	// a package that stops the build is shown there; a source in a settings file is not the package
+	r.Decision.Violations = []policy.Violation{{Rule: "integrity-failure", Component: b, Finding: "SSCA-HASH-MISMATCH", Message: "hash"}, {Rule: "integrity-failure", Component: g, Finding: "SSCA-LOCKFILE-SOURCE", Message: "source"}}
+	if got := text(r.Terminal(false)); !strings.Contains(got, "does not stop (3 in 3 packages)\n  a 1.0.0") || !strings.Contains(got, "  g 1.0.0: 1 vulnerability") {
+		t.Errorf("got:\n%s", got)
+	}
+
+	// several projects: every package once
+	o := &Overview{}
+	o.Add(".", report())
+	o.Add("api", report())
+	if got := text(o.Terminal(false)); !strings.Contains(got, short) {
+		t.Errorf("got:\n%s\nwant:\n%s", got, short)
+	}
+	html, err = o.HTML()
+	if md := o.Markdown(); err != nil || !strings.Contains(md, "\n"+line+"\n") || !strings.Contains(string(html), "<p>"+line+"</p>") {
+		t.Errorf("%v; no line %q in:\n%s", err, line, md)
+	}
+}
+
+func TestManyRemainingVulnerabilities(t *testing.T) {
+	r := &Report{Decision: policy.Decision{Verdict: "PASS"}}
+	for i := range 40 {
+		purl := fmt.Sprintf("pkg:npm/p%02d@1.0.0", i)
+		r.Findings = append(r.Findings, &model.Finding{ID: "GHSA-1", Component: purl, Severity: model.SevLow, Vuln: &model.Vulnerability{}})
+	}
+	if got := text(r.Terminal(false)); !strings.Contains(got, "(40 in 40 packages)\n  p00 1.0.0: ") || !strings.Contains(got, "  p04 1.0.0: 1 vulnerability, the worst is low\n  and 35 more packages, which --verbose shows\n") {
+		t.Errorf("got:\n%s", got)
+	}
+	if got := text(r.Terminal(true)); !strings.Contains(got, "  p39 1.0.0: ") {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
+// Dependencies for another environment are named in every report, and the verdict stays.
+func TestNotApplicable(t *testing.T) {
+	report := func(env string, reqs ...string) *Report {
+		return &Report{Project: Project{Root: "pkg:pypi/app@1.0", Ecosystem: "pypi"}, Decision: policy.Decision{Verdict: "PASS"},
+			NotApplicable: &model.NotApplicable{Environment: "Linux x86-64 with Python " + env, Requirements: reqs}}
+	}
+	r := report("3.12", "requirements.txt: a ; python_version < '3.8'")
+	if got := text(r.Terminal(false)); !strings.HasPrefix(got, "PASS app 1.0") || !strings.Contains(got, "\nNot checked, because it is not for Linux x86-64 with Python 3.12: 1 dependency (requirements.txt: a ; python_version < '3.8').\n") {
+		t.Errorf("got:\n%s", got)
+	}
+	html, err := r.HTML()
+	const note = "The analysis is for Linux x86-64 with Python 3.12. The conditions of these dependencies do not hold there, so the packages were not checked."
+	if md := r.Markdown(); err != nil || !strings.Contains(md, "\n### Dependencies for another environment (1)\n\n"+note+"\n\n- `requirements.txt: a ; python_version < '3.8'`\n") ||
+		!strings.Contains(string(html), "<h2>Dependencies for another environment (1)</h2><p>"+note+"</p><ul>\n<li><code>requirements.txt: a ; python_version &lt; &#39;3.8&#39;</code></li>") {
+		t.Errorf("%v\n%s\n%s", err, md, html)
+	}
+
+	o := &Overview{}
+	o.Add(".", report("3.12", "x: a", "x: b"))
+	o.Add("api", report("3.12", "x: c", "x: d"))
+	o.Add("web", report("3.13", "x: e"))
+	if got := text(o.Terminal(false)); !strings.Contains(got, "with Python 3.12: 4 dependencies (x: a, x: b, api/x: c and 1 more).\n") || !strings.Contains(got, "with Python 3.13: 1 dependency (web/x: e).\n") {
+		t.Errorf("got:\n%s", got)
+	}
+	if got := text(o.Terminal(true)); !strings.Contains(got, "(x: a, x: b, api/x: c, api/x: d)") {
+		t.Errorf("got:\n%s", got)
 	}
 }

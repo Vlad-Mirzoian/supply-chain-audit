@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -29,6 +30,7 @@ type pyproject struct {
 		Dependencies         []string            `toml:"dependencies"`
 		OptionalDependencies map[string][]string `toml:"optional-dependencies"`
 		Dynamic              []string            `toml:"dynamic"`
+		RequiresPython       string              `toml:"requires-python"`
 	} `toml:"project"`
 	DependencyGroups map[string][]any `toml:"dependency-groups"`
 	Tool             struct {
@@ -185,6 +187,7 @@ func (pp *pyproject) uvElsewhere(name string) bool {
 type project struct {
 	root  string // the folder whose files belong to the project (boundary.Root)
 	dir   string
+	env   Environment
 	py    pyproject // empty without a pyproject.toml or if err is set
 	err   error     // why pyproject.toml could not be read
 	notes []string
@@ -196,6 +199,7 @@ type project struct {
 
 func openProject(root, dir string) *project {
 	p := &project{root: cmp.Or(root, boundary.Root(dir)), dir: dir, seen: map[string]bool{}}
+	defer func() { p.env = environmentFor(p.pythons()) }()
 	if !common.Exists(dir, "pyproject.toml") {
 		return p
 	}
@@ -211,6 +215,27 @@ func openProject(root, dir string) *project {
 	return p
 }
 
+var cfgPython = regexp.MustCompile(`(?m)^python[_-]requires\s*[=:]\s*(\S.*)$`)
+
+// pythons returns the specifiers of the versions of Python that the project supports.
+func (p *project) pythons() (specs []string) {
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			specs = append(specs, s)
+		}
+	}
+	add(p.py.Project.RequiresPython)
+	poetry, _ := p.py.Tool.Poetry.Dependencies["python"].(string)
+	add(poetry)
+	if len(specs) == 0 {
+		cfg, _ := p.read("setup.cfg") // an error is named where its dependencies are read
+		if m := cfgPython.FindStringSubmatch(cfg); m != nil {
+			add(m[1])
+		}
+	}
+	return specs
+}
+
 // identity returns the name and version declared in pyproject.toml ([project]
 // or [tool.poetry]); without them the directory name and 0.0.0.
 func (p *project) identity() (name, version string) {
@@ -219,12 +244,13 @@ func (p *project) identity() (name, version string) {
 }
 
 // deps returns the runtime dependencies that pyproject.toml declares.
-func (pp *pyproject) deps() ([]reqLine, []string) {
+func (pp *pyproject) deps(env Environment) ([]reqLine, []string) {
 	var out []reqLine
 	var skipped []string
 	for _, d := range pp.Project.Dependencies {
-		r, ok := ParseRequirement(d)
-		if ok && r.elsewhere && (r.URL || pp.uvElsewhere(r.Name)) {
+		r, ok := env.parse(d)
+		if ok && r.elsewhere && (r.URL || validSpec(r.Spec)) {
+			out = append(out, reqLine{Requirement: r, text: d})
 			continue
 		}
 		if !ok || r.URL || !validSpec(r.Spec) {
@@ -246,7 +272,7 @@ func (pp *pyproject) deps() ([]reqLine, []string) {
 		if strings.EqualFold(n, "python") {
 			continue
 		}
-		lines, ok := poetryLines(n, pp.Tool.Poetry.Dependencies[n])
+		lines, ok := poetryLines(n, pp.Tool.Poetry.Dependencies[n], env)
 		if !ok {
 			skipped = append(skipped, n+" (tool.poetry.dependencies)")
 			continue
@@ -256,11 +282,10 @@ func (pp *pyproject) deps() ([]reqLine, []string) {
 	return out, skipped
 }
 
-// poetryLines returns a dependency of [tool.poetry.dependencies] as far as it
-// holds in the environment of the analysis. It is a constraint, a table or, for
-// several environments, a list of tables. It returns false for a dependency
-// without a version of an index (git, path, url).
-func poetryLines(name string, v any) ([]reqLine, bool) {
+// poetryLines returns a dependency of [tool.poetry.dependencies]. It is a
+// constraint, a table or, for several environments, a list of tables. It returns
+// false for a dependency without a version of an index (git, path, url).
+func poetryLines(name string, v any, env Environment) ([]reqLine, bool) {
 	var tables []map[string]any
 	switch v := v.(type) {
 	case string:
@@ -282,11 +307,13 @@ func poetryLines(name string, v any) ([]reqLine, bool) {
 		if !ok || !validSpec(spec) {
 			return nil, false
 		}
-		holds, extra := poetryHolds(t)
+		holds, extra := env.poetryHolds(t)
+		l := reqLine{Requirement: Requirement{Name: Normalise(name), Spec: spec, elsewhere: !holds}}
 		if !holds {
+			l.text = name + " " + ver + poetryCondition(t)
+			out = append(out, l)
 			continue
 		}
-		l := reqLine{Requirement: Requirement{Name: Normalise(name), Spec: spec}}
 		l.optional, _ = t["optional"].(bool)
 		l.optional = l.optional || extra
 		extras, _ := t["extras"].([]any)
@@ -304,21 +331,32 @@ func poetryLines(name string, v any) ([]reqLine, bool) {
 // is not understood holds, so that no dependency is lost. For Poetry
 // python = "3.12" and "<=3.12" include every 3.12.x. A condition on an extra
 // makes the dependency optional.
-func poetryHolds(t map[string]any) (holds, optional bool) {
+func (e Environment) poetryHolds(t map[string]any) (holds, optional bool) {
 	if python, _ := t["python"].(string); python != "" {
 		if !slices.ContainsFunc(strings.Split(python, "||"), func(s string) bool {
 			spec := poetrySpec(s)
-			return !validSpec(spec) || Satisfies(Env["python_version"], spec) || Satisfies(Env["python_full_version"], spec)
+			return !validSpec(spec) || Satisfies(e.version, spec) || Satisfies(e.full, spec)
 		}) {
 			return false, false
 		}
 	}
-	if platform, _ := t["platform"].(string); platform != "" && !strings.ContainsAny(platform, "|!=<>, ") && platform != Env["sys_platform"] {
+	if platform, _ := t["platform"].(string); platform != "" && !strings.ContainsAny(platform, "|!=<>, ") && platform != sysPlatform {
 		return false, false
 	}
 	markers, _ := t["markers"].(string)
-	holds, optional = EvalMarker(markers, nil), strings.Contains(markers, "extra")
+	holds, optional = e.EvalMarker(markers, nil), strings.Contains(markers, "extra")
 	return holds || optional, optional && !holds
+}
+
+// poetryCondition is the text of the conditions of a dependency table.
+func poetryCondition(t map[string]any) string {
+	var out []string
+	for _, k := range []string{"python", "platform", "markers"} {
+		if s, _ := t[k].(string); s != "" {
+			out = append(out, k+": "+s)
+		}
+	}
+	return " (" + strings.Join(out, "; ") + ")"
 }
 
 // poetrySpec converts caret/tilde constraints to PEP 440.

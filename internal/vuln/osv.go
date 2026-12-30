@@ -5,8 +5,10 @@ package vuln
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -96,9 +98,10 @@ type Matcher struct {
 	KEV   *KEV
 	mu    sync.Mutex
 	cache map[string]*OSV
-	// Rejected counts advisories returned by OSV that the local range check
-	// did not confirm (the ranges are checked again locally).
-	Rejected int
+	// Rejected names the advisories returned by OSV that the local range check did
+	// not confirm: "name@version (id)". Either OSV and ssca read the versions in
+	// different ways, or the records have a form that ssca does not know.
+	Rejected []string
 	// VulnScope selects the components whose vulnerabilities are reported
 	// (nil: all). Known-malicious versions (MAL- records) are reported for
 	// every component; for the others the vulnerability records are not even
@@ -187,6 +190,32 @@ type queryResult struct {
 	NextPageToken string `json:"next_page_token"`
 }
 
+// UnmarshalJSON returns an error for a result that has data, but not in "vulns". OSV
+// answers {} for a package without vulnerabilities, so with a field of another name
+// they would be lost without a message.
+func (r *queryResult) UnmarshalJSON(b []byte) error {
+	type plain queryResult
+	if err := json.Unmarshal(b, (*plain)(r)); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return err
+	}
+	if fields == nil {
+		return errors.New("a result is null")
+	}
+	if _, ok := fields["vulns"]; ok {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		if empty := []string{"null", `""`, "[]", "{}", "0", "false"}; name != "next_page_token" && !slices.Contains(empty, string(fields[name])) {
+			return fmt.Errorf("a result has %q and no vulns", name)
+		}
+	}
+	return nil
+}
+
 func (m *Matcher) queryBatch(ctx context.Context, qs []query) ([]queryResult, error) {
 	var resp struct {
 		Results []queryResult `json:"results"`
@@ -231,9 +260,7 @@ func (m *Matcher) findings(comps []*model.Component, ids [][]string) []*model.Fi
 				continue
 			}
 			if !r.covers(c, c.Version) { // re-check of the answer of OSV
-				m.mu.Lock()
-				m.Rejected++
-				m.mu.Unlock()
+				m.Rejected = append(m.Rejected, fmt.Sprintf("%s@%s (%s)", c.FullName(), c.Version, r.ID))
 				continue
 			}
 			out = append(out, m.finding(c, r))

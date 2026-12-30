@@ -33,22 +33,22 @@ var cfgKey = regexp.MustCompile(`^install[_-]requires\s*[=:]\s*(.*)$`)
 // setupCfg returns install_requires of setup.cfg: the requirements, or the
 // files that "file:" names, and whether the key is there.
 func setupCfg(text string) (reqs, files []string, ok bool) {
-	section := ""
+	section, oneLine := "", false
 	for _, line := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(line)
 		indented := t != "" && (line[0] == ' ' || line[0] == '\t')
 		switch {
 		case t == "" || t[0] == '#' || t[0] == ';':
 		case ok && indented:
-			reqs = append(reqs, t)
+			reqs, oneLine = append(reqs, t), false
 		case ok: // the next key or section
-			return cfgRequires(reqs)
+			return cfgRequires(reqs, oneLine)
 		case t[0] == '[':
 			section = t
 		case section == "[options]":
 			if m := cfgKey.FindStringSubmatch(t); m != nil {
 				if ok = true; m[1] != "" {
-					reqs = []string{m[1]}
+					reqs, oneLine = []string{m[1]}, true
 				}
 			}
 		}
@@ -56,11 +56,13 @@ func setupCfg(text string) (reqs, files []string, ok bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	return cfgRequires(reqs)
+	return cfgRequires(reqs, oneLine)
 }
 
-// cfgRequires splits the value of install_requires.
-func cfgRequires(lines []string) (reqs, files []string, ok bool) {
+// cfgRequires splits the value of install_requires. Only one that is on the line of
+// its key can have several requirements ("a; b"); on a line of its own a ";" begins
+// the condition of the requirement.
+func cfgRequires(lines []string, oneLine bool) (reqs, files []string, ok bool) {
 	if len(lines) == 0 {
 		return nil, nil, true
 	}
@@ -72,8 +74,8 @@ func cfgRequires(lines []string) (reqs, files []string, ok bool) {
 		}
 		return nil, files, true
 	}
-	if len(lines) == 1 {
-		lines = strings.Split(lines[0], ";") // "a; b" on one line
+	if oneLine {
+		lines = strings.Split(lines[0], ";")
 	}
 	return lines, nil, true
 }
@@ -199,7 +201,7 @@ func reason(err error) string {
 // whether there is a declaration.
 func (rq *requirements) declared(p *project) bool {
 	py := &p.py
-	if lines, skipped := py.deps(); py.static() {
+	if lines, skipped := py.deps(p.env); py.static() {
 		rq.add("pyproject.toml", model.ScopeRuntime, lines)
 		for _, s := range skipped {
 			rq.skip("pyproject.toml", s)
@@ -214,7 +216,7 @@ func (rq *requirements) declared(p *project) bool {
 	if len(files) == 0 {
 		setup = p.setupFiles()
 		if files, found = setup.files, setup.cfg; found {
-			rq.addRequires("setup.cfg", setup.reqs)
+			rq.addRequires("setup.cfg", setup.reqs, p.env)
 		}
 	}
 	for _, u := range setup.unread {
@@ -224,7 +226,7 @@ func (rq *requirements) declared(p *project) bool {
 	}
 	for _, f := range files {
 		found = true
-		lines, skipped, err := readRequirements(p.root, filepath.Join(p.dir, f), rq.seen, &rq.repos)
+		lines, skipped, err := p.readRequirements(filepath.Join(p.dir, f), rq.seen, &rq.repos)
 		if err != nil {
 			rq.skipped = append(rq.skipped, "the dependencies are declared in "+f+", which cannot be read")
 			continue
@@ -253,15 +255,15 @@ func (rq *requirements) declared(p *project) bool {
 }
 
 // addRequires adds the requirements of install_requires.
-func (rq *requirements) addRequires(file string, reqs []string) {
+func (rq *requirements) addRequires(file string, reqs []string, env Environment) {
 	var lines []reqLine
 	for _, s := range reqs {
 		s, _, _ = strings.Cut(s, " #")
 		if s = strings.TrimSpace(s); s == "" {
 			continue
 		}
-		if r, ok := ParseRequirement(s); ok && !r.URL && validSpec(r.Spec) {
-			lines = append(lines, reqLine{Requirement: r})
+		if r, ok := env.parse(s); ok && (!r.URL || r.elsewhere) && validSpec(r.Spec) {
+			lines = append(lines, reqLine{Requirement: r, text: s})
 		} else {
 			rq.skip(file, s)
 		}

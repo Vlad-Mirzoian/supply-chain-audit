@@ -43,8 +43,9 @@ type devReqFile struct {
 type reqLine struct {
 	Requirement
 	via        []string
-	constraint bool // from a constraints file (-c): limits versions, adds nothing
-	optional   bool // only installed with an extra of the project
+	constraint bool   // from a constraints file (-c): limits versions, adds nothing
+	optional   bool   // only installed with an extra of the project
+	text       string // as written, for a line whose condition does not hold
 	// the file of the project that has the line or includes it, and its scope
 	file  string
 	scope model.Scope
@@ -61,36 +62,35 @@ type reqLine struct {
 //
 // seen gets the files that were read; a file that was only read as a constraints
 // file has the prefix "-c ".
-func readRequirements(root, file string, seen map[string]bool, idx *[]model.Repository) (out []reqLine, skipped []string, err error) {
-	return readReqFile(root, file, false, seen, idx)
+func (p *project) readRequirements(file string, seen map[string]bool, idx *[]model.Repository) (out []reqLine, skipped []string, err error) {
+	r := &reqReader{root: p.root, env: p.env, file: file, seen: seen, idx: idx}
+	return r.read()
 }
 
-func readReqFile(root, file string, constraint bool, seen map[string]bool, idx *[]model.Repository) (out []reqLine, skipped []string, err error) {
-	key := file
-	if constraint {
-		key = "-c " + file
+func (r *reqReader) read() (out []reqLine, skipped []string, err error) {
+	key := r.file
+	if r.constraint {
+		key = "-c " + r.file
 	}
-	if seen[key] {
+	if r.seen[key] {
 		return nil, nil, nil
 	}
-	seen[key] = true
-	if err := boundary.Check(root, file); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", filepath.Base(file), err)
+	r.seen[key] = true
+	if err := boundary.Check(r.root, r.file); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", filepath.Base(r.file), err)
 	}
-	f, err := os.Open(file)
+	f, err := os.Open(r.file)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer f.Close()
-	r := &reqReader{root: root, file: file, constraint: constraint, seen: seen, idx: idx}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<22)
 	for sc.Scan() {
 		r.no++
-		if t := r.join(strings.TrimSpace(sc.Text())); t != "" {
-			r.line(t)
-		}
+		r.next(strings.TrimSpace(sc.Text()))
 	}
+	r.endLine() // the last line of the file can end with a backslash
 	for i, s := range r.skipped {
 		r.skipped[i] = withoutUser(s)
 	}
@@ -100,6 +100,7 @@ func readReqFile(root, file string, constraint bool, seen map[string]bool, idx *
 // reqReader is the state of readRequirements for one file.
 type reqReader struct {
 	root       string
+	env        Environment
 	file       string
 	constraint bool // it is read as a constraints file
 	no         int  // number of the line, and that of the first one of joined lines
@@ -113,12 +114,13 @@ type reqReader struct {
 	cont       string   // the beginning of a line that goes on after a backslash
 }
 
-// join removes the comments and joins continued lines; it returns "" while
-// there is nothing to read yet.
-func (r *reqReader) join(t string) string {
+// next reads a line of the file. Lines are joined after a backslash; as in pip, a
+// comment ends such a line.
+func (r *reqReader) next(t string) {
 	if strings.HasPrefix(t, "#") {
+		r.endLine()
 		r.comment(t)
-		return ""
+		return
 	}
 	r.inVia = false
 	if r.cont == "" {
@@ -126,13 +128,19 @@ func (r *reqReader) join(t string) string {
 	}
 	if strings.HasSuffix(t, "\\") {
 		r.cont += strings.TrimSuffix(t, "\\") + " "
-		return ""
+		return
 	}
-	t, r.cont = r.cont+t, ""
-	if i := strings.Index(t, " #"); i >= 0 {
-		t = strings.TrimSpace(t[:i])
+	r.cont += t
+	r.endLine()
+}
+
+// endLine reads the joined line without its comment.
+func (r *reqReader) endLine() {
+	t, _, _ := strings.Cut(r.cont, " #")
+	r.cont = ""
+	if t = strings.TrimSpace(t); t != "" {
+		r.line(t)
 	}
-	return t
 }
 
 // comment reads the "# via" annotations of pip-compile, which give the parents
@@ -171,7 +179,8 @@ func (r *reqReader) line(t string) {
 func (r *reqReader) include(t, inc string, constraint bool) {
 	// as in pip, a file that a constraints file includes with -r is no
 	// constraints file
-	sub, skip, err := readReqFile(r.root, filepath.Join(filepath.Dir(r.file), inc), constraint, r.seen, r.idx)
+	other := &reqReader{root: r.root, env: r.env, file: filepath.Join(filepath.Dir(r.file), inc), constraint: constraint, seen: r.seen, idx: r.idx}
+	sub, skip, err := other.read()
 	if errors.Is(err, boundary.ErrOutside) {
 		r.skipped = append(r.skipped, t+" ("+boundary.ErrOutside.Error()+")")
 		return
@@ -195,8 +204,10 @@ func (r *reqReader) requirement(t string) {
 	}
 	line, _, _ := strings.Cut(strings.Join(keep, " "), " #")
 	name, _, _ := strings.Cut(line, ";")
-	q, ok := ParseRequirement(line)
-	if ok && q.URL && q.elsewhere {
+	q, ok := r.env.parse(line)
+	if ok && q.elsewhere && (q.URL || validSpec(q.Spec)) {
+		r.out = append(r.out, reqLine{Requirement: q, constraint: r.constraint, text: line})
+		r.cur = &r.out[len(r.out)-1]
 		return
 	}
 	if !ok || q.URL || strings.Contains(line, "://") || strings.ContainsAny(name, `/\`) || !validSpec(q.Spec) {
@@ -271,6 +282,7 @@ func pinned(spec string) (string, bool) {
 type requirements struct {
 	inputs      []string // the files that the project has
 	lines       []reqLine
+	elsewhere   []reqLine // those whose condition does not hold in the environment of the analysis
 	constraints map[string][]string
 	skipped     []string           // what is not analysed, as the report names it
 	repos       []model.Repository // package sources that the files name
@@ -280,10 +292,14 @@ type requirements struct {
 func (rq *requirements) add(file string, scope model.Scope, lines []reqLine) {
 	rq.inputs = append(rq.inputs, file)
 	for _, l := range lines {
-		if !l.constraint {
-			l.file, l.scope = file, scope
+		l.file, l.scope = file, scope
+		switch {
+		case l.elsewhere && !l.constraint:
+			rq.elsewhere = append(rq.elsewhere, l)
+		case l.elsewhere:
+		case !l.constraint:
 			rq.lines = append(rq.lines, l)
-		} else if l.Spec != "" {
+		case l.Spec != "":
 			rq.constraints[l.Name] = append(rq.constraints[l.Name], l.Spec)
 		}
 	}
@@ -308,14 +324,30 @@ func (rq *requirements) pins() (map[string]string, bool) {
 // direct returns the dependencies of the project itself: every line, or, in a
 // file of pip-compile, those that the "# via" comments give no other parent.
 func (rq *requirements) direct() []resolve.Dep {
-	viaKnown := slices.ContainsFunc(rq.lines, func(l reqLine) bool { return len(l.via) > 0 })
 	var deps []resolve.Dep
-	for _, l := range rq.lines {
-		if !viaKnown || isDirectVia(l.via) {
-			deps = append(deps, resolve.Dep{Name: l.Name, Range: l.Spec, Marker: l.Marker, Extras: l.Extras, Scope: l.scope})
-		}
+	for _, l := range rq.ofProject(rq.lines) {
+		deps = append(deps, resolve.Dep{Name: l.Name, Range: l.Spec, Marker: l.Marker, Extras: l.Extras, Scope: l.scope})
 	}
 	return deps
+}
+
+func (rq *requirements) ofProject(lines []reqLine) []reqLine {
+	via := func(l reqLine) bool { return len(l.via) > 0 }
+	if !slices.ContainsFunc(rq.lines, via) && !slices.ContainsFunc(rq.elsewhere, via) {
+		return lines
+	}
+	return slices.DeleteFunc(slices.Clone(lines), func(l reqLine) bool { return !isDirectVia(l.via) })
+}
+
+// notApplicable names the direct dependencies that are not analysed because their
+// condition does not hold.
+func (rq *requirements) notApplicable(g *model.Graph, env Environment) {
+	for _, l := range rq.ofProject(rq.elsewhere) {
+		if g.NotApplicable == nil {
+			g.NotApplicable = &model.NotApplicable{Environment: env.String()}
+		}
+		g.NotApplicable.Requirements = append(g.NotApplicable.Requirements, l.file+": "+withoutUser(l.text))
+	}
 }
 
 // runtimeRequirements reads the first runtime requirements file that the
@@ -323,7 +355,7 @@ func (rq *requirements) direct() []resolve.Dep {
 func runtimeRequirements(pr *project) (*requirements, error) {
 	rq := &requirements{constraints: map[string][]string{}, seen: pr.seen}
 	if i := slices.IndexFunc(reqFiles, func(f string) bool { return common.Exists(pr.dir, f) }); i >= 0 {
-		lines, skipped, err := readRequirements(pr.root, filepath.Join(pr.dir, reqFiles[i]), rq.seen, &rq.repos)
+		lines, skipped, err := pr.readRequirements(filepath.Join(pr.dir, reqFiles[i]), rq.seen, &rq.repos)
 		if err != nil {
 			return nil, err
 		}
@@ -355,7 +387,7 @@ func loadRequirements(ctx context.Context, pr *project, root *model.Component, o
 	if opt.Net == nil {
 		return nil, fmt.Errorf("Python graph resolution needs network access")
 	}
-	src := newSource(opt.Net)
+	src := newSource(opt.Net, pr.env)
 	src.constraints = rq.constraints
 	// A fully pinned file (pip freeze / pip-compile) fixes the versions:
 	// only the edges are taken from registry metadata.
@@ -367,6 +399,7 @@ func loadRequirements(ctx context.Context, pr *project, root *model.Component, o
 	g.Inputs = rq.inputs
 	g.Repositories = append(g.Repositories, rq.repos...)
 	g.Incomplete = append(g.Incomplete, rq.skipped...)
+	rq.notApplicable(g, pr.env)
 	hashes := map[string][]string{}
 	for _, l := range rq.lines {
 		hashes[l.Name] = l.Hashes
@@ -402,7 +435,7 @@ func devRequirements(pr *project, runtime *requirements) (*requirements, error) 
 			continue
 		}
 		seen := maps.Clone(runtime.seen)
-		lines, skipped, err := readRequirements(pr.root, filepath.Join(pr.dir, df.file), seen, &rq.repos)
+		lines, skipped, err := pr.readRequirements(filepath.Join(pr.dir, df.file), seen, &rq.repos)
 		if err != nil {
 			return nil, err
 		}
@@ -431,10 +464,11 @@ func addDevRequirements(ctx context.Context, pr *project, g *model.Graph, root *
 	g.Inputs = append(g.Inputs, rq.inputs...)
 	g.Repositories = append(g.Repositories, rq.repos...)
 	g.Incomplete = append(g.Incomplete, rq.skipped...)
+	rq.notApplicable(g, pr.env)
 	if len(rq.lines) == 0 {
 		return nil
 	}
-	src := newSource(opt.Net)
+	src := newSource(opt.Net, pr.env)
 	src.constraints = rq.constraints
 	src.locked, src.closed = rq.pins()
 	runtime := map[string]bool{}

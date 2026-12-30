@@ -155,7 +155,8 @@ func TestScanEndToEnd(t *testing.T) {
 	}
 	// the mock registry knows no version: nothing is verified, every
 	// component is accounted for, and a missing version is not a failure
-	if n := rep.HashCheck["not-on-registry"]; n != 8 || len(rep.Incomplete) != 0 {
+	outOfRange := "vulnerability data: OSV returned records whose version ranges do not name the version in use, so they were not judged: a@1.2.0 (GHSA-test-0002)"
+	if n := rep.HashCheck["not-on-registry"]; n != 8 || !slices.Equal(rep.Incomplete, []string{outOfRange}) {
 		t.Errorf("hash check %v, incomplete %v", rep.HashCheck, rep.Incomplete)
 	}
 	if rep.Decision.ExitCode != 1 || len(rep.CRA) != 1 {
@@ -711,7 +712,7 @@ func TestScanSignalsAndVEX(t *testing.T) {
 	if c := r.Counters; c["vex_suppressed"] != 1 || c["suppressed"] != 1 || c["findings_vulnerability"] != 1 || c["findings_dependency-confusion"] != 1 || len(r.CRA) != 0 {
 		t.Errorf("counters %v, CRA %v", c, r.CRA)
 	}
-	for i, p := range []string{"package-lock.json is out of sync", "CI configuration .github/workflows/broken.yml", "policy: rule bad on "} {
+	for i, p := range []string{"package-lock.json is out of sync", "vulnerability data: OSV returned records", "CI configuration .github/workflows/broken.yml", "policy: rule bad on "} {
 		if i >= len(r.Incomplete) || !strings.HasPrefix(r.Incomplete[i], p) {
 			t.Errorf("incomplete %d: want %q in %q", i, p, r.Incomplete)
 		}

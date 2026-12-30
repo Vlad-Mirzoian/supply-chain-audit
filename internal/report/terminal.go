@@ -160,6 +160,7 @@ func (t *terminal) body() {
 	blocked := t.stops("Stops the build")
 	t.sources(func(r *Report) []policy.Violation { return r.Decision.Violations })
 	t.warnings(blocked)
+	t.remaining()
 	t.workflows()
 }
 
@@ -238,6 +239,7 @@ func (t *terminal) end(remarks []string) {
 	if dev > 0 {
 		t.add(PlainLine, "Vulnerabilities of %d development and test %s are not reported (--include-dev reports them).", dev, plural(dev, "package", "packages"))
 	}
+	t.notApplicable()
 	if excepted > 0 {
 		t.add(PlainLine, "Accepted by exceptions of the policy: %d.", excepted)
 	}
@@ -251,6 +253,31 @@ func (t *terminal) end(remarks []string) {
 	}
 	if p := t.parts[0].Policy; p.Source != "" && p.Source != "built-in" || p.Forced {
 		t.add(PlainLine, "Policy: %s.", p.Describe())
+	}
+}
+
+// notApplicable names the dependencies that were left out because of their condition.
+func (t *terminal) notApplicable() {
+	var order []string
+	left := map[string][]string{}
+	for _, p := range t.parts {
+		if p.NotApplicable == nil {
+			continue
+		}
+		env := p.NotApplicable.Environment
+		if left[env] == nil {
+			order = append(order, env)
+		}
+		for _, s := range p.NotApplicable.Requirements {
+			if p.path != "" && p.path != folder(".") {
+				s = p.path + "/" + s
+			}
+			left[env] = append(left[env], s)
+		}
+	}
+	for _, env := range order {
+		n := len(left[env])
+		t.add(PlainLine, "Not checked, because %s not for %s: %d %s (%s).", plural(n, "it is", "they are"), env, n, plural(n, "dependency", "dependencies"), firstOf(left[env], t.names))
 	}
 }
 
@@ -437,13 +464,17 @@ func (r part) others(purl string, reasons []string) []string {
 		if slices.ContainsFunc(reasons, func(s string) bool { return strings.Contains(s, f.ID) }) {
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s vulnerability %s: %s", f.Severity, f.ID, f.Title))
+		out = append(out, vulnerability(f))
 		out = append(out, r.explain(f)...)
 	}
 	for _, x := range r.score(purl).Signals {
 		out = append(out, "sign of a malicious release: "+x.Reason)
 	}
 	return out
+}
+
+func vulnerability(f *model.Finding) string {
+	return fmt.Sprintf("%s vulnerability %s: %s", f.Severity, f.ID, f.Title)
 }
 
 // finder returns a function that gives the finding of a violation, which has the
@@ -655,14 +686,7 @@ func (t *terminal) warnings(blocked map[string]bool) {
 			t.add(PlainLine, "  and %d more with a high risk score", len(risks)-t.risks)
 			break
 		}
-		s := i.names[0]
-		if i.where != "" {
-			s += " (" + i.where + ")"
-		}
-		t.add(PlainLine, "  %s: %s", s, strings.Join(slices.DeleteFunc([]string{i.why, i.risk}, func(s string) bool { return s == "" }), "; "))
-		for _, more := range i.reasons {
-			t.add(PlainLine, "    %s", more)
-		}
+		t.scored(i)
 	}
 	for n, i := range others {
 		if n == t.limits.warnings {
@@ -672,6 +696,18 @@ func (t *terminal) warnings(blocked map[string]bool) {
 		t.add(PlainLine, "  %s: %s", i.why, firstOf(i.names, t.names))
 	}
 	t.sources(func(r *Report) []policy.Violation { return r.Decision.Warnings })
+}
+
+// scored shows a package with its vulnerabilities and its score.
+func (t *terminal) scored(i *item) {
+	s := i.names[0]
+	if i.where != "" {
+		s += " (" + i.where + ")"
+	}
+	t.add(PlainLine, "  %s: %s", s, strings.Join(slices.DeleteFunc([]string{i.why, i.risk}, func(s string) bool { return s == "" }), "; "))
+	for _, more := range i.reasons {
+		t.add(PlainLine, "    %s", more)
+	}
 }
 
 // warn adds a package or file to the warnings with the same reason.
@@ -700,16 +736,14 @@ func (r part) reasonOfWarning(v policy.Violation, f *model.Finding) string {
 // why says what the score of a package comes from: its vulnerabilities, else the
 // signs of a malicious release.
 func (r part) why(purl string) string {
-	n, worst := 0, ""
+	var known []*model.Finding
 	for _, f := range r.Findings {
 		if f.Component == purl && f.Vuln != nil && !f.Suppressed {
-			if n++; model.SeverityRank(f.Severity) > model.SeverityRank(worst) {
-				worst = f.Severity
-			}
+			known = append(known, f)
 		}
 	}
-	if n > 0 {
-		return fmt.Sprintf("%d %s, the worst is %s", n, plural(n, "vulnerability", "vulnerabilities"), worst)
+	if len(known) > 0 {
+		return countOf(known)
 	}
 	var out []string
 	for _, x := range r.score(purl).Signals {

@@ -94,8 +94,8 @@ decision. Writes its reports to `--out` (default `ssca-out`).
 The printed summary is for a person: the verdict; what stops the build, by
 package, the most urgent first, with the reasons, the way into the project (a
 direct dependency, or the one that brings it in) and the version that fixes it;
-the warnings; what could not be checked; and where the full report is. For a
-package from another source it shows the lines for `registries` of the policy, if
+the warnings; the vulnerabilities that the policy does not stop; what could not be
+checked; and where the full report is. For a package from another source it shows the lines for `registries` of the policy, if
 nothing else is wrong with it. In a terminal the verdict and the headings are in
 colour (not with `NO_COLOR`), and a line on standard error says what the scan is
 doing. Do not parse this text in a script: use the exit code and `report.json`.
@@ -361,9 +361,14 @@ state if they agree), not the package of one of its ecosystems.
 pre-release (`2.0rc1`) of a PyPI package is chosen only if the requirement names
 one or if there is no other version, as pip does it.
 
-Conditions of Python requirements (`; sys_platform == "win32"`) are evaluated for
-Linux x86-64 with CPython 3.12. A package that only another system or Python
-version needs is not analysed.
+Every package of a Python lockfile is analysed, also one that only another system
+needs. Without a lockfile the conditions of the requirements
+(`; sys_platform == "win32"`) are evaluated for Linux x86-64 with CPython 3.12. If
+`requires-python` (or `python` of Poetry, `python_requires` of `setup.cfg`) does not
+allow 3.12, it is the next newer version that is allowed, or else the next older one.
+A package that only another system or Python version needs is not analysed then. The
+summary and the reports name the direct dependencies that were left out for this
+reason; the verdict does not change.
 
 The names of fields are read as the package manager reads them: npm, uv, Poetry
 and Pipenv do not know `"Version"` in place of `"version"`. ssca ignores such a
@@ -545,6 +550,16 @@ sources in `pyproject.toml` and `uv.toml` are checked
 (`SSCA-REPOSITORY-SOURCE`). The hashes of a package from another accepted source
 are not compared.
 
+**Registry in the settings of the project.** npm, Yarn and pnpm can replace the
+address of the public registry in a lockfile by the one of their settings. ssca reads
+the registries, also those of single scopes, from `.npmrc`, `.yarnrc`, `.yarnrc.yml`
+and `pnpm-workspace.yaml` of the project. A registry that is neither public nor in the
+policy (`registries`, `internal.registry`) is treated like such an address in the
+lockfile, and the finding names the file. If the settings cannot be decided, for
+example because they name another settings file, the analysis is incomplete. The
+settings of the user (`~/.npmrc`) and of the CI system are not part of the project, and
+ssca does not see them.
+
 **Mirrors.** A package from another address is no violation if the lockfile itself
 proves that it is the same: an npm entry with the SHA-512 value of the registry, or a
 Python entry that has only hashes of files of this version on PyPI. An installer
@@ -575,12 +590,12 @@ the organisation and the registry that they must come from:
 
 A Maven groupId covers the groups below it (`com.acme.core:billing`), but not
 `com.acmeother`. A package that comes from elsewhere is
-`SSCA-DEP-CONFUSION` (critical). For npm the lockfile says where a package is
-downloaded from. For Maven the finding means that a repository known to ssca,
-usually Maven Central, has an artifact with the internal name, and that no POM of
-the project declares `internal.registry`: Maven asks the declared repositories
-first, so with the declaration the artifact comes from there. Repositories and
-mirrors of `settings.xml` are not part of the project and ssca does not see them;
+`SSCA-DEP-CONFUSION` (critical). For npm the address in the lockfile counts. For
+Maven the finding means that a repository known to ssca, usually Maven Central, has
+an artifact with the internal name, and that no POM of the project declares
+`internal.registry`: Maven asks the declared repositories first, so with the
+declaration the artifact comes from there. Repositories and mirrors of
+`settings.xml` are not part of the project and ssca does not see them;
 if the organisation sets its repository only there, declare it in the POM as
 well or add an exception.
 
@@ -729,7 +744,7 @@ Checks of GitHub Actions:
 - privileged triggers (`pull_request_target`, `workflow_run`, `issue_comment`)
   that fetch pull-request code (`untrusted-checkout`: actions/checkout of a head
   reference or `refs/pull/`, `gh pr checkout`, git commands with `pull/N/head`
-  or a head reference). It is critical, with two exceptions, see
+  or a head reference). It is critical, with three exceptions, see
   [below](#checkouts-that-are-not-critical);
 - under `workflow_run`, a download of an artifact of the triggering run
   (`untrusted-artifact`: `actions/download-artifact` with `run-id`,
@@ -751,12 +766,15 @@ Checks of GitHub Actions:
   stays critical with `allow-unsafe-pr-checkout`, with an older release, and if
   another event that outsiders can start, for example `issue_comment`, starts the
   workflow too: actions/checkout checks nothing then.
-  A command such as `git fetch` or `gh pr checkout` is always critical.
 - **A condition admits only code of the same repository** (medium), and
   actions/checkout takes exactly this code:
   `if: github.event.pull_request.head.repo.full_name == github.repository`, or for
   `workflow_run` the same comparison with `github.event.workflow_run.head_repository.full_name`
   or `github.event.workflow_run.event == 'push'`.
+- **The job only fetches the code** (high): `git fetch` in a job without a git command
+  that puts code into the work tree (`checkout`, `switch`, `reset`, `merge`, `pull` and
+  similar) and without a local action. Make sure that the job does not run the code in
+  another way, for example after `git archive`. `gh pr checkout` is always critical.
 
 Checks of GitLab CI (`.gitlab-ci.yml`; files that it includes are not read):
 

@@ -1,6 +1,7 @@
 package npm
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 
+	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/boundary"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/eco/common"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/model"
 	"github.com/Vlad-Mirzoian/supply-chain-audit/internal/netx"
@@ -53,6 +55,7 @@ func (Plugin) Load(ctx context.Context, dir string, opt common.Options) (*model.
 		return nil, err
 	}
 	g.Notes = append(g.Notes, m.notes...)
+	addRegistries(g, cmp.Or(opt.Root, boundary.Root(dir)), dir)
 	return g, nil
 }
 

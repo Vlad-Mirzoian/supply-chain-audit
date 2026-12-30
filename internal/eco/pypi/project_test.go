@@ -410,3 +410,73 @@ func TestUnreadFilesInFolderWithBrackets(t *testing.T) {
 		t.Errorf("files %q", got)
 	}
 }
+
+// Direct dependencies for another version of Python or another platform are named.
+// Before, a project for Python 3.13 passed without its packages, because the
+// conditions were always evaluated for 3.12.
+func TestConditionsOfTheProject(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{"a": {"1.0": {"b; python_version >= '3.13'"}, "2.0": {}}, "b": {"1.0": {}}, "c": {"1.0": {}}})
+	const linux = "Linux x86-64 with Python "
+	for _, tc := range []struct {
+		name        string
+		files       map[string]string
+		want        string // name==version of the components
+		environment string
+		left        string
+	}{
+		{"requires-python", map[string]string{"pyproject.toml": "[project]\nname = 'app'\nrequires-python = '>=3.13'\ndependencies = [\"a==1.0 ; python_version >= '3.13'\"]\n"}, "a==1.0 b==1.0", "", ""},
+		{"requires-python, requirements.txt", map[string]string{"pyproject.toml": "[project]\nname = 'app'\nrequires-python = '>=3.13'\n", "requirements.txt": "a==1.0 ; python_version >= '3.13'\n"}, "a==1.0 b==1.0", "", ""},
+		{"python of Poetry", map[string]string{"pyproject.toml": "[tool.poetry]\nname = 'app'\n[tool.poetry.dependencies]\npython = '^3.13'\na = {version = '1.0', python = '>=3.13'}\n"}, "a==1.0 b==1.0", "", ""},
+		{"setup.cfg", map[string]string{"pyproject.toml": "[build-system]\nbuild-backend = 'setuptools.build_meta'\n", "setup.cfg": "[options]\npython_requires = >=3.13\ninstall_requires =\n  a==1.0; python_version >= '3.13'\n"}, "a==1.0 b==1.0", "", ""},
+		{"no version named", map[string]string{"requirements.txt": "a==1.0\nb ; python_version >= '3.13'\nc @ https://me:secret@x.example/c.whl ; sys_platform == 'win32'\n"}, "a==1.0", "3.12",
+			"requirements.txt: b ; python_version >= '3.13'|requirements.txt: c @ https://x.example/c.whl ; sys_platform == 'win32'"},
+		{"one of two versions", map[string]string{"requirements.txt": "a==2.0 ; python_version >= '3.8'\na==1.0 ; python_version < '3.8'\n"}, "a==2.0", "3.12", "requirements.txt: a==1.0 ; python_version < '3.8'"},
+		{"list of Poetry", map[string]string{"pyproject.toml": "[tool.poetry]\nname = 'app'\n[tool.poetry.dependencies]\npython = '<3.12'\na = [{version = '1.0', python = '<3.9'}, {version = '2.0', python = '>=3.9'}]\nb = {version = '^1.0', platform = 'win32'}\n"}, "a==2.0", "3.11",
+			"pyproject.toml: a 1.0 (python: <3.9)|pyproject.toml: b ^1.0 (platform: win32)"},
+		{"pyproject.toml", map[string]string{"pyproject.toml": "[project]\nname = 'app'\ndependencies = [\"a==2.0\", \"b>=1 ; sys_platform == 'win32'\"]\n"}, "a==2.0", "3.12", "pyproject.toml: b>=1 ; sys_platform == 'win32'"},
+		{"a file of pip-compile", map[string]string{"requirements.txt": "a==2.0\n    # via -r requirements.in\nb==1.0 ; sys_platform == 'win32'\n    # via a\nc==1.0 ; sys_platform == 'win32'\n    # via -r requirements.in\n"}, "a==2.0", "3.12", "requirements.txt: c==1.0 ; sys_platform == 'win32'"},
+		{"development", map[string]string{"requirements.txt": "a==2.0\n", "requirements-dev.txt": "c ; sys_platform == 'win32'\n"}, "a==2.0", "3.12", "requirements-dev.txt: c ; sys_platform == 'win32'"},
+		{"a constraint adds nothing", map[string]string{"requirements.txt": "a\n-c constraints.txt\n", "constraints.txt": "a<2 ; sys_platform == 'win32'\nc==1.0 ; sys_platform == 'win32'\n"}, "a==2.0", "", ""},
+	} {
+		g := loadOnline(t, tc.files, true)
+		var got []string
+		for _, c := range g.Components() {
+			got = append(got, c.Name+"=="+c.Version)
+		}
+		sort.Strings(got)
+		env, left := "", ""
+		if g.NotApplicable != nil {
+			env, left = strings.TrimPrefix(g.NotApplicable.Environment, linux), strings.Join(g.NotApplicable.Requirements, "|")
+		}
+		if strings.Join(got, " ") != tc.want || env != tc.environment || left != tc.left || len(g.Incomplete) > 0 {
+			t.Errorf("%s: %q, %s, %q, incomplete %q", tc.name, got, env, left, g.Incomplete)
+		}
+	}
+}
+
+// As pip reads them: the last line of a file can end with a backslash, and a comment
+// ends a line that a backslash continues.
+func TestContinuedLines(t *testing.T) {
+	fakeIndex(t, map[string]map[string][]string{"a": {"1.0": {}}, "b": {"1.0": {}}, "c": {"1.0": {}}})
+	for text, want := range map[string]string{
+		"a==1.0\nb==1.0 \\":                            "a b",
+		"a==1.0\nb==1.0 \\\n":                          "a b",
+		"a==1.0 \\\n# comment\nb==1.0":                 "a b",
+		"a==1.0 \\\n  # comment \\\nb==1.0":            "a b",
+		"a==1.0 \\\n\nb==1.0":                          "a b",
+		"a==1.0 \\\n  --hash=sha256:aa \\\n":           "a",
+		"a==1.0 \\\n  --hash=sha256:aa # x\nb\\\n":     "a b",
+		"a==1.0 # comment \\\nb==1.0\nc==1.0":          "a c",
+		"\\\n\\\n":                                     "",
+		"a==1.0 \\\n    # via c\nc==1.0 # via -r x.in": "c",
+	} {
+		g := loadOnline(t, map[string]string{"requirements.txt": text}, false)
+		var got []string
+		for _, c := range g.Components() {
+			got = append(got, c.Name)
+		}
+		if sort.Strings(got); strings.Join(got, " ") != want || len(g.Incomplete) > 0 {
+			t.Errorf("%q: %q, want %q; incomplete %q", text, got, want, g.Incomplete)
+		}
+	}
+}

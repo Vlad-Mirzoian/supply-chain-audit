@@ -117,6 +117,16 @@ type Component struct {
 type Copy struct {
 	From      string // download URL (npm) or package index (Python)
 	Integrity []string
+	// Registries are those that the settings of the project (.npmrc) put in place of
+	// From; there can be several if it is not known which of them counts
+	Registries []Registry
+	Bundled    bool // npm: it is part of the file of another package
+}
+
+// Registry is a package registry that a settings file of the project names.
+type Registry struct {
+	URL   string // without credentials
+	SetIn string // name of the file
 }
 
 // Entries returns the lockfile entries of the component.
@@ -225,6 +235,16 @@ type Graph struct {
 	// Unread are the project files with dependencies that are not in the graph,
 	// because it was built from another file.
 	Unread []Unread `json:"unread,omitempty"`
+	// NotApplicable are dependencies of the project itself that are not in the graph,
+	// because their condition does not hold in the environment of the analysis.
+	NotApplicable *NotApplicable `json:"not_applicable,omitempty"`
+}
+
+// NotApplicable are the requirements of a Python project without a lockfile that are
+// for another version of Python or another platform.
+type NotApplicable struct {
+	Environment  string   `json:"environment"`  // of the analysis
+	Requirements []string `json:"requirements"` // with the file that has them
 }
 
 // Unread is a project file with dependencies that the graph does not have.

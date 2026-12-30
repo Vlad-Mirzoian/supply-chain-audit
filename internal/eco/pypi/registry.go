@@ -136,12 +136,15 @@ func fileVersion(project, fn string) string {
 
 type source struct {
 	cl          *Client
+	env         Environment
 	locked      map[string]string   // fully pinned input: name -> version
 	constraints map[string][]string // constraints files: name -> specifiers
 	closed      bool
 }
 
-func newSource(n *netx.Client) *source { return &source{cl: &Client{Net: n}} }
+func newSource(n *netx.Client, env Environment) *source {
+	return &source{cl: &Client{Net: n}, env: env}
+}
 
 func (s *source) Rule() resolve.Rule { return resolve.PyPISingle }
 
@@ -217,7 +220,7 @@ func (s *source) constrain(name string, vs []string) []string {
 }
 
 func (s *source) Deps(ctx context.Context, name, version string, extras []string) ([]resolve.Dep, error) {
-	return s.deps(ctx, name, version, func(m string) bool { return EvalMarker(m, extras) })
+	return s.deps(ctx, name, version, func(m string) bool { return s.env.EvalMarker(m, extras) })
 }
 
 // depsAnyEnv is Deps for requirements that hold in any environment (EvalMarkerAnyEnv).
@@ -249,7 +252,7 @@ func (s *source) Satisfies(v, r string) bool { return Satisfies(v, r) }
 func (s *source) Pinned(r string) (string, bool) { return pinned(r) }
 
 func (s *source) MarkerApplies(d resolve.Dep) bool {
-	return EvalMarker(d.Marker, nil)
+	return s.env.EvalMarker(d.Marker, nil)
 }
 
 func (s *source) Component(name, version string) *model.Component { return comp(name, version) }

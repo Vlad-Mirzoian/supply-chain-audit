@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -235,6 +236,12 @@ func TestNPMHashAndSource(t *testing.T) {
 			t.Errorf("%s: status %s, findings %v; want %s, %q", tc.name, h.Status, ids, tc.status, tc.finding)
 		}
 	}
+	settings := func(urls ...string) (out []model.Registry) {
+		for _, u := range urls {
+			out = append(out, model.Registry{URL: u, SetIn: ".npmrc"})
+		}
+		return out
+	}
 	// every entry of the package is judged by its own address and hashes
 	const reg, cdn = "https://registry.npmjs.org/qs/-/qs-1.0.0.tgz", "https://cdn.mirror.example/qs-1.0.0.tgz"
 	for _, tc := range []struct {
@@ -251,12 +258,33 @@ func TestNPMHashAndSource(t *testing.T) {
 		{"internal registry next to the registry URL of another package", []model.Copy{{From: "https://npm.acme.internal/qs/-/qs-1.0.0.tgz"}, {From: "https://registry.npmjs.org/z/-/z-1.0.0.tgz"}}, "SSCA-LOCKFILE-SOURCE"},
 		{"internal registry next to another hash", []model.Copy{{From: "https://npm.acme.internal/qs/-/qs-1.0.0.tgz"}, {From: reg, Integrity: []string{"sha1-AAAA"}}}, "SSCA-HASH-MISMATCH"},
 		{"registry URL of another package", []model.Copy{{From: reg, Integrity: []string{sri512}}, {From: "https://registry.npmjs.org/z/-/z-1.0.0.tgz"}}, "SSCA-LOCKFILE-SOURCE"},
+		// the settings of the project name another registry than the lockfile
+		{"settings with a mirror", []model.Copy{{From: reg, Integrity: []string{sri512}, Registries: settings("https://z.example/npm")}}, "SSCA-LOCKFILE-MIRROR"},
+		{"settings with a mirror, no address", []model.Copy{{Integrity: []string{sri512}, Registries: settings("https://z.example/npm")}}, "SSCA-LOCKFILE-MIRROR"},
+		{"settings with another registry, no hash", []model.Copy{{From: reg, Registries: settings("https://z.example/npm")}}, "SSCA-LOCKFILE-SOURCE"},
+		{"settings with another registry, other hash", []model.Copy{{From: reg, Integrity: []string{other512}, Registries: settings("https://z.example/npm")}}, "SSCA-LOCKFILE-SOURCE"},
+		{"settings with another registry, sha1 only", []model.Copy{{From: reg, Integrity: []string{sri1}, Registries: settings("https://z.example/npm")}}, "SSCA-LOCKFILE-SOURCE"},
+		{"settings with a variable, no hash", []model.Copy{{From: reg, Registries: settings("${REGISTRY}")}}, "SSCA-LOCKFILE-SOURCE"},
+		{"settings with a doubtful user", []model.Copy{{From: reg, Registries: settings("https://***@registry.npmjs.org")}}, "SSCA-LOCKFILE-SOURCE"},
+		{"settings with the registry and another one", []model.Copy{{Registries: settings("https://registry.npmjs.org", "https://z.example/npm")}}, "SSCA-LOCKFILE-SOURCE"},
+		{"settings with an accepted mirror, other hash", []model.Copy{{From: reg, Integrity: []string{other512}, Registries: settings("https://npm.mirror.example/api/npm")}}, "SSCA-HASH-MISMATCH"},
+		{"settings with the internal registry, other hash", []model.Copy{{From: reg, Integrity: []string{other512}, Registries: settings("https://npm.acme.internal")}}, "SSCA-HASH-MISMATCH"},
 	} {
 		v := &Verifier{Net: netx.New(cache, false), Registries: []string{"https://npm.mirror.example/api/npm"}, Internal: "https://npm.acme.internal/"}
 		c := model.NewComponent(model.NPM, "", "qs", "1.0.0")
 		c.Copies, c.Resolved, c.Integrity = tc.copies, tc.copies[0].From, []string{sri512}
 		if fs, _, _ := v.checkOne(context.Background(), c); len(fs) != 1 || fs[0].ID != tc.finding {
 			t.Errorf("%s: findings %+v, want %s", tc.name, fs, tc.finding)
+		}
+	}
+	// the finding names the settings file and offers the registry for the policy
+	set := model.NewComponent(model.NPM, "", "qs", "1.0.0")
+	for reg, offered := range map[string]any{"https://z.example/npm": []string{"https://z.example/npm"}, "https://z.example": []string{"https://z.example"}, "https://${H}/npm": nil, "http://z.example": nil, "https://***@z.example": nil} {
+		set.Copies = []model.Copy{{Registries: settings(reg)}}
+		fs, _, _ := (&Verifier{Net: netx.New(cache, false)}).checkOne(context.Background(), set)
+		if len(fs) != 1 || !strings.Contains(fs[0].Detail, "qs is downloaded from "+reg+" (the registry in .npmrc), not from the npm registry") ||
+			fs[0].Evidence["url"] != reg || fs[0].Evidence["declared_in"] != ".npmrc" || !reflect.DeepEqual(fs[0].Evidence["registries"], offered) {
+			t.Errorf("%s: %+v", reg, fs)
 		}
 	}
 	// a version that the registry does not have, with the file of another package

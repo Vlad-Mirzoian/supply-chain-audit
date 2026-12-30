@@ -44,7 +44,10 @@ var (
 	// pull/${{ github.event.number }}/head:pr") or a head reference
 	ghPRCheckout = regexp.MustCompile(`\bgh\s+pr\s+checkout\b`)
 	gitFetchCmd  = regexp.MustCompile(`\bgit\b[^|;&]*\b(fetch|checkout|switch|reset|clone|pull|worktree)\b`)
-	pullRef      = regexp.MustCompile(`\bpull/(\$\{\{[^}]*\}\}|[^\s/]+)/(head|merge)\b`)
+	// git commands that put fetched code into the work tree, where the commands of the
+	// job can run it; not "git merge-base"
+	gitTreeCmd = regexp.MustCompile(`\bgit\s([^|;&]*\s)?(checkout|checkout-index|switch|reset|clone|pull|worktree|merge|rebase|restore|cherry-pick|read-tree|am|apply)([\s|;&)"'` + "`" + `]|$)`)
+	pullRef    = regexp.MustCompile(`\bpull/(\$\{\{[^}]*\}\}|[^\s/]+)/(head|merge)\b`)
 	// downloads of an artifact of another run (under workflow_run: the run
 	// that triggered the workflow)
 	ghRunDownload = regexp.MustCompile(`\bgh\s+run\s+download\b`)
@@ -271,6 +274,9 @@ type flags struct {
 	privileged  bool // pull_request_target, workflow_run or issue_comment: secrets and a write token
 	workflowRun bool // artifacts of another run are those of the triggering run
 	fork        fork // code of a fork that can get there
+	// fetchOnly: no command of the job puts code that git has fetched into the work
+	// tree. It is false for the steps of a local action, whose job is not known
+	fetchOnly bool
 }
 
 // local returns the path of an action or reusable workflow of the same
@@ -328,13 +334,30 @@ func auditGitHub(dir, file string) ([]*model.Finding, []localRef, error) {
 		c.checkJobImages(j)
 		in := fl
 		in.fork = fl.fork.behind(mapGet(j.node, "if"))
-		refs = append(refs, c.auditSteps(items(mapGet(j.node, "steps")), in)...)
+		steps := items(mapGet(j.node, "steps"))
+		in.fetchOnly = !slices.ContainsFunc(steps, usesFetched)
+		refs = append(refs, c.auditSteps(steps, in)...)
 	}
 	if fl.privileged {
 		c.add("privileged-trigger", model.SevMedium, triggerLine(on, "pull_request_target", "workflow_run", "issue_comment"),
 			"Workflow uses a privileged trigger", "pull_request_target, workflow_run and issue_comment have access to secrets; make sure no untrusted code is executed")
 	}
 	return c.out, refs, nil
+}
+
+// usesFetched reports whether a step can put code that git has fetched into the work
+// tree: by a git command, or in a local action, which is audited apart from the job.
+func usesFetched(step *yaml.Node) bool {
+	if u := mapGet(step, "uses"); u != nil {
+		_, ok := local(u.Value)
+		return ok
+	}
+	run := mapGet(step, "run")
+	if run == nil {
+		return false
+	}
+	script := strings.ReplaceAll(run.Value, "\\\n", " ") // a command on several lines
+	return slices.ContainsFunc(strings.Split(script, "\n"), gitTreeCmd.MatchString)
 }
 
 // triggers returns the events of "on: x", "on: [x, y]" or a mapping.
@@ -407,7 +430,9 @@ func (c *ctx) auditSteps(steps []*yaml.Node, fl flags) []localRef {
 		fl.fork = fl.fork.behind(mapGet(st, "if"))
 		if u := mapGet(st, "uses"); u != nil {
 			if _, ok := local(u.Value); ok {
-				refs = append(refs, localRef{path: u.Value, from: c.file, line: u.Line, fl: fl})
+				in := fl
+				in.fetchOnly = false
+				refs = append(refs, localRef{path: u.Value, from: c.file, line: u.Line, fl: in})
 			}
 			s = c.auditUses(u, mapGet(st, "with"), fl)
 		}
@@ -533,7 +558,7 @@ func auditActions(dir string, refs []localRef) (findings []*model.Finding, files
 			continue
 		}
 		old, seen := actions[f]
-		merged := flags{old.privileged || r.fl.privileged, old.workflowRun || r.fl.workflowRun, old.fork.or(r.fl.fork)}
+		merged := flags{privileged: old.privileged || r.fl.privileged, workflowRun: old.workflowRun || r.fl.workflowRun, fork: old.fork.or(r.fl.fork)}
 		if seen && merged == old {
 			continue // already audited in this context
 		}
@@ -682,7 +707,13 @@ func (c *ctx) checkRun(run string, first int, fl flags) {
 	for i, l := range strings.Split(run, "\n") {
 		ln := first + i
 		t := strings.TrimSpace(l)
-		if fl.privileged && (ghPRCheckout.MatchString(t) || gitFetchCmd.MatchString(t) && (pullRef.MatchString(t) || headCheckout.MatchString(t))) {
+		switch pr := ghPRCheckout.MatchString(t); {
+		case !fl.privileged || !pr && !(gitFetchCmd.MatchString(t) && (pullRef.MatchString(t) || headCheckout.MatchString(t))):
+		case fl.fetchOnly && !pr:
+			c.add("untrusted-checkout", model.SevHigh, ln, "Privileged trigger fetches untrusted pull-request code",
+				"pull_request_target, workflow_run and issue_comment run with secrets. No git command of the job puts the code of the pull request into the work tree; "+
+					"make sure that the job does not run it in another way, for example after git show or git archive (T-05, T-07): "+t)
+		default:
 			c.untrustedCheckout(ln, t, false, "")
 		}
 		if installCmd.MatchString(t) && !strings.Contains(t, "--ignore-scripts") {

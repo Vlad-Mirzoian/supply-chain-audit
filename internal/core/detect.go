@@ -131,6 +131,7 @@ func Merge(g, other *model.Graph) {
 	g.Inputs = append(g.Inputs, other.Inputs...)
 	g.Repositories = append(g.Repositories, other.Repositories...)
 	g.Unread = append(g.Unread, other.Unread...)
+	g.NotApplicable = cmp.Or(g.NotApplicable, other.NotApplicable) // only PyPI has it
 }
 
 // projectRoot is the root component of a project with several ecosystems.

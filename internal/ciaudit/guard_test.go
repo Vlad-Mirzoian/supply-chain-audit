@@ -66,6 +66,16 @@ func TestCheckoutSeverity(t *testing.T) {
 		return s + "    steps:\n" + steps
 	}
 	const action = "runs:\n  using: composite\n  steps:\n    - run: git fetch origin pull/1/head\n      shell: bash\n"
+	for _, cmd := range []string{"git checkout x", "git switch x", "git reset --hard x", "git worktree add w x", "git merge x", "git -C . rebase x", "git restore -s x .", "git pull", "git cherry-pick x",
+		"git read-tree -u x", "git diff a x | git apply", "git clone . w", "x=$(git merge)", "git \\\n            checkout x"} {
+		dir := writeTree(t, map[string]string{".github/workflows/w.yml": job("", "      - run: |\n          "+cmd+"\n"+fetch)})
+		fs, _, _ := Audit(dir)
+		if !slices.ContainsFunc(fs, func(f *model.Finding) bool {
+			return f.ID == "SSCA-CI-untrusted-checkout" && f.Severity == model.SevCritical
+		}) {
+			t.Errorf("fetch next to %q is not critical: %+v", cmd, fs)
+		}
+	}
 	for name, tc := range map[string]struct{ workflow, want string }{
 		"checkout":                      {job("", co), model.SevCritical},
 		"checkout, own branches":        {job(isOwnPR, co), model.SevMedium},
@@ -73,7 +83,11 @@ func TestCheckoutSeverity(t *testing.T) {
 		"input in capital letters":      {job("", strings.ReplaceAll(co, "{ref:", "{REF:")), model.SevCritical},
 		"another job has the condition": {job(isOwnPR, "      - run: echo\n") + "  b:\n    steps:\n" + co, model.SevCritical},
 		"gh pr checkout":                {job("", "      - run: gh pr checkout 1\n"), model.SevCritical},
-		"fetch":                         {job("", fetch), model.SevCritical},
+		"fetch":                         {job("", fetch), model.SevHigh},
+		"fetch, only read":              {job("", fetch+"      - run: |\n          git merge-base HEAD x\n          git diff a b > pr.diff; git log --merges\n          git archive x | tar -x -C dir\n"), model.SevHigh},
+		"fetch, another job checks out": {job("", fetch) + "  b:\n    steps:\n      - run: git checkout main\n", model.SevHigh},
+		"fetch and checkout":            {job("", "      - run: git fetch origin pull/1/head && git checkout FETCH_HEAD\n"), model.SevCritical},
+		"fetch, then a local action":    {job("", fetch+"      - uses: ./x\n"), model.SevCritical},
 		"own branch, own number":        {job(isOwnPR, strings.ReplaceAll(co, "'${{ github.event.pull_request.head.sha }}'", "'refs/pull/${{ github.event.pull_request.number }}/merge'")), model.SevMedium},
 		"own branch, any number":        {job(isOwnPR, strings.ReplaceAll(co, "'${{ github.event.pull_request.head.sha }}'", "'refs/pull/${{ inputs.n }}/merge'")), model.SevCritical},
 		"own branch, a second number":   {job(isOwnPR, strings.ReplaceAll(co, "'${{ github.event.pull_request.head.sha }}'", "'refs/pull/${{ inputs.n }}/merge # ${{ github.event.number }}'")), model.SevCritical},

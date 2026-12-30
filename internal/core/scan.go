@@ -276,11 +276,14 @@ func (s *scan) collect(ctx context.Context) (vulnFs, ciFs []*model.Finding) {
 	if vulnErr != nil {
 		s.incomplete = append(s.incomplete, "vulnerability data: "+vulnErr.Error())
 	}
+	if len(matcher.Rejected) > 0 {
+		s.incomplete = append(s.incomplete, "vulnerability data: OSV returned records whose version ranges do not name the version in use, so they were not judged: "+common.List(matcher.Rejected))
+	}
 	for _, e := range ciErrs {
 		s.incomplete = append(s.incomplete, "CI configuration "+e)
 	}
 	s.incomplete = append(s.incomplete, metadataUnavailable(s.heurComps)...)
-	s.r.Counters["osv_rejected_by_local_check"] = matcher.Rejected
+	s.r.Counters["osv_rejected_by_local_check"] = len(matcher.Rejected)
 	if matcher.Omitted > 0 {
 		s.r.Counters["dev_components_with_unreported_vulnerabilities"] = matcher.Omitted
 	}
@@ -505,6 +508,7 @@ func (s *scan) decide() {
 	// after the VEX statements and in the order of the scores
 	s.r.FixedVersions = s.fixedVersions(scores)
 	s.r.TopDirect = risk.TopDirect(s.g, scores)
+	s.r.NotApplicable = s.g.NotApplicable
 	s.r.Notes = slices.Concat(s.g.Notes, s.reachNotes, s.vexNotes)
 	for _, d := range s.dismissed {
 		s.r.Notes = append(s.r.Notes, "typosquat dismissed: "+d)

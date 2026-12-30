@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,8 +95,8 @@ func TestMatchPages(t *testing.T) {
 	if got, want := findingList(fs), "a@1.0.0 GHSA-1, b@1.0.0 GHSA-2, b@1.0.0 GHSA-5, d@1.0.0 GHSA-6, d@1.0.0 GHSA-7"; got != want {
 		t.Errorf("findings %s\nwant     %s", got, want)
 	}
-	if *pages != 4 || m.Rejected != 1 {
-		t.Errorf("%d requests, %d records rejected", *pages, m.Rejected)
+	if *pages != 4 || !slices.Equal(m.Rejected, []string{"b@1.0.0 (GHSA-4V)"}) {
+		t.Errorf("%d requests, records rejected: %q", *pages, m.Rejected)
 	}
 }
 
@@ -137,6 +138,10 @@ func TestMatchUnusableAnswers(t *testing.T) {
 		{"/osv/querybatch", `{}`, "OSV querybatch: 0 results for 2 queries"},
 		{"/osv/querybatch", `{"results":[{}]}`, "OSV querybatch: 1 results for 2 queries"},
 		{"/osv/querybatch", `{"results":[{},{},{"vulns":[{"id":"GHSA-1"}]}]}`, "OSV querybatch: 3 results for 2 queries"},
+		{"/osv/querybatch", `{"results":[{"next_page_token":"","vulns":null},{"total":0,"notes":[]}]}`, ""},
+		{"/osv/querybatch", `{"results":[{"advisories":[{"id":"GHSA-1"}]},{}]}`, `a result has "advisories" and no vulns`},
+		{"/osv/querybatch", `{"results":[{"Vulns":[{"id":"GHSA-1"}]},{}]}`, `a result has "Vulns" and no vulns`},
+		{"/osv/querybatch", `{"results":[null,{}]}`, "a result is null"},
 		{"/osv/vulns/GHSA-1", `{}`, "the answer for GHSA-1 is no advisory"},
 		{"/epss", `{}`, "EPSS: the answer has no list of scores"},
 		{"/kev", `{}`, "KEV: the answer has no list of vulnerabilities"},

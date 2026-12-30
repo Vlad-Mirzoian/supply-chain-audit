@@ -56,6 +56,9 @@ var knownLockfiles = map[string]lockfile{
 var toolCaches = map[string]bool{".tox": true, ".nox": true, ".cargo": true, ".npm": true, ".yarn": true, ".pnpm-store": true,
 	".gradle": true, ".m2": true, ".cache": true, ".ssca-cache": true, "bower_components": true, "Pods": true}
 
+// anotherFolder begins the reason about a lockfile that --recursive would read.
+const anotherFolder = "another folder; scan it with: "
+
 // Uncovered lists the lockfiles in dir and its folders that are not among the
 // inputs of the graph, in the order of their paths. With eco only those of
 // this ecosystem count, because the user has asked for no other. resolved says
@@ -99,7 +102,7 @@ func Uncovered(dir string, inputs []string, eco string, resolved, recursive bool
 		case recursive && len(used) == 0:
 			u.Reason = "its project was not scanned"
 		case !recursive && sub != ".":
-			u.Reason = "another folder; scan it with: ssca scan " + filepath.ToSlash(filepath.Join(dir, sub)) + " (or everything with --recursive)"
+			u.Reason = anotherFolder + "ssca scan " + filepath.ToSlash(filepath.Join(dir, sub)) + " (or everything with --recursive)"
 		case resolved:
 			return nil
 		default:
@@ -158,8 +161,11 @@ func (s *scan) checkCoverage() {
 	if len(open) > 1 {
 		what = kind + "s of the project are"
 	}
-	s.incomplete = append(s.incomplete, fmt.Sprintf("%d %s not covered by this scan: %s (coverage_ignore or thresholds.uncovered_lockfiles: warn of the policy accepts this)",
-		len(open), what, listSome(open)))
+	hint := "coverage_ignore or thresholds.uncovered_lockfiles: warn of the policy accepts this"
+	if slices.ContainsFunc(un, func(u report.Uncovered) bool { return u.Ignored == "" && strings.HasPrefix(u.Reason, anotherFolder) }) {
+		hint = "scan every project with: ssca scan --recursive " + filepath.ToSlash(s.Dir) + "; or accept the gap in the policy with coverage_ignore or thresholds.uncovered_lockfiles: warn"
+	}
+	s.incomplete = append(s.incomplete, fmt.Sprintf("%d %s not covered by this scan: %s (%s)", len(open), what, listSome(open), hint))
 }
 
 // listSome joins the first five names and says how many follow.
