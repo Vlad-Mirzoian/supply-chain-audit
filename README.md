@@ -49,6 +49,11 @@ Warnings (2)
   qs 6.13.0 (brought in by express 4.21.2): 5 vulnerabilities, the worst is medium; risk score 59 of 100; fixed in 6.16.1
   Version is not on the public registry: eslint-config-prettier 10.1.7
 
+Vulnerabilities that the policy does not stop (4 in 3 packages)
+  body-parser 1.20.3 (brought in by express 4.21.2): 2 vulnerabilities, the worst is high; risk score 37 of 100; fixed in 1.20.9
+  path-to-regexp 0.1.12 (brought in by express 4.21.2): 1 vulnerability, the worst is high; risk score 30 of 100; fixed in 0.1.13
+  axios 1.21.0 (direct): 1 vulnerability, the worst is medium; risk score 26 of 100; fixed in 1.22.0
+
 Lockfile hashes: 102 of 103 components verified against the registry; 1 version not on the registry.
 Vulnerabilities of 1 development and test package are not reported (--include-dev reports them).
 Policy: .ssca/policy.yaml (found in the project, extends the built-in policy).
@@ -71,7 +76,7 @@ On GitHub the repository is an action, one step in a workflow:
 
 ```yaml
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Vlad-Mirzoian/supply-chain-audit@9be38944b7292be3f5451732284aadd53746741c # v1.7.0
+      - uses: Vlad-Mirzoian/supply-chain-audit@d8a17cf286fd34151fe468f394cb335d468c8599 # v1.7.1
 ```
 
 The complete workflow and the GitLab template are in [Use in CI](#use-in-ci),
@@ -131,7 +136,7 @@ SLSA build provenance and an SBOM attestation signed with Sigstore; verify a
 download with the GitHub CLI:
 
     sha256sum -c SHA256SUMS --ignore-missing
-    gh attestation verify ssca_1.7.0_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
+    gh attestation verify ssca_1.7.1_linux_amd64 --repo Vlad-Mirzoian/supply-chain-audit
 
 Without access to the GitHub API, add `--bundle ssca.intoto.jsonl`; the file is
 attached to the release.
@@ -216,10 +221,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Vlad-Mirzoian/supply-chain-audit@9be38944b7292be3f5451732284aadd53746741c # v1.7.0
+      - uses: Vlad-Mirzoian/supply-chain-audit@d8a17cf286fd34151fe468f394cb335d468c8599 # v1.7.1
 ```
 
-The commit is that of release 1.7.0 and pins the program that the action
+The commit is that of release 1.7.1 and pins the program that the action
 downloads as well. To try the audit without blocking anything, add
 `continue-on-error: true` to the step. All inputs, among them the upload to code
 scanning, are in [docs/USAGE.md](docs/USAGE.md#github-action).
