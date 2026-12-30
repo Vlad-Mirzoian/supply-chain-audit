@@ -24,6 +24,7 @@ closes the cases that are known, and `PASS` names the vulnerabilities that are l
   `python` of Poetry, `python_requires` of `setup.cfg`). Before, it was always 3.12, and a project for 3.13 could pass without its packages.
 - Requirements files: a last line that ends with a backslash is read, and a comment after a backslash ends the line, as in pip. Before, such
   packages were left out.
+- Version 1.7.0 is retracted in `go.mod` like the versions before it.
 
 ### Changed: the verdict
 

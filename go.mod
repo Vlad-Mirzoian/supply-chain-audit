@@ -2,8 +2,8 @@ module github.com/Vlad-Mirzoian/supply-chain-audit
 
 go 1.27.5
 
-// Security fixes: use v1.7.0 or later. CHANGELOG.md lists them.
-retract [v1.0.0, v1.6.0]
+// Security fixes: use v1.7.1 or later. CHANGELOG.md lists them.
+retract [v1.0.0, v1.7.0]
 
 require (
 	github.com/BurntSushi/toml v1.6.0
